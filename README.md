@@ -107,13 +107,52 @@ Start with a narrow, useful product for Indian markets. Validate demand before e
 - Controls against look-ahead bias, survivorship bias and data leakage.
 - Exportable experiment results and reproducible configurations.
 
-### AI Market Copilot
-- Natural-language questions about visible, validated market data.
-- Explain indicator and options-chain behaviour.
-- Summarise approved research material.
-- Cite data source and timestamp in answers.
-- Abstain when data is missing or stale.
-- No invented prices, option-chain values or performance figures.
+### Personalised AI Market Copilot — one assistant per user
+
+Every subscriber should have a private, personalised MarketPulse assistant. This is a core product capability, not a generic chatbot bolted onto the dashboard.
+
+**What it should do**
+- Answer natural-language questions about current and historical market data that the user is entitled to access.
+- Explain indices, stocks, indicators, options chains, OI, IV, PCR, Greeks and strategy payoffs.
+- Understand the user's selected markets, watchlists, preferred timeframes, experience level and explicitly saved preferences.
+- Recall the user's own saved analyses, strategy experiments and prior conversations when the user has enabled memory.
+- Generate a personalised market brief based on the user's watchlists and selected interests.
+- Explain charts and dashboard metrics in plain language.
+- Help users construct and test hypothetical strategies in the Quant Strategy Lab, including costs, slippage and downside scenarios.
+- Link answers to the underlying data, source and timestamp; clearly state when data is stale, unavailable or outside the user's entitlement.
+
+**Personalisation model**
+- Maintain a user-controlled profile: preferred instruments, sectors, timeframes, language, experience level and notification preferences.
+- Keep conversation history and saved memories scoped to the individual user.
+- Separate durable preferences from temporary conversation context.
+- Let users inspect, correct, disable and delete saved assistant memories.
+- Do not infer sensitive attributes or silently create a risk profile. Collect only information needed for a clear product purpose and with appropriate consent.
+- Do not use one user's private chats, portfolio information or saved context to answer another user's questions.
+
+**Assistant boundaries**
+- The copilot explains data and supports research; it must not invent market facts or imply certainty.
+- Do not present personalised security-specific buy/sell recommendations, portfolio instructions or regulated advice unless the business has the appropriate registration and controls.
+- No autonomous order execution in the MVP.
+- Disclose uncertainty, assumptions and data freshness; provide risk context rather than profit promises.
+- Use human-reviewed, approved research as a distinct source from model-generated explanation.
+
+**AI system design**
+- Authenticated chat API resolves the user's identity and entitlements before retrieval or tool execution.
+- A policy/orchestration layer selects approved tools: market-data lookup, indicator calculation, options analytics, strategy payoff, backtest retrieval and approved research search.
+- Retrieve public/licensed market data separately from private user context; combine only after tenant and entitlement checks.
+- Use a per-user memory store and conversation store with strict user/tenant isolation. Apply database row-level security and scoped vector-search filters; never rely on prompt instructions alone for access control.
+- Ground answers in tool outputs and retrieved sources. Return citations/provenance and timestamps in the chat response.
+- Add prompt-injection defences, tool allowlists, input/output validation, rate limits, audit events and evaluation tests.
+- Keep model providers and data processors behind a controlled service boundary; define retention, deletion, encryption and vendor data-use terms before launch.
+
+**Suggested implementation**
+- Chat UI: streaming conversation panel embedded in the MarketPulse dashboard.
+- Backend: FastAPI chat/orchestration service with typed tool contracts.
+- Context: PostgreSQL tables for user preferences, conversations and saved memories; pgvector only where semantic retrieval is useful.
+- Security: tenant_id/user_id scoping, row-level security, least privilege, encryption, explicit consent and auditable memory operations.
+- Evaluation: golden question sets for market facts, tool correctness, stale-data handling, privacy isolation, hallucination resistance and refusal behaviour.
+
+No invented prices, option-chain values or performance figures.
 
 ### Research Operations
 - Draft, review and approval workflow.
@@ -202,7 +241,22 @@ Licensed market-data sources
 | CI/CD | GitHub Actions |
 | Security | RBAC, MFA for privileged users, secrets management, encryption, backups and audit logs |
 
-## 8. Security, quality and governance
+## 8. Personalisation, privacy and AI governance
+
+The personalised copilot makes private user context a sensitive product asset. Build privacy and isolation into the data model from the first release.
+
+- Every request must be authenticated and authorised server-side; never trust a user_id supplied by the browser as proof of identity.
+- Scope all profile, conversation, memory, saved strategy and portfolio records by tenant and user. Enforce database row-level security and test cross-user access explicitly.
+- Apply entitlement checks to market-data tools and retrieval before results reach the model.
+- Keep user memory opt-in, inspectable, editable and deletable. Provide a clear memory-off mode.
+- Define retention and deletion policies for chat history, logs, backups and derived embeddings; document what deletion can and cannot immediately remove from backups.
+- Encrypt data in transit and at rest, protect secrets, minimise collection and restrict staff access.
+- Do not use private conversations or portfolio context to train shared models without separate, explicit permission and appropriate safeguards.
+- Log tool calls and access decisions without unnecessarily copying sensitive chat content into operational logs.
+- Evaluate the assistant for hallucinations, stale data, prompt injection, unsafe financial claims and cross-user data leakage.
+- Provide clear disclosures that the copilot is informational and does not replace appropriately regulated advice.
+
+## 9. Security, quality and governance
 
 - Least-privilege service identities and role-based access.
 - MFA for privileged and research-approval roles.
@@ -217,7 +271,7 @@ Licensed market-data sources
 - Require human review before any regulated research publication.
 - Ensure AI outputs cannot bypass entitlements or approval controls.
 
-## 9. Lean team and operating model
+## 10. Lean team and operating model
 
 - **Founder & CTO:** Product, architecture, engineering, cloud, security and delivery.
 - **Market research lead:** Experienced professional meeting applicable regulatory eligibility for their duties.
@@ -227,7 +281,7 @@ Licensed market-data sources
 
 Hiring an experienced trader alone does not authorise the company to distribute regulated research or investment advice.
 
-## 10. Initial budget envelope
+## 11. Initial budget envelope
 
 Illustrative ₹8 lakh planning allocation; all amounts are estimates pending vendor quotations and regulatory advice.
 
@@ -244,7 +298,7 @@ Illustrative ₹8 lakh planning allocation; all amounts are estimates pending ve
 
 This is a planning envelope, not a quote or confirmation that regulatory capital/deposit requirements are covered. Confirm data licence and registration costs before committing funds. If needed, reduce MVP scope or increase capital; do not compromise compliance.
 
-## 11. Monetisation hypotheses
+## 12. Monetisation hypotheses
 
 Potential software tiers to test with users:
 - Starter: ₹299/month.
@@ -263,7 +317,7 @@ Track:
 
 Never present hypothetical backtest results as actual client performance.
 
-## 12. Delivery roadmap
+## 13. Delivery roadmap
 
 ### Days 1–15 — Foundation
 - Confirm legal entity and working brand availability.
@@ -305,7 +359,7 @@ Never present hypothetical backtest results as actual client performance.
 
 Timelines are execution targets; regulatory approvals and vendor onboarding may take longer.
 
-## 13. First engineering backlog
+## 14. First engineering backlog
 
 1. Repository conventions, CI, linting, tests and environment configuration.
 2. Domain models for exchanges, instruments, sessions, OHLCV bars and provenance.
@@ -318,7 +372,7 @@ Timelines are execution targets; regulatory approvals and vendor onboarding may 
 9. AI copilot after reliable data and access controls exist.
 10. Pilot instrumentation, backups, security review and operational runbooks.
 
-## 14. Open decisions
+## 15. Open decisions
 
 - Confirm legal entity and brand availability.
 - Choose Azure or AWS based on cost and operational familiarity.
@@ -327,7 +381,7 @@ Timelines are execution targets; regulatory approvals and vendor onboarding may 
 - Confirm research lead credentials and regulatory responsibilities.
 - Validate the first customer segment before expanding the roadmap.
 
-## 15. Guiding principle
+## 16. Guiding principle
 
 Build trust before scale. MarketPulse AI should win because the data is reliable, analytics are explainable, risks are visible and the product is useful—not because it promises profits.
 
