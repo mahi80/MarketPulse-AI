@@ -241,17 +241,20 @@ This engine creates additional regulatory exposure because user-specific market 
 - **Copilot Orchestrator:** approved tools, retrieval, policy checks and structured responses.
 - **Governance Console:** model registry, approval, monitoring, audit and rollback.
 
-### Initial implementation stack
-- Python/FastAPI services and scheduled workers.
+### Initial implementation stack — aligned with the Go/Rust technical blueprint
+- Go services for APIs, orchestration, ingestion workers, entitlements and scheduled workflows.
+- Rust services/crates for numerical feature pipelines, quant analytics and performance-sensitive compute.
+- A TypeScript single-page web application; React + Vite is the current candidate. Next.js is not selected.
 - PostgreSQL for entities, user context, provenance, experiments and audit.
 - Object storage for source documents and immutable raw snapshots, subject to rights.
-- TimescaleDB or partitioned PostgreSQL for time series if workload justifies it.
-- Redis for cache/queues only where useful.
-- pgvector for document/user-memory retrieval with strict access controls.
+- TimescaleDB or partitioned PostgreSQL for time series only if workload justifies it.
+- Redis for cache/short-lived coordination only where useful.
+- pgvector for document/user-memory retrieval with strict user and tenant access controls.
 - A graph database only if relationship queries justify it; begin with relational edge tables.
 - Model registry and experiment tracking with versioned artefacts.
-- React dashboard and streaming copilot.
-- Modular monolith first; separate ingestion/model jobs as needed.
+- JEPA remains an R&D workstream; test Rust-native training/inference feasibility before production adoption.
+- Modular monolith first; separate ingestion/compute jobs only where scaling or isolation requires it.
+- See [the end-to-end technical blueprint](TECHNICAL_BLUEPRINT.md) for service boundaries, schemas, APIs, security, CI/CD and delivery gates.
 
 ## 11. Phased delivery
 
