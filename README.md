@@ -24,7 +24,53 @@ The business has two complementary lines, built under one brand:
 1. **Analytics SaaS:** A software platform for market dashboards, scanners, options analytics, strategy testing, journals and AI-assisted data exploration.
 2. **Research services:** Equity, sector and derivatives research, offered only after the applicable SEBI registration, eligibility, supervision and compliance requirements are satisfied.
 
-## 2. Target customers
+## 2. Original strategic thesis — how this becomes a business
+
+The core idea is to build a business that earns from helping market participants make better-informed decisions, while building a reusable technology product rather than depending only on individual analyst calls.
+
+### The strategic choice
+
+Build **both a research business and an AI analytics platform**, but sequence them carefully:
+- The software platform is the scalable product: recurring subscriptions, repeatable workflows and self-service analytics.
+- The research capability is the credibility and domain-intelligence layer: methodology, market interpretation and human review.
+- Research distribution must remain gated by the applicable SEBI registration and compliance requirements. Until then, focus public monetisation on features that have been reviewed as permissible analytics/education, not disguised recommendations.
+
+### Start with a sharp market wedge
+
+Do not launch as a platform for every trader and every instrument. Begin with Indian cash equities and index derivatives, with a particularly strong workflow for Nifty and Bank Nifty users:
+1. Understand the market context and breadth.
+2. Inspect price, volume, volatility and options positioning from licensed data.
+3. Compare possible strategy payoffs and downside exposure.
+4. Test a hypothesis against historical data with realistic costs.
+5. Record the trade thesis and review outcomes.
+
+This workflow gives users a reason to return even when they do not place a trade. It also differentiates the product from tip-selling channels.
+
+### The compounding advantage
+
+The intended moat is not an opaque AI model. It is the combination of:
+- Clean, licensed, normalised and timestamped Indian market data.
+- Reliable calculations and reproducible quant research.
+- A growing library of tested strategies, scenarios and explainable research.
+- User workflows such as watchlists, alerts, journals and saved analyses.
+- Governance: source traceability, version history, review and risk disclosures.
+
+The AI copilot sits on top of this foundation. It explains and helps navigate verified information; it must not fabricate facts or autonomously turn uncertainty into a trade instruction.
+
+### Business model and sequencing
+
+- **Phase 1:** Validate the problem with active traders; ship a useful analytics MVP; measure engagement and willingness to pay.
+- **Phase 2:** Introduce paid software tiers only after data costs, user value and support economics are understood.
+- **Phase 3:** Establish a compliant research operation with qualified professionals and required registrations before charging for regulated research or personalised advice.
+- **Phase 4:** Expand instruments, data coverage and advanced quant workflows only when retention and unit economics justify the investment.
+
+Avoid building the company around daily tips, guaranteed returns, high-pressure sales, unverified performance claims or expensive infrastructure before product-market evidence exists.
+
+### Founder operating principle
+
+Use the founder's technology capability to own the platform, data architecture, AI, security and delivery. Bring in qualified market-research, quant and compliance expertise for the specialist responsibilities. Keep the first team lean and spend the initial ₹5–10 lakh budget on validating the product, licensing data correctly and establishing compliance—not on a large engineering organisation.
+
+## 3. Target customers
 
 1. Equity investors who need screening and structured research.
 2. Active cash-market traders who need technical and market-breadth analytics.
@@ -33,7 +79,7 @@ The business has two complementary lines, built under one brand:
 
 Start with a narrow, useful product for Indian markets. Validate demand before expanding asset classes or attempting to build an institutional terminal.
 
-## 3. Product pillars
+## 4. Product pillars
 
 ### Market Overview
 - Nifty, Bank Nifty and supported market indices.
@@ -77,7 +123,7 @@ Start with a narrow, useful product for Indian markets. Validate demand before e
 - Human approval before publication.
 - Enable regulated research distribution only after the required registration and compliance controls are in place.
 
-## 4. MVP scope
+## 5. MVP scope
 
 ### P0 — First usable release
 1. Market dashboard and instrument search.
@@ -103,7 +149,7 @@ Start with a narrow, useful product for Indian markets. Validate demand before e
 - Commercial redistribution of exchange/broker data without explicit rights.
 - Tick-level institutional infrastructure before demand is validated.
 
-## 5. Regulatory and data boundaries
+## 6. Regulatory and data boundaries
 
 Regulatory classification depends on actual product functionality, communication, compensation and service model—not on a disclaimer or product label.
 
@@ -124,7 +170,7 @@ For market data:
 
 The initial public product should focus on analytics and education with careful feature and marketing boundaries. A disclaimer alone does not make a regulated activity permissible.
 
-## 6. Proposed architecture
+## 7. Proposed architecture
 
 Start with a modular monolith and separate ingestion workers. Avoid premature microservices, Kafka clusters and Kubernetes.
 
@@ -156,7 +202,7 @@ Licensed market-data sources
 | CI/CD | GitHub Actions |
 | Security | RBAC, MFA for privileged users, secrets management, encryption, backups and audit logs |
 
-## 7. Security, quality and governance
+## 8. Security, quality and governance
 
 - Least-privilege service identities and role-based access.
 - MFA for privileged and research-approval roles.
@@ -171,7 +217,7 @@ Licensed market-data sources
 - Require human review before any regulated research publication.
 - Ensure AI outputs cannot bypass entitlements or approval controls.
 
-## 8. Lean team and operating model
+## 9. Lean team and operating model
 
 - **Founder & CTO:** Product, architecture, engineering, cloud, security and delivery.
 - **Market research lead:** Experienced professional meeting applicable regulatory eligibility for their duties.
@@ -181,7 +227,7 @@ Licensed market-data sources
 
 Hiring an experienced trader alone does not authorise the company to distribute regulated research or investment advice.
 
-## 9. Initial budget envelope
+## 10. Initial budget envelope
 
 Illustrative ₹8 lakh planning allocation; all amounts are estimates pending vendor quotations and regulatory advice.
 
@@ -198,7 +244,7 @@ Illustrative ₹8 lakh planning allocation; all amounts are estimates pending ve
 
 This is a planning envelope, not a quote or confirmation that regulatory capital/deposit requirements are covered. Confirm data licence and registration costs before committing funds. If needed, reduce MVP scope or increase capital; do not compromise compliance.
 
-## 10. Monetisation hypotheses
+## 11. Monetisation hypotheses
 
 Potential software tiers to test with users:
 - Starter: ₹299/month.
@@ -217,7 +263,7 @@ Track:
 
 Never present hypothetical backtest results as actual client performance.
 
-## 11. Delivery roadmap
+## 12. Delivery roadmap
 
 ### Days 1–15 — Foundation
 - Confirm legal entity and working brand availability.
@@ -259,7 +305,7 @@ Never present hypothetical backtest results as actual client performance.
 
 Timelines are execution targets; regulatory approvals and vendor onboarding may take longer.
 
-## 12. First engineering backlog
+## 13. First engineering backlog
 
 1. Repository conventions, CI, linting, tests and environment configuration.
 2. Domain models for exchanges, instruments, sessions, OHLCV bars and provenance.
@@ -272,7 +318,7 @@ Timelines are execution targets; regulatory approvals and vendor onboarding may 
 9. AI copilot after reliable data and access controls exist.
 10. Pilot instrumentation, backups, security review and operational runbooks.
 
-## 13. Open decisions
+## 14. Open decisions
 
 - Confirm legal entity and brand availability.
 - Choose Azure or AWS based on cost and operational familiarity.
@@ -281,7 +327,7 @@ Timelines are execution targets; regulatory approvals and vendor onboarding may 
 - Confirm research lead credentials and regulatory responsibilities.
 - Validate the first customer segment before expanding the roadmap.
 
-## 14. Guiding principle
+## 15. Guiding principle
 
 Build trust before scale. MarketPulse AI should win because the data is reliable, analytics are explainable, risks are visible and the product is useful—not because it promises profits.
 
