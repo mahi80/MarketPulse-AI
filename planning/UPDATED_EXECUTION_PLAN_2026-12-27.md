@@ -247,3 +247,30 @@ Track:
 ---
 
 *This is an execution plan, not legal or investment advice. Regulatory requirements and vendor terms must be reconfirmed against current primary documents before launch.*
+
+
+## 12. Strategic update after deep gap analysis — 27 December 2026
+
+The competitor review shows that AI screening, options analytics, sophisticated options backtesting, broker-imported journals and AI trade coaching already exist. The earlier broad “integrated analytics workbench” is not sufficiently differentiated by itself.
+
+**Updated product hypothesis: Evidence Loop.** Connect a user's hypothesis, exact market-data snapshot, strategy definition, reproducible backtest, paper/actual fills and post-trade review. The differentiator to validate is provenance, reproducibility and continuity—not another dashboard or chatbot.
+
+### Revised MVP order
+1. Customer discovery and hands-on competitor task tests.
+2. Evidence Loop data model: immutable run ID, strategy/version/config, dataset provenance, contract metadata, cost/fill assumptions.
+3. Narrow backtest slice using legally permitted data and golden tests.
+4. CSV/contract-note import and reconciliation of actual fills.
+5. Market-regime attribution and review, with sample sizes and uncertainty.
+6. Private AI coach only after calculations and permissions are dependable.
+
+### Explicitly defer
+- General AI stock screener.
+- Full TradingView-style charting.
+- Generic options chain/payoff clone.
+- Standalone journal product.
+- Automated execution and unreviewed trading recommendations.
+
+### Validation gate before expanding
+At least 8 of 20 target traders should independently describe the same evidence/review workflow pain; at least 5 should agree to test a prototype using real historical examples; at least 3 should make a credible paid-pilot commitment. These are internal decision thresholds, not market benchmarks.
+
+The detailed evidence, competitor coverage matrix, gap ranking, interview script and test checklist are in [research/INDIA_MARKET_GAP_ANALYSIS_2026-12-27.md](../research/INDIA_MARKET_GAP_ANALYSIS_2026-12-27.md). If the Evidence Loop hypothesis is not validated, narrow or pivot before releasing further budget.
