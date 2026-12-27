@@ -447,3 +447,8 @@ MarketPulse's target operating model defines 12 logical specialist agents under 
 ## 23. Investor personas and suitability
 
 MarketPulse will support explicit investor personas and user preference personalisation, while keeping formal risk profiling and product suitability in a separate deterministic control service. Risk willingness and financial capacity to absorb loss are assessed separately; an "aggressive" self-description is not permission for any high-risk product. Mutual-fund scheme Riskometer is one input, not a complete suitability decision. Personalised scheme-specific advice remains disabled until the applicable Indian regulatory classification, authorisation and controls are confirmed. See [Investor Persona and Suitability Architecture](architecture/INVESTOR_PERSONA_AND_SUITABILITY.md).
+
+
+## 24. Omnichannel communications
+
+MarketPulse will support a user-controlled notification system across in-app inbox, mobile push, email, SMS, official WhatsApp Business Platform and Telegram Bot. A central Go notification service enforces channel linking, consent, preferences, entitlements, quiet hours, frequency caps, deduplication, audit and delivery status. Rollout begins with in-app/email, then push/SMS, then WhatsApp/Telegram. See [Omnichannel Communication Architecture](architecture/OMNICHANNEL_COMMUNICATION_ARCHITECTURE.md).
