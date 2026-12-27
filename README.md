@@ -437,3 +437,8 @@ The first JEPA milestone is a small reproducible research benchmark, not a produ
 ## 21. End-to-end technical blueprint
 
 The engineering baseline is documented in [architecture/TECHNICAL_BLUEPRINT.md](architecture/TECHNICAL_BLUEPRINT.md). It defines the Go/Rust service split, proposed TypeScript SPA, system boundaries, data model, APIs/events, quantitative engine, JEPA feasibility gate, personalised AI security, compliance, reliability, CI/CD, deployment and staged engineering backlog. The macro–micro intelligence architecture has also been aligned to the Go/Rust direction.
+
+
+## 22. Agentic workforce and Harness-inspired orchestration
+
+MarketPulse's target operating model defines 12 logical specialist agents under a central Go orchestrator, rolled out in phases (first seven logical workers). It adopts controlled harness improvement, typed task/evidence contracts, deterministic Rust compute, private user scopes and human-approved releases. See [the agentic system architecture](architecture/AGENTIC_SYSTEM_ARCHITECTURE.md) and [updated execution plan](planning/UPDATED_EXECUTION_PLAN_2026-12-27.md).
