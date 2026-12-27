@@ -147,7 +147,7 @@ Every subscriber should have a private, personalised MarketPulse assistant. This
 
 **Suggested implementation**
 - Chat UI: streaming conversation panel embedded in the MarketPulse dashboard.
-- Backend: FastAPI chat/orchestration service with typed tool contracts.
+- Backend: Go chat/API and orchestration services with typed tool contracts; Rust services for latency-sensitive analytics and compute-heavy workloads.
 - Context: PostgreSQL tables for user preferences, conversations and saved memories; pgvector only where semantic retrieval is useful.
 - Security: tenant_id/user_id scoping, row-level security, least privilege, encryption, explicit consent and auditable memory operations.
 - Evaluation: golden question sets for market facts, tool correctness, stale-data handling, privacy isolation, hallucination resistance and refusal behaviour.
@@ -227,15 +227,15 @@ Licensed market-data sources
 
 | Layer | Initial choice |
 |---|---|
-| Web frontend | React / Next.js |
-| API/backend | Python + FastAPI |
-| Quant analytics | NumPy, Pandas, tested indicator modules |
-| Backtesting | VectorBT or custom event-driven engine |
+| Web frontend | To be selected; do not assume Next.js. Keep the UI framework independent of backend services. |
+| API/backend | Go for API, identity/entitlements, orchestration and ingestion services |
+| Compute/quant engine | Rust for indicators, options calculations, streaming transforms and performance-sensitive analytics |
+| Backtesting | Rust event-driven engine with deterministic fills, fees, slippage and point-in-time data controls |
 | Primary database | PostgreSQL |
 | Time-series extension | TimescaleDB if workload justifies it |
 | Cache | Redis |
 | Streaming | WebSockets initially |
-| AI/RAG | Hosted LLM, pgvector, tool access to validated data |
+| AI/RAG | Hosted LLM, pgvector, tool access to validated data; Go orchestration with Rust model/feature services where appropriate |
 | Deployment | Docker on managed Azure or AWS services |
 | Observability | Structured logs, metrics, traces and alerts |
 | CI/CD | GitHub Actions |
@@ -275,7 +275,7 @@ The personalised copilot makes private user context a sensitive product asset. B
 
 - **Founder & CTO:** Product, architecture, engineering, cloud, security and delivery.
 - **Market research lead:** Experienced professional meeting applicable regulatory eligibility for their duties.
-- **Quant/Python analyst:** Contract initially; data quality, analytics and backtesting.
+- **Quant/data engineer:** Contract initially; data quality, quantitative methods and validation, working with the Go/Rust implementation.
 - **Compliance/legal specialist:** External retainer for regulatory scoping and launch review.
 - **Growth/community support:** Part-time after product validation.
 
@@ -367,7 +367,7 @@ Timelines are execution targets; regulatory approvals and vendor onboarding may 
 4. Indicator library with deterministic unit tests.
 5. Options-chain normalisation and analytics.
 6. Backtesting engine with fees, slippage and bias controls.
-7. FastAPI endpoints and React dashboard.
+7. Go APIs and service contracts, Rust analytics/backtesting services, and a separately selected web dashboard framework.
 8. RBAC, audit logs, observability and deployment.
 9. AI copilot after reliable data and access controls exist.
 10. Pilot instrumentation, backups, security review and operational runbooks.
@@ -409,3 +409,26 @@ The latest competitor research shows that AI screening, options backtesting, bro
 ## 19. Macro–Micro Adaptive Intelligence Engine
 
 MarketPulse will add an evidence-led intelligence layer across global/Indian macroeconomics, sector/company microeconomics, market structure and derivatives positioning. It will detect uncertain market regimes, explain macro-to-sector-to-company transmission, maintain separate sentiment components and personalise relevance using each user's explicit watchlists and saved research. Self-learning is controlled through offline training, point-in-time validation, champion/challenger review, model versioning and rollback—not uncontrolled online self-modification. Personalised security-specific advice remains subject to the applicable SEBI IA/RA framework. See [the detailed architecture](architecture/MACRO_MICRO_ADAPTIVE_INTELLIGENCE_ENGINE.md) and [updated execution plan](planning/UPDATED_EXECUTION_PLAN_2026-12-27.md).
+
+
+## 20. JEPA research workstream
+
+MarketPulse will evaluate **Joint Embedding Predictive Architecture (JEPA)** as an R&D capability for learning latent representations of market conditions across macro, sector, company, price/volume and derivatives data.
+
+Potential experiments:
+- Learn market-state representations and evaluate regime classification.
+- Detect unusual changes in market behaviour using latent-space deviations.
+- Explore cross-scale relationships between slower macro conditions and faster sector/index behaviour.
+- Test whether learned representations improve downstream tasks versus transparent baselines such as HMMs, PCA and conventional supervised models.
+- Keep each output explainable through supporting observed features, source timestamps, confidence and counter-evidence.
+
+JEPA is an experimental modelling approach, not a trading signal by itself. Embeddings must not be presented as sentiment scores or probabilities of profit without separately validated downstream models. Use point-in-time datasets, walk-forward/out-of-sample evaluation, regime-specific tests, leakage controls, versioning and rollback.
+
+**Go/Rust implementation direction**
+- Go owns ingestion orchestration, APIs, user/tenant boundaries, entitlements and model-serving coordination.
+- Rust owns performance-sensitive feature pipelines, numerical workloads and production inference where the selected runtime supports the model.
+- Evaluate Rust ML/model tooling such as Burn or Candle for research/training experiments, and ONNX Runtime or another validated Rust-compatible runtime for inference where model export is supported.
+- Do not assume every JEPA architecture or research implementation is readily available in Rust. Prove the selected model can be trained, evaluated, exported and served before committing to it.
+- The production architecture is Go/Rust-first; Python, FastAPI and Next.js are not the selected stack.
+
+The first JEPA milestone is a small reproducible research benchmark, not a production dependency. Promote it only if it improves measurable outcomes over simpler baselines and remains operationally maintainable.
