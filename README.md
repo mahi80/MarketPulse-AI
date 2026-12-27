@@ -404,3 +404,8 @@ The updated 90-day plan, stage exit criteria, spend controls, data-vendor questi
 ## 18. Deep India market gap analysis — 27 December 2026
 
 The latest competitor research shows that AI screening, options backtesting, broker-linked journals and AI trading coaches are already available. The product thesis has therefore been narrowed to a testable **Evidence Loop**: hypothesis → data/provenance → reproducible backtest → actual fills → post-trade review. See [the deep market gap analysis](research/INDIA_MARKET_GAP_ANALYSIS_2026-12-27.md) and the updated [execution plan](planning/UPDATED_EXECUTION_PLAN_2026-12-27.md). This is a hypothesis to validate with users, not a claim that competitors lack these features.
+
+
+## 19. Macro–Micro Adaptive Intelligence Engine
+
+MarketPulse will add an evidence-led intelligence layer across global/Indian macroeconomics, sector/company microeconomics, market structure and derivatives positioning. It will detect uncertain market regimes, explain macro-to-sector-to-company transmission, maintain separate sentiment components and personalise relevance using each user's explicit watchlists and saved research. Self-learning is controlled through offline training, point-in-time validation, champion/challenger review, model versioning and rollback—not uncontrolled online self-modification. Personalised security-specific advice remains subject to the applicable SEBI IA/RA framework. See [the detailed architecture](architecture/MACRO_MICRO_ADAPTIVE_INTELLIGENCE_ENGINE.md) and [updated execution plan](planning/UPDATED_EXECUTION_PLAN_2026-12-27.md).
