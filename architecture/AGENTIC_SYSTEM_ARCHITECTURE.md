@@ -32,7 +32,7 @@ The 12-agent design is the target operating model. The first release activates *
 | 6 | Quant Research | Design experiments, request calculations, evaluate strategies and risk | Rust quant engine, experiment store, data snapshots | Reproducible quant evidence |
 | 7 | Sentiment & Regime | Combine independent evidence into regime hypotheses and anomaly candidates | Validated features, macro/sector/market evidence | Regime and sentiment components with uncertainty |
 | 8 | JEPA Research | Run representation-learning experiments and evaluate latent market-state usefulness | Versioned datasets, feature pipelines, model registry | Research metrics and model artefacts |
-| 9 | Personalisation | Retrieve permitted user preferences, watchlists, saved experiments and relevance context | User-scoped profile/memory APIs | Private relevance context |
+| 9 | Personalisation | Retrieve permitted user preferences, product persona, goals, completed profile status, watchlists and saved experiments | User-scoped profile/memory APIs | Private relevance context; never independently assigns formal risk profile or suitability |
 | 10 | Research Synthesis | Assemble findings into a coherent, source-linked explanation | Evidence packets from specialist agents | Draft answer/research brief |
 | 11 | Verification & Critic | Challenge claims, verify source/time, check calculations and contradictions | Evidence validator, golden tests, source registry | Pass/fail findings and correction requests |
 | 12 | Harness Optimisation | Analyse traces and propose improvements to prompts, skills, tool guidance and workflows | Evaluation harness, benchmark corpus, version registry | Candidate harness changes and evaluation report |
@@ -303,6 +303,22 @@ Agents do not call arbitrary Rust functions. They call registered tools through 
 - Cross-user leakage tests are release-blocking.
 - Private user outcomes may personalise that user's retrospective analysis; they do not silently become global training labels.
 - Data retention, deletion, backup and model-provider handling must be documented.
+
+
+## 9A. Investor persona and suitability boundary
+
+The Personalisation Agent may use a user's explicitly selected product persona and consented preferences to tailor education and interface complexity. It must not infer a formal investor risk profile from chat behaviour, trading frequency, age, wealth or engagement.
+
+A separate deterministic **Risk Profile & Suitability Service** owns formal risk questionnaires, versioned scoring rules, profile status, suitability checks, consent, evidence and audit. It assesses willingness to take risk separately from financial capacity to absorb loss, along with objectives, horizon, liquidity, knowledge/experience, assets and liabilities where applicable.
+
+The service is outside the LLM workforce:
+- Agents can request an authorised suitability evaluation; they cannot calculate around it or override it.
+- Missing, conflicting, stale or unconsented profile information causes abstention or human review.
+- Mutual-fund scheme Riskometer is one product-risk input, not a substitute for client profiling or suitability.
+- Personalised scheme-specific mutual-fund or securities recommendations are blocked unless legal classification, registration/authorisation, client onboarding and suitability controls have been approved for the actual service.
+- The exact requirements for advice, research and distribution must be reviewed by Indian securities counsel; product labels and disclaimers do not determine the legal boundary.
+
+See [Investor Persona, Risk Profiling and Suitability Architecture](INVESTOR_PERSONA_AND_SUITABILITY.md).
 
 ## 10. Safety, regulatory and output controls
 
