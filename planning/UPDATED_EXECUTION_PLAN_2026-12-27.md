@@ -285,3 +285,50 @@ Add a strategic intelligence layer that monitors global and Indian macroeconomic
 **Personalised output:** what changed, why it may matter, supporting sources/timestamps, counter-evidence, uncertainty and why it is relevant to the user's saved interests. Keep factual observation, model inference, scenario and advice distinct. Personalised security-specific recommendations remain gated by the applicable SEBI IA/RA framework and counsel approval.
 
 The detailed architecture, official source register, data governance, sentiment dimensions, regime detection, transmission graph, learning lifecycle, assistant response contract and phased delivery are documented in [architecture/MACRO_MICRO_ADAPTIVE_INTELLIGENCE_ENGINE.md](../architecture/MACRO_MICRO_ADAPTIVE_INTELLIGENCE_ENGINE.md).
+
+
+## 14. Agentic workforce and Harness-inspired execution plan
+
+MarketPulse will use a coordinated workforce of **12 logical specialist agents**, with one Go-based Chief Orchestrator. These are logical roles, not 12 separately hosted applications or 12 separate foundation models. The first pilot combines responsibilities into seven logical workers to control cost and operational complexity.
+
+### Target workforce
+1. Chief Orchestrator — plans tasks, delegates, enforces budgets and assembles results.
+2. Data Intelligence — ingestion, quality, freshness and provenance.
+3. Macro Intelligence — global/Indian economic and policy context.
+4. Equity & Sector Research — company filings, earnings and sector transmission.
+5. Derivatives Intelligence — options chain, OI, IV, Greeks and expiry context.
+6. Quant Research — deterministic strategy analysis and backtest requests.
+7. Sentiment & Regime — separate sentiment dimensions, regime hypotheses and anomaly candidates.
+8. JEPA Research — offline representation-learning experiments and baseline comparisons.
+9. Personalisation — private, consented user context and relevance.
+10. Research Synthesis — evidence-linked explanations.
+11. Verification & Critic — source, timestamp, calculation, contradiction and safety checks.
+12. Harness Optimisation — proposes and benchmarks improvements to prompts, skills, tool guidance and agent workflows.
+
+### Phased rollout
+- **Phase A — Harness foundation:** common task/evidence/trace schemas; Go orchestrator; agent registry; typed tool gateway; first Data, Quant and Verification workers. No broad multi-agent rollout before replay and permission controls work.
+- **Phase B — Seven-worker pilot:** combine Macro + Equity, Market + Derivatives, and Verification + Synthesis; add private Personalisation. Integrate only with approved deterministic tools.
+- **Phase C — Ten-worker specialisation:** split Macro, Equity, Market, Derivatives, Verification and Synthesis roles as benchmark results justify; activate Sentiment & Regime.
+- **Phase D — Eleven-worker R&D:** add JEPA Research as an offline experiment worker after point-in-time data, feature lineage and baselines are available. No production signal without independent validation.
+- **Phase E — Twelve-worker optimisation:** add Harness Optimisation only after trace volume and frozen evaluation suites exist. Use Propose–Probe–Compose; require human approval, versioning and rollback.
+
+### Interaction and safety rules
+- The orchestrator dynamically selects only relevant agents; simple questions do not invoke the full workforce.
+- Agents exchange typed task envelopes and evidence packets with source IDs, timestamps, model/tool versions, assumptions, uncertainty and counter-evidence.
+- Agents communicate through the Go orchestrator and approved tool gateway, not uncontrolled peer-to-peer chat or unbounded subagent trees.
+- Rust computes deterministic indicators, Greeks, payoff and backtests; LLM agents request these calculations and cannot invent results.
+- Identity, tenant/user isolation, data entitlements, compliance policy, audit and output approval are deterministic control-plane services, not LLM decisions.
+- User-private context is retrieved only through server-scoped Personalisation APIs; it is never broadcast into shared agent memory.
+- Harness optimisation runs offline or in a controlled evaluation environment. Production prompts, tools, permissions, policies and model versions cannot self-modify.
+- Every task has deadlines, token/tool/cost budgets, trace IDs, idempotency and safe partial-result/abstention behaviour.
+
+### Agentic release gates
+1. Typed schemas, bounded orchestration, replayable traces and tool permission checks pass.
+2. Seven-worker pilot produces source-linked answers and passes cross-user isolation, stale-data and verifier tests.
+3. Specialist splitting improves quality or ownership enough to justify latency and cost.
+4. JEPA demonstrates out-of-sample value against HMM/PCA and simpler baselines before production consideration.
+5. Harness improvements pass frozen quality, safety and cost benchmarks and receive human approval.
+
+**Scope control:** agentic workflows are an orchestration layer over the Evidence Loop and trusted data/quant foundation. They do not delay customer discovery, licensing, legal scoping or the first deterministic quant proof. Do not deploy 12 LLM instances or 12 microservices merely to meet the target count.
+
+The complete agent roles, task/evidence contracts, Harness-inspired improvement loop, tool registry, Go/Rust boundaries, privacy, safety, evaluation and phased rollout are specified in [architecture/AGENTIC_SYSTEM_ARCHITECTURE.md](../architecture/AGENTIC_SYSTEM_ARCHITECTURE.md).
