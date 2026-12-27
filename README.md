@@ -442,3 +442,8 @@ The engineering baseline is documented in [architecture/TECHNICAL_BLUEPRINT.md](
 ## 22. Agentic workforce and Harness-inspired orchestration
 
 MarketPulse's target operating model defines 12 logical specialist agents under a central Go orchestrator, rolled out in phases (first seven logical workers). It adopts controlled harness improvement, typed task/evidence contracts, deterministic Rust compute, private user scopes and human-approved releases. See [the agentic system architecture](architecture/AGENTIC_SYSTEM_ARCHITECTURE.md) and [updated execution plan](planning/UPDATED_EXECUTION_PLAN_2026-12-27.md).
+
+
+## 23. Investor personas and suitability
+
+MarketPulse will support explicit investor personas and user preference personalisation, while keeping formal risk profiling and product suitability in a separate deterministic control service. Risk willingness and financial capacity to absorb loss are assessed separately; an "aggressive" self-description is not permission for any high-risk product. Mutual-fund scheme Riskometer is one input, not a complete suitability decision. Personalised scheme-specific advice remains disabled until the applicable Indian regulatory classification, authorisation and controls are confirmed. See [Investor Persona and Suitability Architecture](architecture/INVESTOR_PERSONA_AND_SUITABILITY.md).
