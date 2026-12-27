@@ -332,3 +332,28 @@ MarketPulse will use a coordinated workforce of **12 logical specialist agents**
 **Scope control:** agentic workflows are an orchestration layer over the Evidence Loop and trusted data/quant foundation. They do not delay customer discovery, licensing, legal scoping or the first deterministic quant proof. Do not deploy 12 LLM instances or 12 microservices merely to meet the target count.
 
 The complete agent roles, task/evidence contracts, Harness-inspired improvement loop, tool registry, Go/Rust boundaries, privacy, safety, evaluation and phased rollout are specified in [architecture/AGENTIC_SYSTEM_ARCHITECTURE.md](../architecture/AGENTIC_SYSTEM_ARCHITECTURE.md).
+
+
+## 15. Investor personas and suitability workstream
+
+Investor persona is a first-class product capability, but it must not be confused with a regulated risk profile.
+
+### Product personalisation (early release)
+- Support user-selected personas such as new/learning investor, long-term wealth builder, goal-based mutual-fund investor, active equity researcher, derivatives learner and capital-preservation focused user.
+- Capture explicit preferences for goals, instruments, horizon, knowledge level, language and explanation depth.
+- Use persona to tailor education, navigation and research depth—not to infer financial capacity or recommend a product.
+- Provide neutral mutual-fund education and factual scheme comparisons only within counsel-approved boundaries.
+
+### Formal risk profile and suitability (gated release)
+- Build a separate deterministic Risk Profile & Suitability Service, not an LLM agent.
+- Assess risk willingness and financial capacity to absorb loss separately; also consider objectives, time horizon, liquidity, knowledge/experience, assets and liabilities where applicable.
+- Version questionnaires, scoring rules and product data; communicate the completed profile and capture required consent.
+- Evaluate scheme/product risk and suitability; scheme Riskometer is one input, not the complete client assessment.
+- Missing, inconsistent, stale or declined information means no personalised recommendation; request clarification or human review.
+- Reassess periodically and when material circumstances change, following applicable rules.
+- Maintain auditable inputs, rationale, alternatives, disclosures, approval and recommendation records.
+
+### Regulatory release gate
+Before scheme-specific personalised mutual-fund advice, asset allocation or securities recommendations, obtain written counsel advice on whether the proposed service requires SEBI IA, RA, AMFI/distribution or other authorisation, and implement the applicable onboarding, agreements, disclosures, fees/conflicts, records, grievance and audit requirements. Do not assume one registration covers every business model. No personalised product recommendation goes live merely because a disclaimer is displayed.
+
+Detailed requirements and acceptance criteria are in [architecture/INVESTOR_PERSONA_AND_SUITABILITY.md](../architecture/INVESTOR_PERSONA_AND_SUITABILITY.md).
