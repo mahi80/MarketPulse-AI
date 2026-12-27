@@ -320,6 +320,15 @@ The service is outside the LLM workforce:
 
 See [Investor Persona, Risk Profiling and Suitability Architecture](INVESTOR_PERSONA_AND_SUITABILITY.md).
 
+
+## 9B. Notification and channel delivery boundary
+
+Agents may create a typed notification intent containing category, severity, evidence reference, expiry and proposed concise content. They never send Telegram, WhatsApp, SMS, email or push messages directly. The Go Notification Service performs consent, channel verification, entitlement, quiet-hours, frequency, deduplication and content-policy checks before dispatching through provider adapters.
+
+The Personalisation Agent may adapt language/detail using explicit user preferences; it cannot infer consent or increase frequency. Market and research agents cannot turn a model interpretation into an unapproved trade instruction. The Notification Service links users to the authenticated evidence view and keeps sensitive portfolio details out of SMS/lock-screen content by default.
+
+See [Omnichannel Communication Architecture](OMNICHANNEL_COMMUNICATION_ARCHITECTURE.md).
+
 ## 10. Safety, regulatory and output controls
 
 - Agents provide research evidence and educational explanations; they do not independently issue regulated personalised security recommendations.
