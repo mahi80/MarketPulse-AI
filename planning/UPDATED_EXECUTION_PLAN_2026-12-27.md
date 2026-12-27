@@ -357,3 +357,26 @@ Investor persona is a first-class product capability, but it must not be confuse
 Before scheme-specific personalised mutual-fund advice, asset allocation or securities recommendations, obtain written counsel advice on whether the proposed service requires SEBI IA, RA, AMFI/distribution or other authorisation, and implement the applicable onboarding, agreements, disclosures, fees/conflicts, records, grievance and audit requirements. Do not assume one registration covers every business model. No personalised product recommendation goes live merely because a disclaimer is displayed.
 
 Detailed requirements and acceptance criteria are in [architecture/INVESTOR_PERSONA_AND_SUITABILITY.md](../architecture/INVESTOR_PERSONA_AND_SUITABILITY.md).
+
+
+## 16. Omnichannel communications workstream
+
+MarketPulse will deliver user-controlled notifications through in-app inbox, email, push, SMS, WhatsApp Business Platform and Telegram Bot, all routed through a central Go Notification Service.
+
+### Rollout gates
+- **P0:** notification event/outbox, in-app inbox, preferences, consent, verified transactional email, quiet hours, audit and delivery status.
+- **P1:** mobile push and SMS after provider selection and applicable Indian DLT/template/consent review.
+- **P2:** official WhatsApp Business Platform/BSP integration and Telegram bot linking with opt-in, secure account binding, webhook verification and opt-out.
+- **P3:** user-selected digests, event grouping, persona-aware explanation depth, relevance ranking and adaptive throttling.
+
+### Engineering and policy requirements
+- Per-user, per-channel and per-purpose consent/preferences; verified endpoints; pause, mute, unlink and unsubscribe.
+- Central entitlement, consent, quiet-hours, frequency-cap, deduplication and content-policy checks.
+- Agents create typed notification intents only; they never call provider APIs directly.
+- Transactional outbox, at-least-once delivery, idempotency, bounded retries, dead-letter handling, provider receipts and cost tracking.
+- Sensitive financial details excluded from SMS/lock-screen text by default.
+- Market alerts carry source timestamp and freshness; no unapproved personalised buy/sell or mutual-fund scheme recommendations.
+- Use official WhatsApp APIs/BSPs and user-initiated Telegram linking; do not automate personal WhatsApp accounts.
+- Provider outages must not affect core market-data and quant services.
+
+The detailed design, channel contracts, data model, security, proposed APIs and acceptance criteria are in [architecture/OMNICHANNEL_COMMUNICATION_ARCHITECTURE.md](../architecture/OMNICHANNEL_COMMUNICATION_ARCHITECTURE.md).
