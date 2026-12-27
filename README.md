@@ -432,3 +432,8 @@ JEPA is an experimental modelling approach, not a trading signal by itself. Embe
 - The production architecture is Go/Rust-first; Python, FastAPI and Next.js are not the selected stack.
 
 The first JEPA milestone is a small reproducible research benchmark, not a production dependency. Promote it only if it improves measurable outcomes over simpler baselines and remains operationally maintainable.
+
+
+## 21. End-to-end technical blueprint
+
+The engineering baseline is documented in [architecture/TECHNICAL_BLUEPRINT.md](architecture/TECHNICAL_BLUEPRINT.md). It defines the Go/Rust service split, proposed TypeScript SPA, system boundaries, data model, APIs/events, quantitative engine, JEPA feasibility gate, personalised AI security, compliance, reliability, CI/CD, deployment and staged engineering backlog. The macro–micro intelligence architecture has also been aligned to the Go/Rust direction.
