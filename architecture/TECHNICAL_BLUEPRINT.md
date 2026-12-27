@@ -880,3 +880,8 @@ MarketPulse is not production-ready until:
 ## Final principle
 
 Build the evidence and trust infrastructure before adding more predictive models. Go should own the platform and control plane; Rust should own deterministic quantitative compute. JEPA is a research hypothesis to test, not a promise to users. The first commercial product should be narrow, reproducible, licensed and dependable.
+
+
+## 24. Agentic workforce architecture
+
+The 12-role specialist workforce, task/evidence protocol, Go orchestration plane, Rust compute boundary, Harness-inspired Propose–Probe–Compose improvement loop, privacy model and phased activation are specified in [architecture/AGENTIC_SYSTEM_ARCHITECTURE.md](AGENTIC_SYSTEM_ARCHITECTURE.md). The workforce is a logical design, not a requirement to deploy 12 separate services or models. Begin with a small number of bounded workers and expand only when evaluation justifies it.
