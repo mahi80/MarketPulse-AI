@@ -388,3 +388,7 @@ Build trust before scale. MarketPulse AI should win because the data is reliable
 ---
 
 *This document is a business, product and engineering planning draft, not legal, regulatory or investment advice. Obtain current professional advice before offering regulated services.*
+
+## Competitive research
+
+A dated competitor, market-data, AI, regulatory and go-to-market landscape study for India is maintained in [`research/INDIA_MARKET_LANDSCAPE_2026-12-27.md`](research/INDIA_MARKET_LANDSCAPE_2026-12-27.md). It includes competitor mapping, published pricing snapshots, data-licensing risks, SEBI reference points, product whitespace and an MVP recommendation.
