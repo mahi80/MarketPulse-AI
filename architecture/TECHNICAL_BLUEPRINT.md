@@ -885,3 +885,14 @@ Build the evidence and trust infrastructure before adding more predictive models
 ## 24. Agentic workforce architecture
 
 The 12-role specialist workforce, task/evidence protocol, Go orchestration plane, Rust compute boundary, Harness-inspired Propose–Probe–Compose improvement loop, privacy model and phased activation are specified in [architecture/AGENTIC_SYSTEM_ARCHITECTURE.md](AGENTIC_SYSTEM_ARCHITECTURE.md). The workforce is a logical design, not a requirement to deploy 12 separate services or models. Begin with a small number of bounded workers and expand only when evaluation justifies it.
+
+
+## 25. Investor persona, risk profile and suitability
+
+MarketPulse separates product personas and user-stated preferences from formal client risk profiling and product suitability. A user's self-described "high-risk" persona is not proof that a particular mutual fund or security is suitable.
+
+A deterministic Risk Profile & Suitability Service owns questionnaire versions, risk willingness/capacity, goals, horizon, liquidity, relevant financial circumstances, product knowledge, consent, suitability rules and audit. The LLM/Personalisation Agent may explain approved outcomes but cannot assign, upgrade or override a formal profile or suitability decision. Missing, conflicting or stale information must trigger clarification, abstention or human review.
+
+Scheme Riskometer is one product-risk input, not the full client suitability assessment. Personalised mutual-fund scheme selection or securities allocation is disabled until Indian securities counsel confirms the applicable IA/RA/distribution classification, registration/authorisation, onboarding, disclosures, recordkeeping and operational controls.
+
+See [Investor Persona, Risk Profiling and Suitability Architecture](INVESTOR_PERSONA_AND_SUITABILITY.md) for the detailed model, workflow, privacy controls and release gates.
