@@ -399,3 +399,8 @@ A dated competitor, market-data, AI, regulatory and go-to-market landscape study
 The original 180-day roadmap is a broad concept roadmap. The current execution plan is now gated by competitor research, customer validation, market-data licensing and regulatory review. It prioritises a narrow workflow: market context → strategy/payoff analysis → realistic backtesting → paper-trade/journal → review.
 
 The updated 90-day plan, stage exit criteria, spend controls, data-vendor questions, compliance workstream and go/no-go gates are maintained in [planning/UPDATED_EXECUTION_PLAN_2026-12-27.md](planning/UPDATED_EXECUTION_PLAN_2026-12-27.md). Treat this as the active execution plan; the earlier roadmap remains historical context until the plan is revised.
+
+
+## 18. Deep India market gap analysis — 27 December 2026
+
+The latest competitor research shows that AI screening, options backtesting, broker-linked journals and AI trading coaches are already available. The product thesis has therefore been narrowed to a testable **Evidence Loop**: hypothesis → data/provenance → reproducible backtest → actual fills → post-trade review. See [the deep market gap analysis](research/INDIA_MARKET_GAP_ANALYSIS_2026-12-27.md) and the updated [execution plan](planning/UPDATED_EXECUTION_PLAN_2026-12-27.md). This is a hypothesis to validate with users, not a claim that competitors lack these features.
