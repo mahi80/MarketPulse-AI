@@ -392,3 +392,10 @@ Build trust before scale. MarketPulse AI should win because the data is reliable
 ## Competitive research
 
 A dated competitor, market-data, AI, regulatory and go-to-market landscape study for India is maintained in [`research/INDIA_MARKET_LANDSCAPE_2026-12-27.md`](research/INDIA_MARKET_LANDSCAPE_2026-12-27.md). It includes competitor mapping, published pricing snapshots, data-licensing risks, SEBI reference points, product whitespace and an MVP recommendation.
+
+
+## 17. Updated execution plan — 27 December 2026
+
+The original 180-day roadmap is a broad concept roadmap. The current execution plan is now gated by competitor research, customer validation, market-data licensing and regulatory review. It prioritises a narrow workflow: market context → strategy/payoff analysis → realistic backtesting → paper-trade/journal → review.
+
+The updated 90-day plan, stage exit criteria, spend controls, data-vendor questions, compliance workstream and go/no-go gates are maintained in [planning/UPDATED_EXECUTION_PLAN_2026-12-27.md](planning/UPDATED_EXECUTION_PLAN_2026-12-27.md). Treat this as the active execution plan; the earlier roadmap remains historical context until the plan is revised.
