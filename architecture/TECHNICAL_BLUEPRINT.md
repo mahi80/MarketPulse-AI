@@ -896,3 +896,12 @@ A deterministic Risk Profile & Suitability Service owns questionnaire versions, 
 Scheme Riskometer is one product-risk input, not the full client suitability assessment. Personalised mutual-fund scheme selection or securities allocation is disabled until Indian securities counsel confirms the applicable IA/RA/distribution classification, registration/authorisation, onboarding, disclosures, recordkeeping and operational controls.
 
 See [Investor Persona, Risk Profiling and Suitability Architecture](INVESTOR_PERSONA_AND_SUITABILITY.md) for the detailed model, workflow, privacy controls and release gates.
+
+
+## 26. Omnichannel communication and notification platform
+
+MarketPulse will support an in-app inbox, mobile push, email, SMS, official WhatsApp Business Platform and Telegram Bot through one Go-based notification service. A central preference/consent/entitlement gate, template service, scheduler, durable outbox, channel router and verified provider-webhook receiver control all delivery. Agents create typed notification intents only; they cannot call messaging providers directly.
+
+Each user controls linked/verified channels, category consent, cadence, quiet hours, timezone, frequency caps, language and pause/unlink settings. Persona can adapt explanation depth but cannot infer preferences, override quiet hours or change regulated-advice boundaries. WhatsApp uses official business APIs/BSPs; Telegram accounts are linked with short-lived challenges; Indian SMS requires applicable DLT/template/consent compliance review. Use idempotent at-least-once delivery, deduplication, bounded retries and cost controls. Keep sensitive financial data out of SMS and lock-screen text by default.
+
+Rollout: P0 in-app/email; P1 push/SMS; P2 WhatsApp/Telegram; P3 intelligent digests and relevance throttling. Full design: [Omnichannel Communication Architecture](OMNICHANNEL_COMMUNICATION_ARCHITECTURE.md).
