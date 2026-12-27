@@ -274,3 +274,14 @@ The competitor review shows that AI screening, options analytics, sophisticated 
 At least 8 of 20 target traders should independently describe the same evidence/review workflow pain; at least 5 should agree to test a prototype using real historical examples; at least 3 should make a credible paid-pilot commitment. These are internal decision thresholds, not market benchmarks.
 
 The detailed evidence, competitor coverage matrix, gap ranking, interview script and test checklist are in [research/INDIA_MARKET_GAP_ANALYSIS_2026-12-27.md](../research/INDIA_MARKET_GAP_ANALYSIS_2026-12-27.md). If the Evidence Loop hypothesis is not validated, narrow or pivot before releasing further budget.
+
+
+## 13. Macro–Micro Adaptive Intelligence Engine
+
+Add a strategic intelligence layer that monitors global and Indian macroeconomics, sector/company microeconomics, market structure and derivatives positioning. It should connect macro events to sector/company exposure, calculate separate evidence-based sentiment components, detect uncertain market regimes and rank developments by each user's explicit watchlists and saved hypotheses.
+
+**Self-learning must be controlled:** update data-quality and relevance from feedback; train models offline; validate with point-in-time, walk-forward and out-of-sample tests; compare champion/challenger versions; require approval; version every output; monitor drift and roll back. Do not allow uncontrolled online model-weight changes from user clicks or daily market moves.
+
+**Personalised output:** what changed, why it may matter, supporting sources/timestamps, counter-evidence, uncertainty and why it is relevant to the user's saved interests. Keep factual observation, model inference, scenario and advice distinct. Personalised security-specific recommendations remain gated by the applicable SEBI IA/RA framework and counsel approval.
+
+The detailed architecture, official source register, data governance, sentiment dimensions, regime detection, transmission graph, learning lifecycle, assistant response contract and phased delivery are documented in [architecture/MACRO_MICRO_ADAPTIVE_INTELLIGENCE_ENGINE.md](../architecture/MACRO_MICRO_ADAPTIVE_INTELLIGENCE_ENGINE.md).
