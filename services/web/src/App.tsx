@@ -3,6 +3,7 @@ import { api, errorMessage } from "./api";
 import { BarsPanel } from "./components/BarsPanel";
 import { BacktestForm } from "./components/BacktestForm";
 import { IndicatorsPanel } from "./components/IndicatorsPanel";
+import { IngestionPanel } from "./components/IngestionPanel";
 import { InstrumentsPanel } from "./components/InstrumentsPanel";
 import { JournalPanel } from "./components/JournalPanel";
 import { PayoffPanel } from "./components/PayoffPanel";
@@ -22,6 +23,7 @@ type Tab =
   | "payoff"
   | "journal"
   | "data"
+  | "ingestion"
   | "quality"
   | "instruments"
   | "runs";
@@ -34,6 +36,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "payoff", label: "Payoff" },
   { id: "journal", label: "Journal" },
   { id: "data", label: "Data" },
+  { id: "ingestion", label: "Ingestion" },
   { id: "quality", label: "Quality" },
   { id: "instruments", label: "Instruments" },
   { id: "runs", label: "Runs" },
@@ -183,6 +186,10 @@ export default function App() {
         ) : null}
 
         {tab === "journal" ? <JournalPanel /> : null}
+
+        {tab === "ingestion" ? (
+          <IngestionPanel version={dataVersion} onImported={handleImported} />
+        ) : null}
 
         {tab === "quality" ? <QualityPanel version={dataVersion} /> : null}
 

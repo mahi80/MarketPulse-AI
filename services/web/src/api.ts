@@ -4,6 +4,9 @@ import type {
   CalendarSessionsResponse,
   ImportMeta,
   ImportResult,
+  IngestReceipt,
+  IngestReceiptSummary,
+  IngestReport,
   IndicatorSpec,
   IndicatorsResponse,
   Instrument,
@@ -199,6 +202,25 @@ export const api = {
     const qs = sp.toString();
     return request<CalendarSessionsResponse>(`/api/v1/calendar/sessions${qs ? `?${qs}` : ""}`);
   },
+
+  /** Validate (dry run) or apply a licensed dataset delivery (multipart manifest + files). */
+  runIngestion: (manifestJson: string, files: File[], dryRun: boolean) => {
+    const form = new FormData();
+    form.append("manifest", manifestJson);
+    for (const f of files) form.append("files", f, f.name);
+    return request<IngestReport>(`/api/v1/ingestions${dryRun ? "?dry_run=true" : ""}`, {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  listIngestions: () =>
+    request<{ ingestions: IngestReceiptSummary[] }>("/api/v1/ingestions").then(
+      (r) => r.ingestions ?? [],
+    ),
+
+  getIngestion: (id: string) =>
+    request<IngestReceipt>(`/api/v1/ingestions/${encodeURIComponent(id)}`),
 };
 
 export function errorMessage(e: unknown): string {
