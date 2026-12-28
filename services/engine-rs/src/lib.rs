@@ -1,0 +1,16 @@
+//! MarketPulse deterministic compute engine.
+//!
+//! Owned by the Rust compute plane (see `architecture/TECHNICAL_BLUEPRINT.md` §4).
+//! Every module here is deterministic given inputs and version:
+//!
+//! - [`calendar`]: Indian exchange calendar, sessions and weekly/monthly expiry rules (IST).
+//! - [`indicators`]: technical indicators with golden-tested definitions.
+//! - [`greeks`]: Black-Scholes-Merton pricing, Greeks and implied volatility.
+//! - [`costs`]: Indian F&O cost model (STT, exchange charges, stamp duty, SEBI fee, GST, brokerage).
+//! - [`backtest`]: event-driven bar backtester that executes signals at the next bar open.
+
+pub mod backtest;
+pub mod calendar;
+pub mod costs;
+pub mod greeks;
+pub mod indicators;

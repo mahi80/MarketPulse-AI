@@ -1,0 +1,17 @@
+# Rust build artifacts
+services/engine-rs/target/
+
+# Python caches (tooling/notebooks)
+__pycache__/
+*.pyc
+
+# Local runtime data
+*.db
+*.db-wal
+*.db-shm
+*.duckdb
+*.parquet
+audit.jsonl
+services/api-go/api
+services/api-go/bin/
+.env

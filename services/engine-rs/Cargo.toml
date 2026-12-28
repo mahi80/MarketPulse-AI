@@ -1,0 +1,11 @@
+[package]
+name = "mp-engine"
+version = "0.1.0"
+edition = "2021"
+description = "MarketPulse deterministic compute engine: calendar, indicators, Greeks, Indian cost model and backtester."
+license = "UNLICENSED"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

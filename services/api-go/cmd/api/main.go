@@ -1,0 +1,80 @@
+// MarketPulse API — Go entrypoint.
+//
+// MVP surface: health/readiness/meta only. Strategy, backtest-run, journal and
+// broker-link endpoints land next, alongside the Rust engine sidecar.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/config"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/httpapi"
+)
+
+func main() {
+	cfg := config.Load()
+
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log)
+
+	auditFile, err := os.OpenFile(cfg.AuditFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		log.Error("open_audit_file", "path", cfg.AuditFile, "err", err)
+		os.Exit(1)
+	}
+	defer auditFile.Close()
+	aud := audit.New(auditFile)
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           httpapi.New(cfg, log, aud).Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	_ = aud.Append(audit.Event{
+		Actor:  "system",
+		Action: "server_started",
+		Detail: "env=" + cfg.Env + " version=" + cfg.Version + " port=" + cfg.Port,
+	})
+	log.Info("server_started", "port", cfg.Port, "env", cfg.Env, "version", cfg.Version)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			log.Error("server_failed", "err", err)
+			os.Exit(1)
+		}
+	case <-ctx.Done():
+		log.Info("shutdown_signal_received")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Error("graceful_shutdown_failed", "err", err)
+	}
+	_ = aud.Append(audit.Event{Actor: "system", Action: "server_stopped"})
+	log.Info("server_stopped")
+}
