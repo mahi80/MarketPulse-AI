@@ -1131,6 +1131,37 @@ Start the Go API (with `ENGINE_BIN` set) on `:8080` first. Override the dev
 proxy target with `MP_API_URL=http://localhost:18080 npm run dev` if the API
 runs on another port.
 
+## Container image (single-service AWS deployment)
+
+`docker build --build-arg APP_VERSION=$(git rev-parse --short HEAD) -t marketpulse-ai .`
+
+The multi-stage `Dockerfile` at the repo root builds one runtime image containing
+the Go API, the Rust `mp-engine` sidecar and the built React SPA
+(`ENGINE_BIN=/app/bin/mp-engine`, `WEB_DIR=/app/web`). It runs as non-root user
+`marketpulse` (uid/gid 10001) on port `8080` with `APP_ENV=production`,
+`DATA_DIR=/data` and `AUDIT_FILE=/data/audit.jsonl`, and has a `HEALTHCHECK` on
+`/healthz`.
+
+- `APP_ENV=production` makes startup fail closed unless `API_KEYS` is provided,
+  and sets the account session cookie `Secure` — terminate TLS in front of the
+  container (ALB / CloudFront / API Gateway).
+- `/healthz` is the liveness probe and `/readyz` the readiness probe (it returns
+  `503` when a configured dependency is unreachable; optional integrations
+  without env config report `disabled`).
+- Mount a persistent volume at `/data` for the file-backed research stores
+  (`bars/`, `runs/`, `journal/`, `reviews/`, `tradebooks/`, `watchlists/`,
+  `instruments/`, `ingestions/`) and the audit log. Those stores are local-disk,
+  single-writer and not yet tenant-scoped, so run one task/replica backed by a
+  persistent volume (EBS/EFS) until runs and the other research stores move to
+  Postgres. A host bind mount must be writable by uid 10001
+  (`chown -R 10001:10001 <dir>`); a named Docker volume inherits ownership from
+  the image.
+- Set `DATABASE_URL` to managed Postgres (e.g. RDS) for accounts and the
+  assistant. `OLLAMA_URL` and `STT_URL` point at external optional services and
+  are not bundled in this image.
+- The CI `Container image` job builds the image and smoke-tests the bundled
+  SPA, auth gate and engine-backed `/api/v1/payoff`.
+
 ## Playbook registry (Go control plane)
 
 `internal/playbook` maps a regime vector to a bounded, pre-validated playbook
