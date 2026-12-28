@@ -127,6 +127,7 @@ export default function App() {
                   report={activeRun.report}
                   subtitle={runSubtitle(activeRun)}
                   runId={activeRun.id || undefined}
+                  fingerprint={activeRun.inputs_fingerprint}
                 />
               ) : (
                 <section className="panel">

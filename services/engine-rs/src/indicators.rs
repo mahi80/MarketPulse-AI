@@ -68,7 +68,11 @@ pub fn rsi(values: &[f64], period: usize) -> Vec<Option<f64>> {
     out[period] = Some(rsi_from_averages(avg_gain, avg_loss));
     for i in (period + 1)..n {
         let change = values[i] - values[i - 1];
-        let (gain, loss) = if change >= 0.0 { (change, 0.0) } else { (0.0, -change) };
+        let (gain, loss) = if change >= 0.0 {
+            (change, 0.0)
+        } else {
+            (0.0, -change)
+        };
         avg_gain = (avg_gain * (period as f64 - 1.0) + gain) / period as f64;
         avg_loss = (avg_loss * (period as f64 - 1.0) + loss) / period as f64;
         out[i] = Some(rsi_from_averages(avg_gain, avg_loss));
@@ -161,7 +165,11 @@ pub fn true_range(highs: &[f64], lows: &[f64], closes: &[f64]) -> Vec<Option<f64
     for i in 1..n {
         let prev = closes[i - 1];
         let range = highs[i] - lows[i];
-        out[i] = Some(range.max((highs[i] - prev).abs()).max((lows[i] - prev).abs()));
+        out[i] = Some(
+            range
+                .max((highs[i] - prev).abs())
+                .max((lows[i] - prev).abs()),
+        );
     }
     out
 }
@@ -286,8 +294,8 @@ mod tests {
         // gains sum = 3.34, losses sum = 1.40 → avg_gain = 0.238571, avg_loss = 0.1
         // RS = 2.385714 → RSI = 100 − 100 / (1 + RS) = 70.464135…
         let closes = [
-            44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08, 45.89,
-            46.03, 45.61, 46.28, 46.28, 46.00, 46.03, 46.41, 46.22, 45.64,
+            44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08, 45.89, 46.03,
+            45.61, 46.28, 46.28, 46.00, 46.03, 46.41, 46.22, 45.64,
         ];
         let out = rsi(&closes, 14);
         approx(out[14], 70.464135, 1e-4);
@@ -316,7 +324,9 @@ mod tests {
 
     #[test]
     fn macd_alignment_and_definition() {
-        let values: Vec<f64> = (0..60).map(|i| 100.0 + (i as f64 * 0.5).sin() * 5.0 + i as f64 * 0.1).collect();
+        let values: Vec<f64> = (0..60)
+            .map(|i| 100.0 + (i as f64 * 0.5).sin() * 5.0 + i as f64 * 0.1)
+            .collect();
         let (m, s, h) = macd(&values, 12, 26, 9);
         assert_eq!(m[24], None);
         assert!(m[25].is_some());
@@ -391,7 +401,10 @@ mod tests {
 
         // Edge cases: undefined positions stay None.
         assert_eq!(bollinger(&[1.0, 2.0], 3, 2.0).0, vec![None, None]);
-        assert_eq!(bollinger(&[1.0, 2.0, 3.0], 0, 2.0).0, vec![None, None, None]);
+        assert_eq!(
+            bollinger(&[1.0, 2.0, 3.0], 0, 2.0).0,
+            vec![None, None, None]
+        );
         let (m, u, l) = bollinger(&[1.0, 2.0, 3.0], 2, f64::NAN);
         assert!(m[1].is_some());
         assert_eq!(u, vec![None, None, None]);

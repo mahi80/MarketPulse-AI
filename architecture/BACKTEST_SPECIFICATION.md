@@ -1,33 +1,36 @@
 # Backtest Specification — Execution, Costs and Data Assumptions
 
 > **Status:** Working specification for the Stage-1 bar backtester. Sections marked **Implemented** describe behaviour pinned to code (`services/engine-rs/src/{backtest,costs,walkforward}.rs`, `services/api-go/internal/httpapi/{backtests,walkforward}.go`). Sections marked **Target policy** are required before production use and are not yet built.
-> **Market:** India — NSE F&O first (options and futures segments). Cash-equity corporate actions and expiry/contract lifecycle are specified here but not yet modelled.
-> **Rate caveat:** Default charges reflect commonly published NSE F&O rates (including the October 2024 STT change) and must be verified against current exchange, SEBI and broker schedules before production use. This document is not tax advice.
+> **Report version:** `backtest-v2` (execution, costs, liquidity, contract lifecycle, provenance) and `walkforward-v2`.
+> **Market:** India — NSE F&O first (options and futures segments). Cash-equity corporate actions are specified here but not yet modelled; lot-size changes, expiry settlement and effective-dated cost schedules are modelled in v2.
+> **Rate caveat:** Default charges reflect commonly published NSE F&O rates (including the October 2024 STT change and later schedule entries) and must be verified against current exchange, SEBI and broker circulars before production use. This document is not tax advice.
 > **Relationship:** Implements the "Backtest correctness gates" of [TECHNICAL_BLUEPRINT.md](TECHNICAL_BLUEPRINT.md) §10 and the Stage-1 deliverable "Backtest specification covering fees, taxes, slippage, liquidity, lot-size/contract changes, expiry handling and corporate actions as applicable" in [planning/UPDATED_EXECUTION_PLAN_2026-12-27.md](../planning/UPDATED_EXECUTION_PLAN_2026-12-27.md).
 
 ---
 
 ## 1. Scope
 
-The MVP backtester is a deterministic, single-instrument, long-only bar simulator exposed through
+The backtester is a deterministic, single-instrument, long-only bar simulator exposed through
 `POST /api/v1/backtests` and reused by the rolling walk-forward harness (`POST /api/v1/walkforward`).
-It answers one question: given a stored (or inline) OHLCV series, a strategy and a cost/slippage
-configuration, what would have happened to a fully-funded long position, including Indian F&O
-charges on every executed leg?
+It answers one question: given a stored (or inline) OHLCV series, a strategy and a
+cost/liquidity/slippage configuration, what would have happened to a fully-funded long position,
+including Indian F&O charges on every executed fill, liquidity-capped partial fills, and (in
+contract mode) lot-sized entries with expiry-day settlement?
 
-Out of scope for the MVP: multi-leg option structures (use the payoff engine for expiry P&L and
-scenario grids), short selling, intraday tick fills, order-book/market-impact simulation, margin
-and leverage modelling, portfolio-level capital allocation, dividends and corporate actions,
-contract rollover/expiry, and live execution. Every output is a simulation, not proof of future
-performance and not investment advice.
+Out of scope: multi-leg option structures (use the payoff engine for expiry P&L and scenario
+grids), short selling, intraday tick fills, order-book/market-impact simulation, margin and
+leverage modelling, portfolio-level capital allocation, dividends and corporate actions,
+contract rollover into the next expiry, and live execution. Every output is a simulation, not
+proof of future performance and not investment advice.
 
 **Reproducibility expectation (Stage-1 exit criterion):** the same input bars, strategy and
 config must always produce the same report. The engine has no randomness and no clock
-dependence; arithmetic is deterministic IEEE-754 `f64` in a fixed loop order.
+dependence; arithmetic is deterministic IEEE-754 `f64` in a fixed loop order. Each API run
+records a SHA-256 `inputs_fingerprint` over the resolved inputs (§8).
 
 ---
 
-## 2. Execution model — Implemented
+## 2. Execution model — Implemented (`backtest-v2`)
 
 Source: `engine-rs/src/backtest.rs`.
 
@@ -45,149 +48,262 @@ Source: `engine-rs/src/backtest.rs`.
 |---|---|---|---|
 | `initial_equity` | `100000` | `> 0` | Starting cash in ₹ |
 | `slippage_bps` | `0` | `0..=1000` (0–10%) | Adverse slippage per fill |
-| `segment` | `options` | `options` \| `futures` | Selects the cost schedule |
+| `segment` | `options` | `options` \| `futures` | Selects the cost schedule columns (§3) |
 | `close_at_end` | `true` | boolean | Force-close an open position at the final bar's close |
-| cost schedule | NSE F&O defaults (§3) | not exposed over HTTP yet | `CostConfig::default()` on every API run |
+| `cost_schedule` | `"auto"` | `auto` \| `nse-fno-2023-04` \| `nse-fno-2024-10` \| `nse-fno-2026-03` \| `nse-fno-2026-04` | `auto` picks the schedule in force at each fill bar's timestamp; an id pins that schedule for every fill. API trims/lower-cases the value |
+| `cost_overrides` | none | 9 optional fields, rates `0..=1`; `brokerage_per_order` `0..=1,000,000` | Layer per-run overrides on top of the selected schedule (§3.4) |
+| `max_participation_pct` | none (unlimited) | `(0, 100]` | Cap each fill at `pct% × bar.volume`; remainder carries to later bars (§2.5) |
+| `contract` | none | see below | Contract-mode sizing + expiry settlement (§2.6); forbids `config.qty` and `strategy.qty` |
+
+`contract` fields:
+
+| Field | Rules |
+|---|---|
+| `expiry` / `expiry_ts` | Exactly one. `expiry` is `YYYY-MM-DD`; the Go API resolves it to 15:30 IST (exchange close) on that date and stores `expiry_ts`. `expiry_ts` must be `> 0` |
+| `lots` | `1..=100000` (required in practice; default 0 is rejected) |
+| `lot_size` | `> 0` (required) |
+| `lot_changes` | Optional list of `{from` \| `from_ts`, `lot_size > 0}`. Exactly one of `from` (date resolved to IST midnight epoch) or `from_ts >= 0`; `from_ts` strictly increasing; each `<= expiry_ts` |
+| bars vs expiry | The last bar's `ts` must not exceed `expiry_ts` ("bars extend beyond contract expiry") |
 
 ### 2.2 Order timing and fill prices
 
 1. A strategy is evaluated on the **close of bar `i`** with only bars `0..=i` (no look-ahead).
-2. Any returned order fills at the **open of bar `i + 1`** — never on the signal bar. If the
-   signal fires on the last bar, no order is generated (the loop ends).
-3. A pending order is executed before `close_at_end` handling on the same bar.
+2. Any order generated fills starting at the **open of bar `i + 1`** — never on the signal bar.
+   If the signal fires on the last bar, no order is generated (the loop ends).
+3. Pending orders for the current bar execute **before** `close_at_end`/expiry handling on the
+   same bar.
 4. Fill price applies adverse slippage:
    - buy fill = `price × (1 + slippage_bps / 10000)`
    - sell fill = `price × (1 − slippage_bps / 10000)`
-   - The open is used for strategy entries/exits; the **final close** is used for the forced
-     end-of-data exit.
-5. Fees for a leg are computed on the slipped turnover (fill price × qty).
+   - Strategy entries/exits and carried partial fills use the **open**; the **final close** is
+     used for forced exits (end of data or expiry settlement).
+5. Fees for each fill are computed on the slipped turnover (fill price × fill qty) with the
+   schedule in force at that fill's bar timestamp (or the pinned schedule).
 
-Only one position exists at a time. Orders that do not fit the current state (another entry while
-long, an exit while flat, or qty ≤ 0) are ignored. There are no partial fills, no order
-rejections other than these state checks, and no intraday high/low fills — stops and targets
-are not modelled.
+Only one position exists at a time. An entry signal is ignored while a position is open, while
+an entry is still filling, or while an exit is pending; an exit signal while flat is ignored.
+An exit signal cancels any unfilled remainder of a pending entry.
 
 ### 2.3 Position, cash and equity accounting
 
-- On entry: `cash -= fill × qty + entry_cost` (the position is funded entirely from cash; there is
-  no margin, no leverage and no check that cash stays positive — size `qty` so the notional fits
-  the account).
-- On exit: `cash += fill × qty − exit_cost`; realised P&L is recorded as a trade.
-- Equity is marked to the close of every bar: `equity = cash + qty × close` while long, else `cash`.
-  The equity curve has one point per bar.
+- Every fill is settled against cash immediately:
+  - entry fill: `cash -= fill × fill_qty + fill_cost`; the position's unit count, entry notional,
+    entry cost and fill count accumulate across partial entry fills.
+  - exit fill: `cash += fill × fill_qty − fill_cost`; exit notional, exit cost and fill count
+    accumulate across partial exit fills. The trade is finalised when the remaining open qty
+    reaches zero (within `1e-9`).
+- The position is funded entirely from cash; there is no margin, no leverage and no check that
+  cash stays positive — size `qty`/lots so the notional fits the account.
+- Equity is marked to the close of every bar: `equity = cash + open_qty × close` while long,
+  else `cash`. The equity curve has one point per bar.
 - `final_equity` is the last equity point; `total_return_pct = (final_equity / initial_equity − 1) × 100`.
 - `max_drawdown_pct` is the largest peak-to-trough close-to-close decline as a percentage of the
   running peak, with the peak seeded from `max(initial_equity, first equity point)`.
-- If `close_at_end` is `false` and a position is still open on the last bar, it remains open:
-  the trade is not added to `trades`, exit costs are not charged, and `final_equity` is the
-  mark-to-market value at the final close.
+- If a position is still open at the end of the data and neither `close_at_end` nor expiry
+  settlement applies, it remains open: the trade is not added to `trades`, exit costs are not
+  charged, and `final_equity` is the mark-to-market value at the final close.
 
-Trade record fields: `entry_ts`, `entry_price` (slipped fill), `exit_ts`, `exit_price` (slipped
-fill), `qty`, `gross_pnl = (exit_price − entry_price) × qty`, `costs = entry_cost + exit_cost`,
-`net_pnl = gross_pnl − costs`. Report fields: `trades`, `final_equity`, `total_return_pct`,
-`max_drawdown_pct`, `total_costs`, `equity_curve` (`[ts, equity]` per bar).
+Trade record fields: `entry_ts` (first entry fill bar), `entry_price` (qty-weighted average
+slipped entry fill), `exit_ts` (last exit fill bar), `exit_price` (qty-weighted average slipped
+exit fill), `qty` (total units), `gross_pnl = exit_notional − entry_notional`,
+`costs = entry_cost + exit_cost`, `entry_cost`, `exit_cost`, `fills` (entry + exit fill count),
+`net_pnl = gross_pnl − costs`.
 
-### 2.4 Strategies
+Report fields (`backtest-v2`): `version`, `engine_version`, `trades`, `final_equity`,
+`total_return_pct`, `max_drawdown_pct`, `total_costs` (sum of `cost_breakdown`),
+`cost_breakdown{brokerage, stt, exchange_txn, stamp_duty, sebi_fee, gst}`, `slippage_cost`,
+`total_friction` (`total_costs + slippage_cost`), `equity_curve` (`[ts, equity]` per bar),
+`warnings[]`, `assumptions[]`, `execution{...}`, `contract` (null or
+`{expiry_ts, lots, lot_size, lot_changes, expired_in_position}`).
+
+`execution` records the resolved settings: `bars`, `first_ts`, `last_ts`, `segment`,
+`slippage_bps`, `close_at_end`, `max_participation_pct` (null = unlimited), `cost_schedule`
+(`"auto"` or pinned id), `cost_schedules_used` (ids that priced at least one fill, ordered by
+effective date), `cost_overrides` (only fields that were set), `fills` (total executed fills).
+
+### 2.4 Strategies and sizing
 
 | Strategy | Parameters | Signal logic | Exit |
 |---|---|---|---|
-| `ema_cross` | `fast`, `slow`, `qty` (required) | `fast >= 1`, `slow > fast`, `slow <= bars`. EMA seeded with the SMA of the first `period` values, then `ema = α·close + (1−α)·prev` with `α = 2/(period+1)` (same definition as `indicators-v1`). Long entry when previous `fast ≤ slow` and current `fast > slow`. | Exit when previous `fast ≥ slow` and current `fast < slow` |
-| `buy_and_hold` | `qty` (required) | Enters at the next bar's open after the first bar's close (bar 0 signal). | Only the end-of-data force close (if `close_at_end`) |
+| `ema_cross` | `fast`, `slow`, plus size: `qty` (fixed mode) or `config.contract` (contract mode) | `fast >= 1`, `slow > fast`, `slow <= bars`. EMA seeded with the SMA of the first `period` values, then `ema = α·close + (1−α)·prev` with `α = 2/(period+1)` (same definition as `indicators-v1`). Long entry when previous `fast ≤ slow` and current `fast > slow`. | Exit when previous `fast ≥ slow` and current `fast < slow` |
+| `buy_and_hold` | Size only (`qty` or `config.contract`) | Enters at the next bar's open after the first bar's close (bar 0 signal). | Only the forced close (end of data / expiry) |
 
 Notes:
 
 - `ema_cross` needs at least `slow` bars' worth of EMA values; on early bars it returns no signal.
+- **Fixed mode** (no `config.contract`): `strategy.qty` is required and must be `> 0`. `qty` is
+  in **units**, not lots: for options turnover = premium × units; for futures turnover =
+  price × units. Multiply by lot size yourself (preferred: use contract mode).
+- **Contract mode** (`config.contract` set): `strategy.qty` and `config.qty` must be omitted and
+  `config.qty` is rejected. Units are resolved at the signal bar's timestamp:
+  `lot_size(ts)` = the `lot_size` of the last `lot_changes` entry with `from_ts <= ts` (or the
+  base `lot_size`), and the order quantity = `lots × lot_size(ts)`.
 - If `strategy` is omitted, the engine defaults to `ema_cross(9, 21, qty = 1)` (API rejects a
   missing `qty` because `strategy.qty` must be `> 0`).
-- `qty` is in **units**, not lots: for options, turnover = premium × units; for futures,
-  turnover = price × units. Multiply by the contract lot size yourself (e.g. NIFTY lot 65 →
-  `qty = lots × 65`) and remember lots change over time (§6).
 
-### 2.5 Known execution idealisations
+### 2.5 Liquidity-aware partial fills — Implemented
 
-- Fills always happen at the next open regardless of gaps, volume or price limits.
-- Slippage is a fixed adverse basis-point haircut, not a spread or impact model.
+When `max_participation_pct` is set (e.g. `5` = at most 5% of the bar's volume):
+
+- Per-bar capacity = `max(0, bar.volume × pct / 100)`.
+- A pending entry/exit fills `min(remaining, capacity)` at the bar's open; any unfilled
+  remainder stays pending and retries on the following bar(s) at their open.
+- Each partial fill is a separate executed order: it is charged its own flat brokerage and its
+  own statutory components, and it is priced with the schedule in force on its own bar.
+- A bar with zero capacity (volume 0 or tiny volume) leaves the order pending and counts as a
+  zero-capacity bar.
+- A pending entry that is still unfilled at the end of the data is dropped; the unfilled unit
+  count is recorded in `warnings`.
+- Forced exits (final close, expiry settlement) liquidate the **full remaining quantity
+  uncapped** at the final close; if that quantity exceeds the cap, a warning is emitted.
+- When `max_participation_pct` is omitted, orders fill in full at the next open regardless of
+  volume (v1 behaviour).
+
+`warnings` (deterministic, only with a cap or contract/schedule caveats):
+
+- `"liquidity cap truncated N fill(s); the unfilled remainder was carried to later bars"`
+- `"liquidity cap left a pending order unfilled on N bar(s) with insufficient volume"`
+- `"forced exit at the final close exceeded the liquidity cap and was liquidated in full"`
+- `"N unit(s) of a pending entry order were left unfilled at the end of data"`
+- `"open position was settled at the contract expiry session close"`
+- `"N lot-size revision(s) applied to entries by effective timestamp"`
+- `"bars start before the earliest cost schedule (nse-fno-2023-04 effective 2023-04-01); earlier rates are not modelled and the earliest schedule was applied"` (auto mode only)
+
+### 2.6 Contract lifecycle and expiry settlement — Implemented
+
+- Entries are sized `lots × lot_size(ts)` at the signal bar (see §2.4). Lot-size changes apply
+  from their effective IST timestamp to entries signalled on or after it; an open position keeps
+  the units it was entered with.
+- The request is rejected when the last bar is later than `config.contract.expiry_ts`.
+- If the **final bar falls on the expiry date** (same IST calendar day via
+  `(ts + 19800) div 86400`), any open position is force-settled at that bar's close **even when
+  `close_at_end` is false**; `contract.expired_in_position` becomes `true` and a warning is
+  emitted. (If `close_at_end` is true and the data ends before expiry, the ordinary
+  end-of-data force close applies and `expired_in_position` stays `false`.)
+- `contract.lot_changes` is echoed in the report. Rolling into the next expiry is not modelled.
+
+### 2.7 Known execution idealisations
+
+- Fills happen at the next open regardless of gaps and price limits; there is no order-book or
+  intraday high/low fill simulation.
+- Slippage is a fixed adverse basis-point haircut, not a spread or market-impact model; impact is
+  represented only through the participation cap.
 - Equity is marked at bar closes only; intraday excursions are invisible to drawdown.
 - No stop-loss, take-profit, trailing stops or time exits are built into the engine.
-- The report currently carries no `assumptions` array (the payoff engine does); callers must
-  apply the assumptions in this document.
+- Liquidity depends on bar volume: synthetic EOD volumes are fictional and must not be used for
+  liquidity conclusions; zero-volume bars are flagged by the data-quality module.
+- The engine allows negative cash (no affordability check).
+- Every report carries an `assumptions` array (at least the four core assumptions plus
+  schedule/override/participation/contract-specific ones).
 
 ---
 
 ## 3. Fees and taxes — Implemented (`engine-rs/src/costs.rs`)
 
-Rates are fractions (`0.001 = 0.1%`). Every executed leg returns an itemised breakdown
-(`brokerage`, `stt`, `exchange_txn`, `stamp_duty`, `sebi_fee`, `gst`); a trade's `costs` field is
-the sum of both legs and `total_costs` sums every leg.
+Rates are fractions (`0.001 = 0.1%`) and are applied to the slipped turnover of **each executed
+fill**. Every fill returns an itemised breakdown (`brokerage`, `stt`, `exchange_txn`,
+`stamp_duty`, `sebi_fee`, `gst`). The report totals them into `cost_breakdown` and
+`total_costs = sum(cost_breakdown)`.
 
-### 3.1 Component formulas
+### 3.1 Effective-dated NSE F&O schedules
 
-`turnover` = fill price × qty (premium-based for options, notional-based for futures).
-`turnover` is floored at 0. Charges are computed per executed order (one order per leg).
+| Schedule id | Effective (IST) | STT options sell (% premium) | STT futures sell (% notional) | NSE txn options (% premium) | NSE txn futures (% notional) |
+|---|---|---|---|---|---|
+| `nse-fno-2023-04` | 2023-04-01 | 0.05% | 0.01% | 0.05% | 0.0019% |
+| `nse-fno-2024-10` | 2024-10-01 | 0.10% | 0.02% | 0.03503% | 0.00173% |
+| `nse-fno-2026-03` | 2026-03-01 | 0.10% | 0.02% | 0.03553% | 0.00183% |
+| `nse-fno-2026-04` | 2026-04-01 | 0.15% | 0.05% | 0.03553% | 0.00183% |
+
+Held constant across all schedules: brokerage ₹20 flat per executed fill; stamp duty 0.003%
+(options) / 0.002% (futures) on buys; SEBI turnover fee 0.0001% (₹10 per crore) on both sides;
+GST 18% on (brokerage + exchange txn + SEBI fee).
+
+Schedule selection:
+
+- `cost_schedule: "auto"` (default) chooses the schedule with the greatest `effective_from_ts`
+  that is `<=` the fill bar's timestamp. `effective_from_ts` is 00:00 IST on the effective date
+  (e.g. `nse-fno-2024-10` = 1727721000). Each fill is priced individually, so a run spanning a
+  revision switches mid-run; `execution.cost_schedules_used` lists the schedules that priced at
+  least one fill.
+- Bars before the earliest schedule (2023-04-01) are priced with the earliest schedule and
+  trigger a warning; pre-2023 tax accuracy is not claimed.
+- A schedule id pins that schedule for every fill (recorded in `execution.cost_schedule`).
+  `cost-schedule-id` + effective date are persisted in every report.
+
+### 3.2 Component formulas
+
+`turnover` = fill price × fill qty (premium-based for options, notional-based for futures),
+floored at 0. Charges are computed per executed fill.
 
 | Component | Options | Futures |
 |---|---|---|
-| Brokerage | ₹20 flat per order | ₹20 flat per order |
-| STT | sell side only: `0.1% × turnover` (premium) | sell side only: `0.02% × turnover` (notional) |
-| Exchange transaction charge | both sides: `0.03503% × turnover` (NSE options) | both sides: `0.00173% × turnover` (NSE futures) |
+| Brokerage | ₹20 flat per fill | ₹20 flat per fill |
+| STT | sell side only: `stt_options_sell × turnover` (premium) | sell side only: `stt_futures_sell × turnover` (notional) |
+| Exchange transaction charge | both sides: `exchange_txn_options × turnover` (NSE options) | both sides: `exchange_txn_futures × turnover` (NSE futures) |
 | Stamp duty | buy side only: `0.003% × turnover` | buy side only: `0.002% × turnover` |
 | SEBI turnover fee | both sides: `0.0001% × turnover` | both sides: `0.0001% × turnover` |
 | GST | `18% × (brokerage + exchange txn + SEBI fee)` | `18% × (brokerage + exchange txn + SEBI fee)` |
 
-Leg total = sum of the six components. STT is never charged on buy legs; stamp duty is never
+Fill total = sum of the six components. STT is never charged on buy legs; stamp duty is never
 charged on sell legs; GST does not apply to STT or stamp duty in this model.
 
-### 3.2 Worked examples (independently checkable)
+Not modelled: broker-specific brokerage slabs, NSE vs BSE exchange-rate differences, IPFT,
+clearing/clearing-member charges, minimum/rounding conventions, DP charges or delivery STT for
+cash equity, margin funding interest, auto square-off fees, GST on other bases, STT on exercised
+options, and exchange penalty/price-band rejections.
 
-**Options round trip** — buy 75 units at ₹150, sell 75 units at ₹200:
+### 3.3 Worked examples (independently checkable)
+
+**Options round trip under the current default `nse-fno-2026-04`** — buy 75 units at ₹150, sell
+75 units at ₹200 (`costs::tests::options_round_trip_current_schedule`):
 
 | Leg | Turnover | Brokerage | STT | Exchange | Stamp | SEBI | GST | Total |
 |---|---|---|---|---|---|---|---|---|
-| Buy @150 | 11,250 | 20.00 | 0 | 3.940875 | 0.3375 | 0.01125 | 4.3113825 | **28.6010075** |
-| Sell @200 | 15,000 | 20.00 | 15.00 | 5.2545 | 0 | 0.015 | 4.54851 | **44.81801** |
+| Buy @150 | 11,250 | 20.00 | 0 | 3.997125 | 0.3375 | 0.01125 | 4.3215075 | **28.6673825** |
+| Sell @200 | 15,000 | 20.00 | 22.50 | 5.3295 | 0 | 0.015 | 4.56201 | **52.40651** |
 
-Round-trip costs = **₹73.4190175** (unit test `costs::tests::options_round_trip_nifty_example`).
+Round-trip costs = **₹81.0738925**.
 
-**Futures legs** — one NIFTY lot of 75 units: buy at ₹23,500 (notional ₹17,62,500), sell at ₹23,600
-(notional ₹17,70,000):
+**Options round trip under `nse-fno-2024-10`** (same legs,
+`costs::tests::oct_2024_schedule_matches_published_rates`): buy ₹28.6010075, sell ₹44.81801,
+round trip **₹73.4190175** — the October 2024 schedule with STT 0.10% options / 0.02% futures.
+
+**Futures legs under `nse-fno-2026-04`** — one NIFTY lot of 75 units: buy at ₹23,500 (notional
+₹17,62,500), sell at ₹23,600 (notional ₹17,70,000):
 
 | Leg | Brokerage | STT | Exchange | Stamp | SEBI | GST | Total |
 |---|---|---|---|---|---|---|---|
-| Buy @23,500 | 20.00 | 0 | 30.49125 | 35.25 | 1.7625 | 9.405675 | **96.909425** |
-| Sell @23,600 | 20.00 | 354.00 | 30.621 | 0 | 1.77 | 9.43038 | **415.82138** |
+| Buy @23,500 | 20.00 | 0 | 32.25375 | 35.25 | 1.7625 | 9.722925 | **98.989175** |
+| Sell @23,600 | 20.00 | 885.00 | 32.391 | 0 | 1.77 | 9.74898 | **948.90998** |
 
-Round-trip costs = **₹512.730805**. Note the asymmetry: futures STT on the sell leg dominates.
+Round-trip costs = **₹1047.899155**. Note the asymmetry: futures STT on the sell leg dominates.
 
 **End-to-end hand check** — `buy_and_hold` qty 10, default config (`segment = options`,
-`initial_equity = 100000`, `slippage_bps = 0`, `close_at_end = true`), 4 bars with
-opens `100, 100, 102, 105` and closes `100, 102, 105, 110`:
+`initial_equity = 100000`, `slippage_bps = 0`, `close_at_end = true`, `auto` schedule), 4 bars
+dated 2026-04-27 IST with opens `100, 100, 102, 105` and closes `100, 102, 105, 110`:
 signal on bar 0 → enter at bar 1 open (100) → force close at bar 3 close (110).
-`gross_pnl = (110 − 100) × 10 = 100`; entry cost = ₹24.044534; exit cost = ₹25.1559874;
-`costs = ₹49.2005214`; `net_pnl = ₹50.7994786`; `final_equity = ₹100,050.7994786`
-(matches `backtest::tests::entry_executes_at_next_bar_open_no_lookahead`).
+`gross_pnl = (110 − 100) × 10 = 100`; entry cost = ₹24.050434; exit cost = ₹25.7124774;
+`costs = ₹49.7629114`; `net_pnl = ₹50.2370886`; `final_equity = ₹100,050.2370886`;
+`fills = 2`, `total_friction = total_costs` (no slippage).
 
-### 3.3 Slippage as a cost
+### 3.4 Cost overrides
+
+`config.cost_overrides` layers any subset of the nine `CostConfig` fields
+(`brokerage_per_order`, `stt_options_sell`, `stt_futures_sell`, `exchange_txn_options`,
+`exchange_txn_futures`, `stamp_duty_options_buy`, `stamp_duty_futures_buy`, `sebi_fee`, `gst`)
+on top of the **selected** schedule for every fill (auto-selected or pinned). Rates are bounded
+`0..=1` and `brokerage_per_order` `0..=1,000,000` by both API and engine. Applied overrides are
+echoed in `execution.cost_overrides` (set fields only) and listed in the report's `assumptions`.
+Typical use: model a discount-broker zero-brokerage plan or a different GST treatment without
+editing code.
+
+### 3.5 Slippage as a cost
 
 Slippage changes the fill price before charges are computed, so it increases or reduces turnover
-and STT/exchange/SEBI/GST amounts proportionally. A 10 bps round trip on a flat price costs
-roughly 10 bps of notional per leg (plus statutory charges). Recommended reporting: show
-`total_costs` and run sensitivity at 0/1/5/10 bps.
-
-### 3.4 Period correctness and configurability
-
-- **Implemented:** the schedule is a single static `CostConfig` applied to every historical bar.
-  It reflects one (post-October 2024) rate regime and is not effective-date aware. Results on
-  older data are therefore not historically tax-accurate and must be labelled as such.
-- **Implemented:** `CostConfig` is configurable in Rust; defaults are unit-tested.
-- **Not yet exposed:** the HTTP/stdio backtest `config` does not accept cost overrides, and run
-  records do not store a cost-sheet version — every API run uses `CostConfig::default()`.
-- **Not modelled:** broker-specific brokerage slabs, NSE vs BSE exchange-rate differences, IPFT,
-  clearing/clearing-member charges, minimum/rounding conventions per exchange, DP charges or
-  delivery STT for cash equity, margin funding interest, auto square-off fees, GST on other
-  bases, and exchange penalty/price-band rejections.
-- **Target policy:** version the cost schedule (`cost-schedule-id` + effective-from date),
-  persist the resolved schedule in every run record, expose overrides/effective periods, and add
-  a golden test per historical regime before showing pre-2024 tax-accurate claims.
+and STT/exchange/SEBI/GST amounts proportionally. The report separates `slippage_cost` (sum of
+`|fill − ref price| × qty` per fill) from `total_costs` and reports
+`total_friction = total_costs + slippage_cost`. Recommended: show both and run sensitivity at
+0/1/5/10 bps.
 
 ---
 
@@ -195,87 +311,74 @@ roughly 10 bps of notional per leg (plus statutory charges). Recommended reporti
 
 - One configurable parameter `slippage_bps` (0–1000, default 0) applied adversely to every fill:
   buys at `price × (1 + bps/10,000)`, sells at `price × (1 − bps/10,000)`.
-- Applied to strategy entries/exits at the next open and to the forced end-of-data exit at the
-  final close.
-- **Not modelled:** bid/ask spread, level-2 depth, market impact as a function of order size,
-  partial fills, price bands/circuit limits, gap-through fills for stops (stops themselves are
-  not part of the engine).
+- Applied to strategy entries/exits and carried partial fills at the next open, and to the forced
+  exit at the final close.
+- Reported separately as `slippage_cost` and folded into `total_friction`.
+- **Not modelled:** bid/ask spread, level-2 depth, market impact as a function of order size
+  beyond the participation cap, price bands/circuit limits, gap-through fills for stops (stops
+  themselves are not part of the engine).
 - **Guidance:** the API examples use `slippage_bps: 1.0`; treat any single value as an
   assumption and publish sensitivity around it.
 
 ---
 
-## 5. Liquidity — Gap
+## 5. Liquidity — Implemented (v2)
 
-**Implemented:** none. `volume` is validated (`>= 0`) but the backtester fills the full `qty`
-regardless of bar volume. Zero-volume bars are detected by the data-quality module
-(`internal/quality`, surfaced in the Quality tab) but do not block a backtest.
+**Implemented:** optional `max_participation_pct` caps each fill at `pct% × bar.volume` and
+carries the remainder to later bars as partial fills (§2.5). Each partial fill is billed as its
+own order (flat brokerage repeated) and priced with the schedule of its own bar. The report
+carries `execution.max_participation_pct`, `execution.fills`, per-trade `fills`, and liquidity
+`warnings` (truncated fills, zero-capacity bars, capped forced exit, unfilled entry at end).
+`assumptions` states the cap and the forced-exit rule.
 
-**Limitations:** a small bar volume cannot absorb a large notional; the equity curve ignores the
-participation cost of liquidating size; synthetic EOD volumes (from `cmd/seed-demo`) are
-fictional and must never be used to draw liquidity conclusions.
+**Limitations:** volume is not checked for quality; synthetic EOD volumes (from `cmd/seed-demo`)
+are fictional and must not be used to draw liquidity conclusions. There is no per-bar
+market-impact penalty beyond the cap, no partial-fill rejection error (a tiny cap simply fills
+slowly), and the forced exit ignores the cap by design (flagged by warning).
 
-**Target policy (Stage 2):**
-
-1. Optional `max_participation_pct` (e.g. default 1–5% of bar volume): cap fill quantity to
-   `pct × bar.volume`, producing partial fills and carry-over of the unfilled quantity to the
-   next bar; or reject the request with an explicit error when `qty` exceeds the cap on every bar.
-2. Emit a `warnings` array in the report when any fill exceeds the participation cap, when bars
-   have zero volume, or when the position notional exceeds free cash (remember: the engine
-   currently allows negative cash).
-3. Volume-aware slippage: widen slippage when `qty / bar.volume` is large.
-4. Surface a liquidity assumption in the report `assumptions` list matching the payoff engine.
-
-Until then, callers must choose `qty` so that `qty << bar volume` and set `slippage_bps`
-conservatively; treat backtests on thin or synthetic-volume data as illustrative only.
+**Target policy (Stage 3):** volume-aware slippage (widen slippage when `qty / bar.volume` is
+large), session-aware partial fill limits, and a configurable "reject unfilled at end" policy.
 
 ---
 
-## 6. Lot size, contract changes and expiry — Gap
+## 6. Lot size, contract changes and expiry — Implemented (v2)
 
-**Implemented:** `qty` is fixed units for the entire run. The bar backtester does not read the
-instrument master (`internal/instruments` has reference lot sizes, expiries, strikes and option
-types for built-in indices/equities and user-added contracts, but these are not linked to
-backtest requests). There is no rollover, no expiry handling and no contract-lifecycle state.
+**Implemented:** contract mode (`config.contract`) sizes each entry as `lots × lot_size(ts)`
+with lot-size revisions keyed by effective timestamp, validates that bars do not extend past
+`expiry_ts`, and settles any open position at the final bar's close when that bar falls on the
+expiry date (IST day), recording `contract.expired_in_position` and a warning. The report echoes
+the full contract spec (`expiry_ts`, `lots`, `lot_size`, `lot_changes`) and adds an assumption
+that rolling is not modelled. Date fields (`expiry`, `lot_changes[].from`) are resolved by the
+Go API to IST epochs (expiry at 15:30 IST, lot changes at 00:00 IST).
 
 **Why this matters for F&O:**
 
 - Lot sizes are revised by the exchanges from time to time (for example the 2024 index-derivative
   lot revisions). A backtest spanning a revision with fixed `qty` misstates notional, STT and
-  P&L after the change.
+  P&L after the change; `lot_changes` applies the revision to entries on or after its timestamp.
 - A futures/options backtest must run on a single contract expiry or on an explicitly rolled
   series. A vendor "continuous" series silently hides roll gaps and roll costs; a raw stitched
-  series introduces artificial price jumps on roll dates that the current engine will trade as
-  if they were market moves.
-- Index derivatives are cash-settled at expiry; single-stock derivatives are physically settled
-  (delivery obligations, STT on exercise/delivery, stock-specific expiry mechanics). Options
-  positions at expiry settle to intrinsic value if ITM or expire worthless; the backtester does
-  not model either.
-- Weekly and monthly expiries (NSE Tuesday, BSE Thursday per the calendar rules in
-  `engine-rs/src/regime.rs` / `internal/marketcal`) are not special-cased.
+  series introduces artificial price jumps on roll dates that the engine trades as market moves.
 
-**Operational rules until the gap is closed:**
+**Not modelled (still gaps):** rollover into the next expiry/contract, physical-settlement
+mechanics for single-stock derivatives and STT on exercise/delivery, options expiry settlement
+to intrinsic value vs worthless (the engine settles the traded price at the expiry close, which
+for a single-option series is the premium), weekly/monthly expiry calendar special-casing,
+linking `config.contract` to the instrument master (`internal/instruments`) automatically, and
+contract-master checks (segment/underlying match).
 
-1. Backtest one contract at a time (single expiry for options/futures). Do not feed a raw
-   stitched continuous contract series; if a rolled series is used, use one where the price
-   history is already back-adjusted (declare the method in the import provenance `source` /
-   `dataset` / `licence` fields) and treat roll cost as additional slippage.
-2. Set `qty = lots × lot_size` for the contract's actual lot size on that date, and re-run
-   segments around any known lot-size change instead of crossing it with one `qty`.
-3. Do not hold an options backtest past the contract's expiry date; stop the series at the
-   expiry session. Use the payoff engine (`POST /api/v1/payoff`) for expiry P&L of multi-leg
-   structures — it explicitly excludes costs and early exercise in its `assumptions`.
+**Operational rules until rollover lands:**
 
-**Target policy (Stage 2):**
+1. Backtest one contract at a time (single expiry). Do not feed a raw stitched continuous
+   series; if a rolled series is used, use a back-adjusted one (declare the method in import
+   provenance `source`/`dataset`/`licence`) and treat roll cost as additional slippage.
+2. Prefer contract mode with the contract's actual lot history (`lot_changes`) and expiry date.
+3. Use the payoff engine (`POST /api/v1/payoff`) for multi-leg expiry P&L — it explicitly
+   excludes costs and early exercise in its `assumptions`.
 
-- Request-level `lots` + `instrument` reference; engine resolves the lot size as of each bar
-  from a versioned, point-in-time contract calendar (contract master version stored in the run).
-- Expiry policy: default square-off at the expiry session's close (cash-settled index
-  derivatives); optional roll rule (roll at a specified bars-before-expiry offset into the next
-  contract with explicit roll slippage); error with a clear message if a run crosses an expiry
-  or a lot-size change without an explicit policy.
-- Contract master checks before backtesting a symbol (expiry ≥ last bar, lot size present,
-  segment matches `config.segment`).
+**Target policy (Stage 2/3):** request-level `instrument` reference resolving lot size and
+expiry from the versioned contract master; explicit roll rules with roll slippage; error when a
+run crosses an expiry or lot-size change without an explicit policy.
 
 ---
 
@@ -320,39 +423,46 @@ bonuses, rights issues, dividends, mergers/demergers, symbol changes, buybacks o
 
 ## 8. Reproducibility and run provenance
 
-**Implemented today:**
+**Implemented today (`backtest-v2`):**
 
 - A backtest is a pure function of `(bars, strategy, config, compiled engine code)`. Re-running
   the same request on the same engine build produces the same numbers bit-for-bit.
 - The Go API persists each run to `DATA_DIR/runs/<id>.json` with `id` (UTC timestamp + random
   suffix), `created_at`, `symbol` (if a stored symbol was used), bar count, `strategy`, `config`
-  and the full `report`; the audit log records `backtest_run` with `run=<id> symbol=... bars=...
-  trades=...`. Exports: JSON (full run), CSV (trade log incl. IST timestamps), equity CSV.
+  (normalised: date-based contract fields resolved to epochs, cost schedule lower-cased),
+  `inputs_fingerprint` (SHA-256 `"sha256:<hex>"` over the JSON of
+  `{symbol, bars, strategy, config}` as resolved after defaults/validation) and the full
+  `report`. `POST /api/v1/backtests` returns `{"run_id", "report", "inputs_fingerprint"}`.
+  The audit log records `backtest_run` with `run=<id> symbol=... bars=... trades=... version=...`.
+  Exports: JSON (full run), CSV (trade log incl. IST timestamps), equity CSV.
+- The report embeds `version: "backtest-v2"`, `engine_version` (sidecar crate version),
+  `cost_breakdown`, `slippage_cost`, `total_friction`, `cost_schedule` /
+  `cost_schedules_used` / `cost_overrides`, `execution` summary, `contract` report,
+  `warnings` and `assumptions`.
 - Dataset provenance is recorded on the bar series sidecar (`source`, `dataset`, `licence`,
   `entitlement`, `as_of`, `imported_at`, SHA-256 `fingerprint` of the stored canonical CSV).
   The deterministic synthetic seed (`cmd/seed-demo`, version `eod-synth-v1`) produces the same
   `fingerprint` on every machine for the same `-sessions` / `-end` inputs.
-- Walk-forward runs carry an explicit report version `walkforward-v1`.
+- Walk-forward runs carry an explicit report version `walkforward-v2` (schema unchanged from v1;
+  the cost/liquidity settings now flow into every window).
 
-**Not yet recorded in the run record (gaps):**
+**Still not recorded in the run record (gaps):**
 
-- the input series `fingerprint` (the hash exists on the bar sidecar but is not copied into
-  `DATA_DIR/runs/<id>.json`, and inline-bar requests have no fingerprint at all);
-- `engine_version` / build identity and the cost-schedule version;
+- the input series `fingerprint` copied from the bar sidecar (the `inputs_fingerprint` covers the
+  resolved bars themselves, so any bar change alters it);
 - the holiday/calendar version used by the strategy (none is used by the backtester today);
-- an `assumptions` / `warnings` list in the backtest report.
+- applied-policy versions for the contract master / corporate actions (not yet modelled).
 
-**Target policy (Stage 2):** embed `inputs_fingerprint` (SHA-256 of the canonical bar series and
-config, or of inline bars), `engine_version`, `cost_schedule_id` and applied-policy versions
-(calendar, contract master, corporate actions) in every run record; add a `backtest-v2` report
-version and an `assumptions` field; add a "re-run and compare" check that recomputes a stored
-run and reports drift.
+**Target policy (Stage 2):** add `bar_series_fingerprint` reference, a "re-run and compare"
+check that recomputes a stored run and reports drift, and policy versions for calendar /
+contract master / corporate actions when they exist.
 
 ---
 
 ## 9. Walk-forward validation — Implemented (`engine-rs/src/walkforward.rs`)
 
-The anti-overfitting gate for strategy parameters. Pinned to report version `walkforward-v1`.
+The anti-overfitting gate for strategy parameters. Pinned to report version `walkforward-v2`
+(schema identical to v1).
 
 - **Protocol:** non-overlapping rolling origin. Each window has `train_bars` in-sample bars
   followed immediately by `test_bars` out-of-sample bars; windows advance by `test_bars`.
@@ -365,13 +475,16 @@ The anti-overfitting gate for strategy parameters. Pinned to report version `wal
 - **Evaluation:** each winner is backtested once on the following test slice, starting from the
   equity the previous test window ended with (compounding); the test equity curves are stitched
   into a single out-of-sample curve used for OOS metrics.
+- **Costs and liquidity:** `config.cost_schedule`, `config.cost_overrides` and
+  `config.max_participation_pct` flow into every window's backtests (pinned schedule, overrides,
+  partial fills). `config.contract` is rejected in walk-forward mode.
 - **Outputs per window:** train/test metrics (`trades`, `final_equity`, `total_return_pct`,
   `max_drawdown_pct`, `total_costs`, `win_rate`, `profit_factor`), chosen `fast`/`slow`, date
   ranges; aggregate `oos`, `oos_equity_curve`, `oos_bars`, `total_bars`,
   `candidates_per_window`, and a `benchmark` that is a **full-series buy-and-hold reference**
   (includes training periods; for comparison only, not out-of-sample).
 - **Input requirements:** `train_bars >= 2`, `test_bars >= 2`, at least `train_bars + test_bars`
-  bars, `config.qty > 0`; same bar/config validation as backtests.
+  bars, `config.qty > 0`; same bar/config validation as backtests (no contract).
 - **Not done here:** multiple-testing correction, parameter-stability diagnostics, cost/slippage
   sensitivity sweeps, and OOS comparison against regime-conditioned baselines — targeted in
   Stage 2/3 as part of the Adaptive Regime Engine slow loop.
@@ -385,27 +498,38 @@ The anti-overfitting gate for strategy parameters. Pinned to report version `wal
 | No look-ahead (signal on bar `i`, fill on bar `i+1`) | Implemented | `backtest.rs` tests `entry_executes_at_next_bar_open_no_lookahead`, `exit_on_next_open_realises_trade` |
 | Adverse slippage on both legs | Implemented | `backtest.rs::slippage_is_adverse_on_both_legs` |
 | Invalid state orders ignored | Implemented | `backtest.rs::ignored_orders_while_in_position` |
-| Cost formulas and examples | Implemented | `costs.rs` tests (`options_round_trip_nifty_example`, `futures_legs_use_notional_and_sell_stt`, `zero_turnover_only_brokerage_and_gst`); §3.2 hand-checked |
-| Engine/API validation (bars, strategy, config) | Implemented | `main.rs` tests, `httpapi/backtest_test.go`, `httpapi/walkforward_test.go` |
+| Cost formulas and worked examples per schedule | Implemented | `costs.rs` tests (`options_round_trip_current_schedule`, `oct_2024_schedule_matches_published_rates`, `march_2026_schedule_keeps_stt_and_raises_exchange_charge`, `april_2023_schedule_matches_pre_oct_2024_rates`, `futures_legs_current_schedule`, `overrides_replace_selected_fields_only`); §3.3 hand-checked |
+| Effective-dated auto schedule selection + pinned schedule | Implemented | `costs.rs::schedule_lookup_respects_ist_midnight_boundaries`; `backtest.rs::cost_schedule_auto_switches_mid_run_and_pins`, `pinned_schedule_and_overrides_apply_to_every_fill` |
+| Cost overrides (HTTP → engine → report) | Implemented | `main.rs::backtest_v2_wires_overrides_participation_and_pinned_schedule`; `httpapi::TestBacktestV2ConfigNormalizationAndForwarding` |
+| Liquidity-aware partial fills and warnings | Implemented | `backtest.rs::liquidity_cap_splits_entry_and_bills_each_fill`, `zero_volume_bar_carries_pending_order`, `liquidity_cap_splits_exit_across_bars`, `unfilled_entry_at_end_warns_and_keeps_cash` |
+| Lot-size changes, contract expiry settlement | Implemented | `backtest.rs::contract_lots_and_expiry_settlement`, `units_spec_lot_changes_apply_by_timestamp`, `contract_lot_change_applies_to_second_entry`, `validate_contract_rejects_bad_inputs` |
+| Report v2 fields reconcile (`total_costs = Σ breakdown`, `total_friction`, `fills`) | Implemented | `backtest.rs::report_v2_fields_reconcile`; `main.rs::backtest_v2_report_shape_and_contract_mode` |
+| Engine/API validation (bars, strategy, config, contract dates) | Implemented | `main.rs` tests, `httpapi/backtest_test.go` (`TestBacktestV2ValidationErrors`), `httpapi/walkforward_test.go` |
 | Deterministic synthetic dataset + provenance | Implemented | `internal/synthdata` tests; WSL smoke (`seed-demo` → `/api/v1/backtests`) |
-| Point-in-time input snapshot & run-level versions | Gap | §8 target policy |
-| Liquidity/participation and warnings | Gap | §5 target policy |
-| Lot-size changes, expiry, rollover | Gap | §6 target policy |
+| Run-level input fingerprint + versions | Implemented | `httpapi/backtest_test.go` (fingerprint prefix/length, persisted equality); report `version`/`engine_version` |
 | Corporate actions | Gap | §7 target policy |
-| Effective-date cost schedules | Gap | §3.4 target policy |
+| Rollover into next expiry / contract master linkage | Gap | §6 target policy |
+| Volume-aware slippage / market impact | Gap | §5 target policy |
 
 A backtest is a simulation, not proof of future performance.
 
 ---
 
-## 11. Summary of explicit assumptions (to be surfaced in reports)
+## 11. Summary of explicit assumptions (surfaced in every report)
 
-1. Single instrument, single long position, fixed unit quantity, fully cash-funded (no margin,
-   no leverage, no shorting, no cash-sufficiency check).
-2. Strategy decisions at bar close; fills at the next bar's open at the open price adjusted by
-   `slippage_bps`; final open position force-closed at the last close when `close_at_end` is true.
-3. Full fills only — bar volume does not constrain size.
-4. Charges follow the single static default NSE F&O schedule in §3.1 applied to the slipped
-   turnover; no broker-specific, period-specific or state-specific variations.
-5. No expiry, rollover, lot-size changes, corporate actions, dividends, stops or intraday marks.
-6. Timestamps are exchange bar timestamps (IST in this repo); results are price-return based.
+The engine emits these in `report.assumptions`; callers should treat them as binding on results:
+
+1. Signals are evaluated at bar close and orders execute at the next bar open with adverse
+   slippage.
+2. Single long position only: fully cash funded, with no leverage, margin or short selling.
+3. Fees follow effective-dated NSE F&O schedules selected by fill timestamp unless a schedule is
+   pinned; STT on exercised options, IPFT charges and broker-specific brokerage slabs are not
+   modelled.
+4. Cost-schedule mode (auto per fill, or pinned id), applied overrides, and liquidity rule (no
+   cap, or `pct%` of bar volume with carry-over and each partial fill billed as a separate order;
+   forced exits liquidate in full regardless of the cap).
+5. In contract mode: entries are sized `lots × lot_size`, lot-size revisions apply from their
+   effective timestamps, an open position on expiry day settles at the expiry session close, and
+   rolling to the next expiry is not modelled.
+6. No corporate actions, dividends, stops or intraday marks; timestamps are exchange bar
+   timestamps (IST in this repo); results are price-return based.

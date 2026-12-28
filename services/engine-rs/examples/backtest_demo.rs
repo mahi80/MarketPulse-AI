@@ -73,7 +73,7 @@ fn main() {
     let cfg = BacktestConfig {
         initial_equity: 200_000.0,
         qty: 75.0,
-        slippage_bps: 1.0, // 1 bp adverse slippage
+        slippage_bps: 1.0,         // 1 bp adverse slippage
         segment: Segment::Futures, // futures-style cost model for the index
         ..BacktestConfig::default()
     };

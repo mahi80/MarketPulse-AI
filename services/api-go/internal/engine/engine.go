@@ -37,12 +37,54 @@ type StrategySpec struct {
 	Qty  float64 `json:"qty,omitempty"`
 }
 
+// CostOverrides replaces individual rates of the selected cost schedule for one
+// run. Nil fields keep the schedule's value. Rates are fractions (0.0005 = 0.05%);
+// brokerage_per_order is a flat currency amount per executed fill.
+type CostOverrides struct {
+	BrokeragePerOrder   *float64 `json:"brokerage_per_order,omitempty"`
+	STTOptionsSell      *float64 `json:"stt_options_sell,omitempty"`
+	STTFuturesSell      *float64 `json:"stt_futures_sell,omitempty"`
+	ExchangeTxnOptions  *float64 `json:"exchange_txn_options,omitempty"`
+	ExchangeTxnFutures  *float64 `json:"exchange_txn_futures,omitempty"`
+	StampDutyOptionsBuy *float64 `json:"stamp_duty_options_buy,omitempty"`
+	StampDutyFuturesBuy *float64 `json:"stamp_duty_futures_buy,omitempty"`
+	SEBIFee             *float64 `json:"sebi_fee,omitempty"`
+	GST                 *float64 `json:"gst,omitempty"`
+}
+
+// LotChangeSpec is a lot-size revision effective from an IST date (From,
+// YYYY-MM-DD, 00:00 IST) or an explicit epoch timestamp (FromTs). Exactly one of
+// From / FromTs must be set; the HTTP layer normalises From to FromTs and clears
+// From before the request reaches the sidecar.
+type LotChangeSpec struct {
+	From    string  `json:"from,omitempty"`
+	FromTs  int64   `json:"from_ts,omitempty"`
+	LotSize float64 `json:"lot_size"`
+}
+
+// ContractSpec describes one derivative contract lifecycle (no rolling to the
+// next expiry). Expiry is an IST date (settled at 15:30 IST); ExpiryTs is the
+// equivalent epoch timestamp. Exactly one must be set; the HTTP layer normalises
+// Expiry to ExpiryTs and clears Expiry. Entries are sized lots × lot_size, with
+// lot changes applied by bar timestamp.
+type ContractSpec struct {
+	Expiry     string          `json:"expiry,omitempty"`
+	ExpiryTs   int64           `json:"expiry_ts,omitempty"`
+	Lots       int             `json:"lots,omitempty"`
+	LotSize    float64         `json:"lot_size,omitempty"`
+	LotChanges []LotChangeSpec `json:"lot_changes,omitempty"`
+}
+
 type ConfigSpec struct {
-	InitialEquity *float64 `json:"initial_equity,omitempty"`
-	Qty           *float64 `json:"qty,omitempty"`
-	SlippageBps   *float64 `json:"slippage_bps,omitempty"`
-	Segment       string   `json:"segment,omitempty"`
-	CloseAtEnd    *bool    `json:"close_at_end,omitempty"`
+	InitialEquity       *float64       `json:"initial_equity,omitempty"`
+	Qty                 *float64       `json:"qty,omitempty"`
+	SlippageBps         *float64       `json:"slippage_bps,omitempty"`
+	Segment             string         `json:"segment,omitempty"`
+	CloseAtEnd          *bool          `json:"close_at_end,omitempty"`
+	CostSchedule        string         `json:"cost_schedule,omitempty"`
+	CostOverrides       *CostOverrides `json:"cost_overrides,omitempty"`
+	MaxParticipationPct *float64       `json:"max_participation_pct,omitempty"`
+	Contract            *ContractSpec  `json:"contract,omitempty"`
 }
 
 type BacktestRequest struct {
@@ -63,16 +105,70 @@ type Trade struct {
 	Qty        float64 `json:"qty"`
 	GrossPnl   float64 `json:"gross_pnl"`
 	Costs      float64 `json:"costs"`
-	NetPnl     float64 `json:"net_pnl"`
+	EntryCost  float64 `json:"entry_cost"`
+	ExitCost   float64 `json:"exit_cost"`
+	// Fills counts executed partial fills (entry + exit) that built and closed the trade.
+	Fills  int     `json:"fills"`
+	NetPnl float64 `json:"net_pnl"`
+}
+
+// CostBreakdown itemises statutory and brokerage charges summed over every
+// executed fill. Total equals the sum of the six components.
+type CostBreakdown struct {
+	Brokerage   float64 `json:"brokerage"`
+	STT         float64 `json:"stt"`
+	ExchangeTxn float64 `json:"exchange_txn"`
+	StampDuty   float64 `json:"stamp_duty"`
+	SEBIFee     float64 `json:"sebi_fee"`
+	GST         float64 `json:"gst"`
+}
+
+// ExecutionSummary records the resolved execution settings of a backtest-v2 run.
+type ExecutionSummary struct {
+	Bars                int           `json:"bars"`
+	FirstTs             int64         `json:"first_ts"`
+	LastTs              int64         `json:"last_ts"`
+	Segment             string        `json:"segment"`
+	SlippageBps         float64       `json:"slippage_bps"`
+	CloseAtEnd          bool          `json:"close_at_end"`
+	MaxParticipationPct *float64      `json:"max_participation_pct"`
+	CostSchedule        string        `json:"cost_schedule"`
+	CostSchedulesUsed   []string      `json:"cost_schedules_used"`
+	CostOverrides       CostOverrides `json:"cost_overrides"`
+	Fills               int           `json:"fills"`
+}
+
+// LotChangeReport echoes a lot-size revision applied during a run.
+type LotChangeReport struct {
+	FromTs  int64   `json:"from_ts"`
+	LotSize float64 `json:"lot_size"`
+}
+
+// ContractReport echoes the contract lifecycle of a run.
+type ContractReport struct {
+	ExpiryTs          int64             `json:"expiry_ts"`
+	Lots              int               `json:"lots"`
+	LotSize           float64           `json:"lot_size"`
+	LotChanges        []LotChangeReport `json:"lot_changes"`
+	ExpiredInPosition bool              `json:"expired_in_position"`
 }
 
 type Report struct {
-	Trades         []Trade      `json:"trades"`
-	FinalEquity    float64      `json:"final_equity"`
-	TotalReturnPct float64      `json:"total_return_pct"`
-	MaxDrawdownPct float64      `json:"max_drawdown_pct"`
-	TotalCosts     float64      `json:"total_costs"`
-	EquityCurve    [][2]float64 `json:"equity_curve"`
+	Version        string           `json:"version"`
+	EngineVersion  string           `json:"engine_version"`
+	Trades         []Trade          `json:"trades"`
+	FinalEquity    float64          `json:"final_equity"`
+	TotalReturnPct float64          `json:"total_return_pct"`
+	MaxDrawdownPct float64          `json:"max_drawdown_pct"`
+	TotalCosts     float64          `json:"total_costs"`
+	CostBreakdown  CostBreakdown    `json:"cost_breakdown"`
+	SlippageCost   float64          `json:"slippage_cost"`
+	TotalFriction  float64          `json:"total_friction"`
+	EquityCurve    [][2]float64     `json:"equity_curve"`
+	Warnings       []string         `json:"warnings"`
+	Assumptions    []string         `json:"assumptions"`
+	Execution      ExecutionSummary `json:"execution"`
+	Contract       *ContractReport  `json:"contract"`
 }
 
 // Runner executes the engine binary with `stdin` and returns stdout.

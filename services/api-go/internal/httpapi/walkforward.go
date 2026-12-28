@@ -124,8 +124,11 @@ func validateWalkForwardRequest(req *engine.WalkForwardRequest) error {
 	if err := validateBars(req.Bars); err != nil {
 		return err
 	}
-	if err := validateConfig(req.Config); err != nil {
+	if err := validateConfig(&req.Config); err != nil {
 		return err
+	}
+	if req.Config.Contract != nil {
+		return fmt.Errorf("config.contract is not supported in walk-forward")
 	}
 	if req.Config.Qty == nil || *req.Config.Qty <= 0 {
 		return fmt.Errorf("config.qty must be > 0")

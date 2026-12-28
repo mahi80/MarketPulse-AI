@@ -34,7 +34,10 @@ type Run struct {
 	Bars      int                 `json:"bars"`
 	Strategy  engine.StrategySpec `json:"strategy"`
 	Config    engine.ConfigSpec   `json:"config"`
-	Report    *engine.Report      `json:"report"`
+	// InputFingerprint is a SHA-256 over the resolved request inputs
+	// (symbol, bars, strategy, config) so a run can be reproduced and audited.
+	InputFingerprint string         `json:"inputs_fingerprint,omitempty"`
+	Report           *engine.Report `json:"report"`
 }
 
 // Summary is the list-view projection of a Run (no equity curve / trade list).

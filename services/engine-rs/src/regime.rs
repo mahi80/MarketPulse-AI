@@ -101,7 +101,9 @@ impl RegimeSnapshot {
     }
 
     pub fn state(&self, name: &str) -> &str {
-        self.dimension(name).map(|d| d.state.as_str()).unwrap_or("uncertain")
+        self.dimension(name)
+            .map(|d| d.state.as_str())
+            .unwrap_or("uncertain")
     }
 }
 
@@ -231,7 +233,11 @@ fn eval_trend(
     if conf < cfg.confidence_threshold {
         return ("uncertain".to_string(), conf, evidence);
     }
-    let state = if signed > 0.0 { "trend-up" } else { "trend-down" };
+    let state = if signed > 0.0 {
+        "trend-up"
+    } else {
+        "trend-down"
+    };
     (state.to_string(), conf, evidence)
 }
 
@@ -373,7 +379,9 @@ fn eval_event(ts: i64, exchange: Exchange, cal: &HolidayCalendar) -> Raw {
         return (
             "post-event".to_string(),
             0.8,
-            vec![format!("{ex} weekly expiry was previous trading day {prev}")],
+            vec![format!(
+                "{ex} weekly expiry was previous trading day {prev}"
+            )],
         );
     }
     let mut expiry = cal.weekly_expiry_for_week(exchange, date);
@@ -606,7 +614,10 @@ mod tests {
         let mut cfg = RegimeConfig::default();
         cfg.min_dwell_bars = 1;
         let rep = nse(&bars, &cfg);
-        let part = rep.snapshot.dimension("participation").expect("participation");
+        let part = rep
+            .snapshot
+            .dimension("participation")
+            .expect("participation");
         assert_eq!(part.state, "heavy", "participation={part:?}");
         assert!(part.evidence.iter().any(|e| e == "ratio=3.00x"));
     }
@@ -674,7 +685,11 @@ mod tests {
         assert_eq!(mon.0, "pre-event");
         let tue = eval_event(1_798_429_500 + 86_400, Exchange::Nse, &cal);
         assert_eq!(tue.0, "event-day");
-        assert!(tue.2[0].contains("monthly expiry 2026-12-29"), "{:?}", tue.2);
+        assert!(
+            tue.2[0].contains("monthly expiry 2026-12-29"),
+            "{:?}",
+            tue.2
+        );
         let wed = eval_event(1_798_429_500 + 2 * 86_400, Exchange::Nse, &cal);
         assert_eq!(wed.0, "post-event");
         // Thursday 24 Dec: weekly expiry was Tue 22, next is Tue 29 — no adjacency.
@@ -687,7 +702,9 @@ mod tests {
 
     #[test]
     fn report_timeline_alignment_and_version() {
-        let closes: Vec<f64> = (0..60).map(|i| 100.0 + (i as f64 * 0.4).sin() + 0.05 * i as f64).collect();
+        let closes: Vec<f64> = (0..60)
+            .map(|i| 100.0 + (i as f64 * 0.4).sin() + 0.05 * i as f64)
+            .collect();
         let bars = bars_from(&closes, &[], 1_798_429_500, 300);
         let rep = nse(&bars, &RegimeConfig::default());
         assert_eq!(rep.version, "regime-v1");
@@ -696,7 +713,12 @@ mod tests {
         assert_eq!(rep.as_of_ts, bars[59].ts);
         assert_eq!(rep.snapshot.as_of_ts, bars[59].ts);
         assert_eq!(rep.snapshot.bar_index, 59);
-        let names: Vec<&str> = rep.snapshot.dimensions.iter().map(|d| d.name.as_str()).collect();
+        let names: Vec<&str> = rep
+            .snapshot
+            .dimensions
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
         assert_eq!(names, DIMENSIONS);
         for d in &rep.snapshot.dimensions {
             assert!((0.0..=1.0).contains(&d.confidence), "{d:?}");
@@ -706,7 +728,13 @@ mod tests {
                 assert!(d.confidence < 0.55, "{d:?}");
             }
         }
-        assert!(classify_report(&[], &RegimeConfig::default(), Exchange::Nse, &HolidayCalendar::default()).is_none());
+        assert!(classify_report(
+            &[],
+            &RegimeConfig::default(),
+            Exchange::Nse,
+            &HolidayCalendar::default()
+        )
+        .is_none());
     }
 
     #[test]

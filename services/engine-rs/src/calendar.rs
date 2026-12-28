@@ -58,8 +58,7 @@ impl HolidayCalendar {
     /// expiry weekday, rolled back to the previous trading day if it falls on a
     /// holiday. Works for any day of the week, including days after the expiry.
     pub fn weekly_expiry_for_week(&self, exchange: Exchange, date: NaiveDate) -> NaiveDate {
-        let week_start =
-            date - Duration::days(date.weekday().num_days_from_monday() as i64);
+        let week_start = date - Duration::days(date.weekday().num_days_from_monday() as i64);
         let target = exchange.weekly_expiry_weekday().num_days_from_monday() as i64;
         let mut d = week_start + Duration::days(target);
         while !self.is_trading_day(d) {
@@ -90,9 +89,7 @@ impl HolidayCalendar {
     /// True when `at` is in the pre-open window [09:00, 09:15) on a trading day.
     pub fn is_pre_open(&self, exchange: Exchange, at: NaiveDateTime) -> bool {
         let _ = exchange;
-        self.is_trading_day(at.date())
-            && at.time() >= PRE_OPEN_START
-            && at.time() < SESSION_OPEN
+        self.is_trading_day(at.date()) && at.time() >= PRE_OPEN_START && at.time() < SESSION_OPEN
     }
 
     /// Minutes elapsed since session open (negative before open, > 375 after close).
@@ -143,10 +140,19 @@ mod tests {
     fn weekly_expiry_lookup_is_week_based() {
         let cal = HolidayCalendar::default();
         // Any day in the week Mon 28 Dec – Fri 1 Jan maps to Tue 29 Dec.
-        assert_eq!(cal.weekly_expiry_for_week(Exchange::Nse, d(2026, 12, 28)), d(2026, 12, 29));
-        assert_eq!(cal.weekly_expiry_for_week(Exchange::Nse, d(2026, 12, 31)), d(2026, 12, 29));
+        assert_eq!(
+            cal.weekly_expiry_for_week(Exchange::Nse, d(2026, 12, 28)),
+            d(2026, 12, 29)
+        );
+        assert_eq!(
+            cal.weekly_expiry_for_week(Exchange::Nse, d(2026, 12, 31)),
+            d(2026, 12, 29)
+        );
         // BSE Thursday.
-        assert_eq!(cal.weekly_expiry_for_week(Exchange::Bse, d(2026, 12, 28)), d(2026, 12, 31));
+        assert_eq!(
+            cal.weekly_expiry_for_week(Exchange::Bse, d(2026, 12, 28)),
+            d(2026, 12, 31)
+        );
     }
 
     #[test]
@@ -180,8 +186,14 @@ mod tests {
 
     #[test]
     fn session_minutes_and_near_close() {
-        assert_eq!(HolidayCalendar::minutes_since_open(dt(2026, 12, 29, 9, 15)), 0);
-        assert_eq!(HolidayCalendar::minutes_since_open(dt(2026, 12, 29, 10, 15)), 60);
+        assert_eq!(
+            HolidayCalendar::minutes_since_open(dt(2026, 12, 29, 9, 15)),
+            0
+        );
+        assert_eq!(
+            HolidayCalendar::minutes_since_open(dt(2026, 12, 29, 10, 15)),
+            60
+        );
         assert!(HolidayCalendar::is_near_close(dt(2026, 12, 29, 15, 25), 10));
         assert!(!HolidayCalendar::is_near_close(dt(2026, 12, 29, 14, 0), 10));
     }

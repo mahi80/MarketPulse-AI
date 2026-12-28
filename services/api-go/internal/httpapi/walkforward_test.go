@@ -50,7 +50,7 @@ func wfReport() *engine.WalkForwardReport {
 	wr := 0.5
 	pf := 1.25
 	return &engine.WalkForwardReport{
-		Version: "walkforward-v1",
+		Version: "walkforward-v2",
 		Windows: []engine.WalkForwardWindow{
 			{
 				Index: 0, TrainStartTs: 100, TrainEndTs: 600, TestStartTs: 700, TestEndTs: 800,
@@ -106,7 +106,7 @@ func TestWalkForwardHappyPath(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if resp.Report == nil || resp.Report.Version != "walkforward-v1" || len(resp.Report.Windows) != 1 {
+	if resp.Report == nil || resp.Report.Version != "walkforward-v2" || len(resp.Report.Windows) != 1 {
 		t.Fatalf("unexpected report: %+v", resp.Report)
 	}
 	if resp.Report.OOS.ProfitFactor == nil || *resp.Report.OOS.ProfitFactor != 1.25 {
@@ -223,9 +223,23 @@ func TestWalkForwardValidationErrors(t *testing.T) {
 			m["walkforward"].(map[string]any)["fast_grid"] = []int{5}
 			m["walkforward"].(map[string]any)["slow_grid"] = []int{2}
 		},
-		"bad segment":   func(m map[string]any) { m["config"].(map[string]any)["segment"] = "commodities" },
-		"bad slippage":  func(m map[string]any) { m["config"].(map[string]any)["slippage_bps"] = 5000.0 },
-		"bad equity":    func(m map[string]any) { m["config"].(map[string]any)["initial_equity"] = -1.0 },
+		"bad segment":  func(m map[string]any) { m["config"].(map[string]any)["segment"] = "commodities" },
+		"bad slippage": func(m map[string]any) { m["config"].(map[string]any)["slippage_bps"] = 5000.0 },
+		"bad equity":   func(m map[string]any) { m["config"].(map[string]any)["initial_equity"] = -1.0 },
+		"bad cost schedule": func(m map[string]any) {
+			m["config"].(map[string]any)["cost_schedule"] = "nse-fno-1999"
+		},
+		"bad participation": func(m map[string]any) {
+			m["config"].(map[string]any)["max_participation_pct"] = 150.0
+		},
+		"bad override": func(m map[string]any) {
+			m["config"].(map[string]any)["cost_overrides"] = map[string]any{"stt_futures_sell": -0.1}
+		},
+		"contract not supported": func(m map[string]any) {
+			m["config"].(map[string]any)["contract"] = map[string]any{
+				"expiry": "2026-04-28", "lots": 1, "lot_size": 50.0,
+			}
+		},
 		"bad bar":       func(m map[string]any) { m["bars"].([]map[string]any)[0]["high"] = 1.0 },
 		"unknown field": func(m map[string]any) { m["walkforwrad"] = m["walkforward"] },
 		"one bar":       func(m map[string]any) { m["bars"] = m["bars"].([]map[string]any)[:1] },
@@ -318,5 +332,33 @@ func TestMetaReportsWalkForwardEnabled(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
 	if body["walkforward_enabled"] != false {
 		t.Fatalf("backtest-only: walkforward_enabled = %v", body["walkforward_enabled"])
+	}
+}
+
+func TestWalkForwardForwardsCostAndLiquidityConfig(t *testing.T) {
+	fb := &fakeWalkForwardEngine{report: wfReport()}
+	s, _ := serverWithBacktester(t, fb)
+	body := validWalkForwardBody()
+	cfg := body["config"].(map[string]any)
+	cfg["cost_schedule"] = "NSE-FNO-2026-03"
+	cfg["cost_overrides"] = map[string]any{"brokerage_per_order": 0.0}
+	cfg["max_participation_pct"] = 2.5
+
+	rec := postJSON(t, s.Handler(), "/api/v1/walkforward", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	got := fb.gotReq.Config
+	if got.CostSchedule != "nse-fno-2026-03" {
+		t.Fatalf("cost_schedule = %q", got.CostSchedule)
+	}
+	if got.CostOverrides == nil || got.CostOverrides.BrokeragePerOrder == nil || *got.CostOverrides.BrokeragePerOrder != 0 {
+		t.Fatalf("cost_overrides not forwarded: %+v", got.CostOverrides)
+	}
+	if got.MaxParticipationPct == nil || *got.MaxParticipationPct != 2.5 {
+		t.Fatalf("max_participation_pct not forwarded: %+v", got.MaxParticipationPct)
+	}
+	if got.Contract != nil {
+		t.Fatalf("contract must not be forwarded: %+v", got.Contract)
 	}
 }

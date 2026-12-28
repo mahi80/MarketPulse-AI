@@ -84,11 +84,14 @@ export const api = {
   },
 
   backtest: (body: BacktestBody) =>
-    request<{ run_id: string; report: Report }>("/api/v1/backtests", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
+    request<{ run_id: string; report: Report; inputs_fingerprint?: string }>(
+      "/api/v1/backtests",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
 
   listRuns: () =>
     request<{ runs: RunSummary[] }>("/api/v1/backtests").then((r) => r.runs ?? []),

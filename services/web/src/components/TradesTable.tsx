@@ -20,6 +20,9 @@ export function TradesTable({ trades }: { trades: Trade[] }) {
             <th>Exit (IST)</th>
             <th className="num">Exit px</th>
             <th className="num">Qty</th>
+            <th className="num" title="Executed fills (entry + exit) — partial fills split into several">
+              Fills
+            </th>
             <th className="num">Gross</th>
             <th className="num">Costs</th>
             <th className="num">Net</th>
@@ -34,6 +37,7 @@ export function TradesTable({ trades }: { trades: Trade[] }) {
               <td>{fmtTs(t.exit_ts)}</td>
               <td className="num">{fmtNum(t.exit_price)}</td>
               <td className="num">{fmtNum(t.qty, 0)}</td>
+              <td className="num muted">{t.fills || "—"}</td>
               <td className={`num ${t.gross_pnl >= 0 ? "pos" : "neg"}`}>
                 {fmtSigned(t.gross_pnl)}
               </td>

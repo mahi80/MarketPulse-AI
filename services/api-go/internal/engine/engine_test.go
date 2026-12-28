@@ -182,7 +182,7 @@ func TestWalkForwardHappyPath(t *testing.T) {
 		Timeout: time.Second,
 		run: func(ctx context.Context, bin string, stdin []byte) ([]byte, error) {
 			gotStdin = stdin
-			return []byte(`{"ok":true,"report":{"version":"walkforward-v1","windows":[{"index":0,"train_start_ts":100,"train_end_ts":390,"test_start_ts":400,"test_end_ts":690,"train_bars":2,"test_bars":2,"fast":3,"slow":8,"train":{"trades":1,"final_equity":100500,"total_return_pct":0.5,"max_drawdown_pct":0.1,"total_costs":12,"win_rate":1,"profit_factor":null},"test":{"trades":1,"final_equity":101000,"total_return_pct":0.4975,"max_drawdown_pct":0.2,"total_costs":11,"win_rate":1,"profit_factor":null}}],"oos":{"trades":1,"final_equity":101000,"total_return_pct":1.0,"max_drawdown_pct":0.2,"total_costs":11,"win_rate":1,"profit_factor":2.5},"oos_equity_curve":[[400,100500],[690,101000]],"benchmark":{"trades":1,"final_equity":102000,"total_return_pct":2.0,"max_drawdown_pct":0.0,"total_costs":10,"win_rate":1,"profit_factor":null},"oos_bars":2,"total_bars":4,"candidates_per_window":1}}`), nil
+			return []byte(`{"ok":true,"report":{"version":"walkforward-v2","windows":[{"index":0,"train_start_ts":100,"train_end_ts":390,"test_start_ts":400,"test_end_ts":690,"train_bars":2,"test_bars":2,"fast":3,"slow":8,"train":{"trades":1,"final_equity":100500,"total_return_pct":0.5,"max_drawdown_pct":0.1,"total_costs":12,"win_rate":1,"profit_factor":null},"test":{"trades":1,"final_equity":101000,"total_return_pct":0.4975,"max_drawdown_pct":0.2,"total_costs":11,"win_rate":1,"profit_factor":null}}],"oos":{"trades":1,"final_equity":101000,"total_return_pct":1.0,"max_drawdown_pct":0.2,"total_costs":11,"win_rate":1,"profit_factor":2.5},"oos_equity_curve":[[400,100500],[690,101000]],"benchmark":{"trades":1,"final_equity":102000,"total_return_pct":2.0,"max_drawdown_pct":0.0,"total_costs":10,"win_rate":1,"profit_factor":null},"oos_bars":2,"total_bars":4,"candidates_per_window":1}}`), nil
 		},
 	}
 	qty := 5.0
@@ -198,7 +198,7 @@ func TestWalkForwardHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WalkForward: %v", err)
 	}
-	if rep.Version != "walkforward-v1" || len(rep.Windows) != 1 || rep.Windows[0].Fast != 3 || rep.Windows[0].Slow != 8 {
+	if rep.Version != "walkforward-v2" || len(rep.Windows) != 1 || rep.Windows[0].Fast != 3 || rep.Windows[0].Slow != 8 {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
 	if rep.OOS.FinalEquity != 101000 || rep.OOS.WinRate == nil || *rep.OOS.WinRate != 1 || rep.OOS.ProfitFactor == nil || *rep.OOS.ProfitFactor != 2.5 {

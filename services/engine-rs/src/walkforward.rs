@@ -18,11 +18,11 @@
 //! strategy proposal.
 
 use crate::backtest::{run, BacktestConfig, BacktestReport, Bar, Order, Strategy, Trade};
-use crate::costs::{CostConfig, Segment};
+use crate::costs::{CostOverrides, CostSchedule, Segment};
 use serde::Serialize;
 
 /// Pinned output version. Changing the protocol or metrics must bump this.
-pub const WALKFORWARD_VERSION: &str = "walkforward-v1";
+pub const WALKFORWARD_VERSION: &str = "walkforward-v2";
 
 /// Upper bound on candidate combinations per window (fast_grid × slow_grid).
 pub const MAX_CANDIDATES: usize = 2_500;
@@ -44,6 +44,11 @@ pub struct WalkForwardConfig {
     pub initial_equity: f64,
     pub slippage_bps: f64,
     pub segment: Segment,
+    /// `None` = effective-dated schedule per fill; `Some` pins one schedule.
+    pub cost_schedule: Option<&'static CostSchedule>,
+    pub cost_overrides: CostOverrides,
+    /// Optional per-fill participation cap (percent of bar volume); `None` = unlimited.
+    pub max_participation_pct: Option<f64>,
 }
 
 /// Summary metrics for one backtest slice or an aggregate.
@@ -207,8 +212,11 @@ fn base_config(cfg: &WalkForwardConfig, initial_equity: f64) -> BacktestConfig {
         qty: cfg.qty,
         slippage_bps: cfg.slippage_bps,
         segment: cfg.segment,
-        costs: CostConfig::default(),
+        cost_schedule: cfg.cost_schedule,
+        cost_overrides: cfg.cost_overrides,
         close_at_end: true,
+        max_participation_pct: cfg.max_participation_pct,
+        contract: None,
     }
 }
 
@@ -246,7 +254,12 @@ fn metrics_from(report: &BacktestReport) -> Metrics {
     }
 }
 
-fn aggregate_metrics(curve: &[(i64, f64)], trades: &[Trade], initial_equity: f64, total_costs: f64) -> Metrics {
+fn aggregate_metrics(
+    curve: &[(i64, f64)],
+    trades: &[Trade],
+    initial_equity: f64,
+    total_costs: f64,
+) -> Metrics {
     let final_equity = curve.last().map(|(_, e)| *e).unwrap_or(initial_equity);
     let total_return_pct = if initial_equity > 0.0 {
         (final_equity / initial_equity - 1.0) * 100.0
@@ -334,6 +347,11 @@ fn validate(bars: &[Bar], cfg: &WalkForwardConfig) -> Result<(), String> {
     }
     if !(cfg.slippage_bps.is_finite() && (0.0..=1000.0).contains(&cfg.slippage_bps)) {
         return Err("walkforward.slippage_bps must be within 0..=1000".into());
+    }
+    if let Some(p) = cfg.max_participation_pct {
+        if !(p.is_finite() && p > 0.0 && p <= 100.0) {
+            return Err("walkforward.max_participation_pct must be within (0, 100]".into());
+        }
     }
     let needed = cfg.train_bars + cfg.test_bars;
     if bars.len() < needed {
@@ -494,6 +512,9 @@ mod tests {
             initial_equity: 100_000.0,
             slippage_bps: 1.0,
             segment: Segment::Futures,
+            cost_schedule: None,
+            cost_overrides: CostOverrides::default(),
+            max_participation_pct: None,
         }
     }
 
@@ -532,16 +553,95 @@ mod tests {
         let bars = wavy(60);
         let base = cfg(30, 10, vec![3, 5], vec![8, 13]);
         let cases: Vec<(&str, WalkForwardConfig, Vec<Bar>)> = vec![
-            ("train<2", WalkForwardConfig { train_bars: 1, ..base.clone() }, bars.clone()),
-            ("test<2", WalkForwardConfig { test_bars: 1, ..base.clone() }, bars.clone()),
-            ("empty fast", WalkForwardConfig { fast_grid: vec![], ..base.clone() }, bars.clone()),
-            ("empty slow", WalkForwardConfig { slow_grid: vec![], ..base.clone() }, bars.clone()),
-            ("zero fast", WalkForwardConfig { fast_grid: vec![0, 3], ..base.clone() }, bars.clone()),
+            (
+                "train<2",
+                WalkForwardConfig {
+                    train_bars: 1,
+                    ..base.clone()
+                },
+                bars.clone(),
+            ),
+            (
+                "test<2",
+                WalkForwardConfig {
+                    test_bars: 1,
+                    ..base.clone()
+                },
+                bars.clone(),
+            ),
+            (
+                "empty fast",
+                WalkForwardConfig {
+                    fast_grid: vec![],
+                    ..base.clone()
+                },
+                bars.clone(),
+            ),
+            (
+                "empty slow",
+                WalkForwardConfig {
+                    slow_grid: vec![],
+                    ..base.clone()
+                },
+                bars.clone(),
+            ),
+            (
+                "zero fast",
+                WalkForwardConfig {
+                    fast_grid: vec![0, 3],
+                    ..base.clone()
+                },
+                bars.clone(),
+            ),
             ("too few bars", base.clone(), bars[..39].to_vec()),
-            ("no valid pair", WalkForwardConfig { slow_grid: vec![40, 50], ..base.clone() }, bars.clone()),
-            ("zero qty", WalkForwardConfig { qty: 0.0, ..base.clone() }, bars.clone()),
-            ("bad slippage", WalkForwardConfig { slippage_bps: 5000.0, ..base.clone() }, bars.clone()),
-            ("zero equity", WalkForwardConfig { initial_equity: 0.0, ..base.clone() }, bars.clone()),
+            (
+                "no valid pair",
+                WalkForwardConfig {
+                    slow_grid: vec![40, 50],
+                    ..base.clone()
+                },
+                bars.clone(),
+            ),
+            (
+                "zero qty",
+                WalkForwardConfig {
+                    qty: 0.0,
+                    ..base.clone()
+                },
+                bars.clone(),
+            ),
+            (
+                "bad slippage",
+                WalkForwardConfig {
+                    slippage_bps: 5000.0,
+                    ..base.clone()
+                },
+                bars.clone(),
+            ),
+            (
+                "zero equity",
+                WalkForwardConfig {
+                    initial_equity: 0.0,
+                    ..base.clone()
+                },
+                bars.clone(),
+            ),
+            (
+                "bad participation",
+                WalkForwardConfig {
+                    max_participation_pct: Some(0.0),
+                    ..base.clone()
+                },
+                bars.clone(),
+            ),
+            (
+                "participation > 100",
+                WalkForwardConfig {
+                    max_participation_pct: Some(150.0),
+                    ..base.clone()
+                },
+                bars.clone(),
+            ),
         ];
         for (name, c, b) in cases {
             if let Err(e) = run_walkforward(&b, &c) {
@@ -552,14 +652,16 @@ mod tests {
         }
         // Too many combinations.
         let wide = cfg(30, 10, (1..=60).collect(), (1..=60).collect());
-        assert!(run_walkforward(&bars, &wide).unwrap_err().contains("candidate"));
+        assert!(run_walkforward(&bars, &wide)
+            .unwrap_err()
+            .contains("candidate"));
     }
 
     #[test]
     fn windows_roll_non_overlapping_and_align_to_bars() {
         let bars = wavy(80);
         let rep = run_walkforward(&bars, &cfg(30, 10, vec![3], vec![8])).unwrap();
-        assert_eq!(rep.version, "walkforward-v1");
+        assert_eq!(rep.version, "walkforward-v2");
         // Floors: start at 0, advance 10 while start+40 <= 80 → starts 0,10,20,30,40.
         assert_eq!(rep.windows.len(), 5);
         assert_eq!(rep.oos_bars, 50);
@@ -585,10 +687,12 @@ mod tests {
         // Aggregate OOS final equity equals the last stitched point.
         assert_eq!(rep.oos.final_equity, rep.oos_equity_curve.last().unwrap().1);
         // Window equity chains: each test window starts from the previous close.
-        assert!((rep.windows[1].test.final_equity / rep.windows[0].test.final_equity
-            - (1.0 + rep.windows[1].test.total_return_pct / 100.0))
-            .abs()
-            < 1e-9);
+        assert!(
+            (rep.windows[1].test.final_equity / rep.windows[0].test.final_equity
+                - (1.0 + rep.windows[1].test.total_return_pct / 100.0))
+                .abs()
+                < 1e-9
+        );
     }
 
     #[test]
@@ -604,7 +708,11 @@ mod tests {
         for f in [2usize, 3, 5] {
             for s in [8usize, 13] {
                 let bt = base_config(&c, c.initial_equity);
-                let mut strat = RefEmaCross { fast: f, slow: s, qty: c.qty };
+                let mut strat = RefEmaCross {
+                    fast: f,
+                    slow: s,
+                    qty: c.qty,
+                };
                 let r = run(train, &mut strat, &bt);
                 let better = match best {
                     None => true,
@@ -622,7 +730,9 @@ mod tests {
         let w0 = &rep.windows[0];
         assert_eq!((w0.fast, w0.slow), (bf, bs), "selection must match oracle");
         assert!((w0.train.final_equity - bscore).abs() < 1e-9);
-        assert!((w0.test.final_equity - rep.oos.final_equity).abs() < 1e-9 || rep.windows.len() > 1);
+        assert!(
+            (w0.test.final_equity - rep.oos.final_equity).abs() < 1e-9 || rep.windows.len() > 1
+        );
     }
 
     #[test]
@@ -634,7 +744,11 @@ mod tests {
 
         // Manual out-of-sample run for window 0 using the reference implementation.
         let bt0 = base_config(&c, c.initial_equity);
-        let mut s0 = RefEmaCross { fast: 3, slow: 8, qty: c.qty };
+        let mut s0 = RefEmaCross {
+            fast: 3,
+            slow: 8,
+            qty: c.qty,
+        };
         let r0 = run(&bars[30..50], &mut s0, &bt0);
         let w0 = &rep.windows[0];
         assert_eq!(w0.test.trades, r0.trades.len());
@@ -644,7 +758,11 @@ mod tests {
         assert!((w0.test.total_costs - r0.total_costs).abs() < 1e-6);
 
         // Window 1 starts from window 0's ending equity (compounding).
-        let mut s1 = RefEmaCross { fast: 3, slow: 8, qty: c.qty };
+        let mut s1 = RefEmaCross {
+            fast: 3,
+            slow: 8,
+            qty: c.qty,
+        };
         let bt1 = base_config(&c, r0.final_equity);
         let r1 = run(&bars[50..70], &mut s1, &bt1);
         let w1 = &rep.windows[1];
@@ -654,7 +772,10 @@ mod tests {
         assert!((rep.oos.total_costs - (r0.total_costs + r1.total_costs)).abs() < 1e-6);
 
         // Benchmark is a plain buy-and-hold over the full series.
-        struct Hold { qty: f64, bought: bool }
+        struct Hold {
+            qty: f64,
+            bought: bool,
+        }
         impl Strategy for Hold {
             fn on_bar(&mut self, _: &[Bar], _: usize, in_position: bool) -> Option<Order> {
                 if !self.bought && !in_position {
@@ -665,7 +786,10 @@ mod tests {
                 }
             }
         }
-        let mut hold = Hold { qty: c.qty, bought: false };
+        let mut hold = Hold {
+            qty: c.qty,
+            bought: false,
+        };
         let full = base_config(&c, c.initial_equity);
         let rb = run(&bars, &mut hold, &full);
         assert_eq!(rep.benchmark.trades, 1);
@@ -696,6 +820,47 @@ mod tests {
             serde_json::to_string(&b).unwrap()
         );
         assert!(a.candidates_per_window >= 1);
+    }
+
+    #[test]
+    fn cost_and_liquidity_settings_flow_into_windows() {
+        use crate::costs::find_schedule;
+        let bars = wavy(80);
+        let base = cfg(30, 10, vec![3], vec![8]);
+        let base_rep = run_walkforward(&bars, &base).unwrap();
+
+        // Pinned to the latest schedule even though the synthetic bars are dated 1970:
+        // higher STT/exchange charges must raise reported costs.
+        let pinned = WalkForwardConfig {
+            cost_schedule: Some(find_schedule("nse-fno-2026-04").unwrap()),
+            ..base.clone()
+        };
+        let pinned_rep = run_walkforward(&bars, &pinned).unwrap();
+        assert!(pinned_rep.benchmark.total_costs > base_rep.benchmark.total_costs);
+        // Out-of-sample windows may have no trades at all; when they do, the
+        // pinned schedule can only cost more (higher STT) than the 2023 schedule.
+        assert!(pinned_rep.oos.total_costs >= base_rep.oos.total_costs);
+
+        // Zero brokerage override removes the flat per-order fee on every fill.
+        let free = WalkForwardConfig {
+            cost_overrides: CostOverrides {
+                brokerage_per_order: Some(0.0),
+                ..CostOverrides::default()
+            },
+            ..base.clone()
+        };
+        let free_rep = run_walkforward(&bars, &free).unwrap();
+        assert!(free_rep.benchmark.total_costs < base_rep.benchmark.total_costs);
+
+        // A tight participation cap splits fills across bars, incurring extra brokerage:
+        // 0.5% of volume 1000 = 5 units per bar → the 10-unit entry needs 2 fills.
+        let capped = WalkForwardConfig {
+            max_participation_pct: Some(0.5),
+            ..base.clone()
+        };
+        let capped_rep = run_walkforward(&bars, &capped).unwrap();
+        assert!(capped_rep.benchmark.trades == 1);
+        assert!(capped_rep.benchmark.total_costs > base_rep.benchmark.total_costs);
     }
 
     #[test]

@@ -15,7 +15,13 @@ fn parse_line(v: &Value) -> Vec<Option<f64>> {
     v.as_array()
         .expect("line must be an array")
         .iter()
-        .map(|x| if x.is_null() { None } else { Some(x.as_f64().expect("number")) })
+        .map(|x| {
+            if x.is_null() {
+                None
+            } else {
+                Some(x.as_f64().expect("number"))
+            }
+        })
         .collect()
 }
 
@@ -58,7 +64,10 @@ fn golden_fixture_matches_rust_indicators() {
     let highs: Vec<f64> = bars.iter().map(|b| b.high).collect();
     let lows: Vec<f64> = bars.iter().map(|b| b.low).collect();
     let volumes: Vec<f64> = bars.iter().map(|b| b.volume).collect();
-    let typical: Vec<f64> = bars.iter().map(|b| (b.high + b.low + b.close) / 3.0).collect();
+    let typical: Vec<f64> = bars
+        .iter()
+        .map(|b| (b.high + b.low + b.close) / 3.0)
+        .collect();
 
     // SMA
     {
@@ -108,9 +117,24 @@ fn golden_fixture_matches_rust_indicators() {
         let period = c["params"]["period"].as_u64().unwrap() as usize;
         let mult = c["params"]["stddev"].as_f64().unwrap();
         let (mid, up, lo) = bollinger(&closes, period, mult);
-        assert_line(&mid, &parse_line(&c["lines"]["middle"]), tol, "bollinger.middle");
-        assert_line(&up, &parse_line(&c["lines"]["upper"]), tol, "bollinger.upper");
-        assert_line(&lo, &parse_line(&c["lines"]["lower"]), tol, "bollinger.lower");
+        assert_line(
+            &mid,
+            &parse_line(&c["lines"]["middle"]),
+            tol,
+            "bollinger.middle",
+        );
+        assert_line(
+            &up,
+            &parse_line(&c["lines"]["upper"]),
+            tol,
+            "bollinger.upper",
+        );
+        assert_line(
+            &lo,
+            &parse_line(&c["lines"]["lower"]),
+            tol,
+            "bollinger.lower",
+        );
         for i in 0..bars.len() {
             if let (Some(m), Some(u), Some(l)) = (mid[i], up[i], lo[i]) {
                 assert!(u >= m && m >= l, "bollinger ordering broken at {i}");
@@ -128,7 +152,12 @@ fn golden_fixture_matches_rust_indicators() {
         let (line, sig, hist) = macd(&closes, fast, slow, signal);
         assert_line(&line, &parse_line(&c["lines"]["macd"]), tol, "macd.line");
         assert_line(&sig, &parse_line(&c["lines"]["signal"]), tol, "macd.signal");
-        assert_line(&hist, &parse_line(&c["lines"]["histogram"]), tol, "macd.histogram");
+        assert_line(
+            &hist,
+            &parse_line(&c["lines"]["histogram"]),
+            tol,
+            "macd.histogram",
+        );
         // Alignment pinned by the fixture: line starts at slow-1, signal at
         // slow-1 + signal-1.
         assert_eq!(line[slow - 2], None);

@@ -131,6 +131,7 @@ export function RunsPanel({ version }: Props) {
         <RunDetail
           report={selected.report}
           runId={selected.id}
+          fingerprint={selected.inputs_fingerprint}
           subtitle={`${selected.symbol ?? "inline bars"} · ${selected.strategy.type} · ${selected.bars} bars · run ${selected.id} · ${fmtDateTime(selected.created_at)}`}
         />
       ) : null}

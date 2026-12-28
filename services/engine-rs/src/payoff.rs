@@ -350,7 +350,11 @@ pub fn run_payoff(cfg: &PayoffConfig) -> Result<PayoffReport, String> {
     }
     let unbounded_profit = net_calls > 1e-9;
     let unbounded_loss = net_calls < -1e-9;
-    let max_profit = if unbounded_profit { None } else { Some(max_pnl) };
+    let max_profit = if unbounded_profit {
+        None
+    } else {
+        Some(max_pnl)
+    };
     let max_loss = if unbounded_loss { None } else { Some(min_pnl) };
 
     let breakevens = breakevens_of(&cfg.legs, &strikes, net_calls);
@@ -429,7 +433,9 @@ pub fn run_payoff(cfg: &PayoffConfig) -> Result<PayoffReport, String> {
                             vol: iv,
                             time_to_expiry: t_years,
                         };
-                        v += leg.action.sign() * leg.qty * greeks(&inp, leg.option_type.is_call()).price;
+                        v += leg.action.sign()
+                            * leg.qty
+                            * greeks(&inp, leg.option_type.is_call()).price;
                     }
                     val_row.push(v);
                     pnl_row.push(v - net_premium);
@@ -519,11 +525,19 @@ mod tests {
         assert_eq!(rep.breakevens.len(), 1);
         assert!((rep.breakevens[0] - 105.0).abs() < 1e-9);
         // spot 110 → pnl = (10 - 5) = +5; spot 90 → -5.
-        let p110 = rep.expiry.iter().max_by(|a, b| a.spot.partial_cmp(&b.spot).unwrap()).unwrap();
+        let p110 = rep
+            .expiry
+            .iter()
+            .max_by(|a, b| a.spot.partial_cmp(&b.spot).unwrap())
+            .unwrap();
         assert!((p110.spot - 110.0).abs() < 1e-9);
         assert!((p110.pnl - 5.0).abs() < 1e-9);
         assert!((p110.payoff - 10.0).abs() < 1e-9);
-        let p90 = rep.expiry.iter().min_by(|a, b| a.spot.partial_cmp(&b.spot).unwrap()).unwrap();
+        let p90 = rep
+            .expiry
+            .iter()
+            .min_by(|a, b| a.spot.partial_cmp(&b.spot).unwrap())
+            .unwrap();
         assert!((p90.spot - 90.0).abs() < 1e-9);
         assert!((p90.pnl + 5.0).abs() < 1e-9);
         // Expiry-only request has no Greeks or scenarios.
@@ -673,7 +687,10 @@ mod tests {
 
     #[test]
     fn rejects_invalid_input() {
-        let ok = PayoffConfig::new(100.0, vec![leg(LegAction::Buy, OptionType::Call, 100.0, 5.0, 1.0)]);
+        let ok = PayoffConfig::new(
+            100.0,
+            vec![leg(LegAction::Buy, OptionType::Call, 100.0, 5.0, 1.0)],
+        );
         assert!(run_payoff(&ok).is_ok());
 
         let mut bad = ok.clone();

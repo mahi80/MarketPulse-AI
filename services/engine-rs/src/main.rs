@@ -16,16 +16,21 @@
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-use mp_engine::backtest::{run, BacktestConfig, Bar, Order, Strategy};
+use mp_engine::backtest::{
+    run, validate_contract, BacktestConfig, Bar, ContractSpec, LotChange, Order, Strategy,
+    UnitsSpec,
+};
 use mp_engine::calendar::{Exchange, HolidayCalendar};
-use mp_engine::costs::Segment;
+use mp_engine::costs::{find_schedule, CostOverrides, Segment, COST_SCHEDULES};
 use mp_engine::indicators::{atr, bollinger, ema, macd, rsi, sma, vwap};
 use mp_engine::payoff::{
     run_payoff, Leg, PayoffConfig, DEFAULT_IV_SHIFT_PCT, DEFAULT_PRICE_RANGE_PCT,
     DEFAULT_PRICE_STEPS, DEFAULT_RATE,
 };
 use mp_engine::regime::{classify_report, RegimeConfig};
-use mp_engine::walkforward::{run_walkforward, WalkForwardConfig, DEFAULT_FAST_GRID, DEFAULT_SLOW_GRID};
+use mp_engine::walkforward::{
+    run_walkforward, WalkForwardConfig, DEFAULT_FAST_GRID, DEFAULT_SLOW_GRID,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -46,12 +51,27 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum IndicatorSpec {
-    Sma { period: usize },
-    Ema { period: usize },
-    Rsi { period: usize },
-    Atr { period: usize },
-    Bollinger { period: usize, stddev: Option<f64> },
-    Macd { fast: Option<usize>, slow: Option<usize>, signal: Option<usize> },
+    Sma {
+        period: usize,
+    },
+    Ema {
+        period: usize,
+    },
+    Rsi {
+        period: usize,
+    },
+    Atr {
+        period: usize,
+    },
+    Bollinger {
+        period: usize,
+        stddev: Option<f64>,
+    },
+    Macd {
+        fast: Option<usize>,
+        slow: Option<usize>,
+        signal: Option<usize>,
+    },
     Vwap,
 }
 
@@ -87,8 +107,49 @@ struct WalkForwardSpec {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum StrategySpec {
-    EmaCross { fast: usize, slow: usize, qty: f64 },
-    BuyAndHold { qty: f64 },
+    EmaCross {
+        fast: usize,
+        slow: usize,
+        /// Omit when `config.contract` sizes entries as lots × lot_size.
+        #[serde(default)]
+        qty: Option<f64>,
+    },
+    BuyAndHold {
+        #[serde(default)]
+        qty: Option<f64>,
+    },
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct CostOverridesSpec {
+    brokerage_per_order: Option<f64>,
+    stt_options_sell: Option<f64>,
+    stt_futures_sell: Option<f64>,
+    exchange_txn_options: Option<f64>,
+    exchange_txn_futures: Option<f64>,
+    stamp_duty_options_buy: Option<f64>,
+    stamp_duty_futures_buy: Option<f64>,
+    sebi_fee: Option<f64>,
+    gst: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LotChangeSpec {
+    from_ts: i64,
+    lot_size: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContractSpecInput {
+    /// Exchange close (15:30 IST) on expiry day.
+    expiry_ts: i64,
+    lots: Option<u32>,
+    lot_size: Option<f64>,
+    #[serde(default)]
+    lot_changes: Vec<LotChangeSpec>,
 }
 
 #[derive(Deserialize, Default)]
@@ -98,12 +159,18 @@ struct ConfigSpec {
     slippage_bps: Option<f64>,
     segment: Option<String>,
     close_at_end: Option<bool>,
+    /// `"auto"` (default) or a schedule id such as `"nse-fno-2026-04"`.
+    cost_schedule: Option<String>,
+    cost_overrides: Option<CostOverridesSpec>,
+    /// Max share of bar volume (percent) one fill may consume; omit for unlimited.
+    max_participation_pct: Option<f64>,
+    contract: Option<ContractSpecInput>,
 }
 
 struct EmaCross {
     fast: usize,
     slow: usize,
-    qty: f64,
+    units: UnitsSpec,
 }
 
 impl Strategy for EmaCross {
@@ -119,7 +186,9 @@ impl Strategy for EmaCross {
         let crossed_up = f_prev <= s_prev && f_now > s_now;
         let crossed_down = f_prev >= s_prev && f_now < s_now;
         if !in_position && crossed_up {
-            Some(Order::EnterLong { qty: self.qty })
+            Some(Order::EnterLong {
+                qty: self.units.units_at(bars[idx].ts),
+            })
         } else if in_position && crossed_down {
             Some(Order::Exit)
         } else {
@@ -129,15 +198,17 @@ impl Strategy for EmaCross {
 }
 
 struct BuyAndHold {
-    qty: f64,
+    units: UnitsSpec,
     bought: bool,
 }
 
 impl Strategy for BuyAndHold {
-    fn on_bar(&mut self, _bars: &[Bar], _idx: usize, in_position: bool) -> Option<Order> {
+    fn on_bar(&mut self, bars: &[Bar], idx: usize, in_position: bool) -> Option<Order> {
         if !self.bought && !in_position {
             self.bought = true;
-            Some(Order::EnterLong { qty: self.qty })
+            Some(Order::EnterLong {
+                qty: self.units.units_at(bars[idx].ts),
+            })
         } else {
             None
         }
@@ -148,7 +219,47 @@ fn err_json(msg: &str) -> String {
     json!({"ok": false, "error": msg}).to_string()
 }
 
-fn build_config(spec: ConfigSpec, bars_len: usize) -> Result<BacktestConfig, String> {
+fn check_rate(label: &str, v: Option<f64>, max: f64) -> Result<Option<f64>, String> {
+    match v {
+        None => Ok(None),
+        Some(x) => {
+            if !(x.is_finite() && x >= 0.0 && x <= max) {
+                return Err(format!(
+                    "config.cost_overrides.{label} must be within 0..={max}"
+                ));
+            }
+            Ok(Some(x))
+        }
+    }
+}
+
+fn build_overrides(spec: CostOverridesSpec) -> Result<CostOverrides, String> {
+    Ok(CostOverrides {
+        brokerage_per_order: check_rate(
+            "brokerage_per_order",
+            spec.brokerage_per_order,
+            1_000_000.0,
+        )?,
+        stt_options_sell: check_rate("stt_options_sell", spec.stt_options_sell, 1.0)?,
+        stt_futures_sell: check_rate("stt_futures_sell", spec.stt_futures_sell, 1.0)?,
+        exchange_txn_options: check_rate("exchange_txn_options", spec.exchange_txn_options, 1.0)?,
+        exchange_txn_futures: check_rate("exchange_txn_futures", spec.exchange_txn_futures, 1.0)?,
+        stamp_duty_options_buy: check_rate(
+            "stamp_duty_options_buy",
+            spec.stamp_duty_options_buy,
+            1.0,
+        )?,
+        stamp_duty_futures_buy: check_rate(
+            "stamp_duty_futures_buy",
+            spec.stamp_duty_futures_buy,
+            1.0,
+        )?,
+        sebi_fee: check_rate("sebi_fee", spec.sebi_fee, 1.0)?,
+        gst: check_rate("gst", spec.gst, 1.0)?,
+    })
+}
+
+fn build_config(spec: ConfigSpec, bars: &[Bar]) -> Result<BacktestConfig, String> {
     let mut cfg = BacktestConfig::default();
     if let Some(v) = spec.initial_equity {
         if !(v.is_finite() && v > 0.0) {
@@ -178,10 +289,86 @@ fn build_config(spec: ConfigSpec, bars_len: usize) -> Result<BacktestConfig, Str
     if let Some(v) = spec.close_at_end {
         cfg.close_at_end = v;
     }
-    if bars_len < 2 {
+    if let Some(s) = spec.cost_schedule {
+        let id = s.trim();
+        if !id.is_empty() && !id.eq_ignore_ascii_case("auto") {
+            let sched = find_schedule(id).ok_or_else(|| {
+                let known: Vec<&str> = COST_SCHEDULES.iter().map(|s| s.id).collect();
+                format!(
+                    "config.cost_schedule: unknown schedule {id:?} (known: auto, {})",
+                    known.join(", ")
+                )
+            })?;
+            cfg.cost_schedule = Some(sched);
+        }
+    }
+    if let Some(o) = spec.cost_overrides {
+        cfg.cost_overrides = build_overrides(o)?;
+    }
+    if let Some(p) = spec.max_participation_pct {
+        if !(p.is_finite() && p > 0.0 && p <= 100.0) {
+            return Err("config.max_participation_pct must be within (0, 100]".into());
+        }
+        cfg.max_participation_pct = Some(p);
+    }
+    if let Some(c) = spec.contract {
+        if spec.qty.is_some() {
+            return Err("config.qty must be omitted when config.contract is set".into());
+        }
+        let lots = c
+            .lots
+            .ok_or_else(|| "config.contract.lots is required".to_string())?;
+        let lot_size = c
+            .lot_size
+            .ok_or_else(|| "config.contract.lot_size is required".to_string())?;
+        let lot_changes: Vec<LotChange> = c
+            .lot_changes
+            .into_iter()
+            .map(|lc| LotChange {
+                from_ts: lc.from_ts,
+                lot_size: lc.lot_size,
+            })
+            .collect();
+        let contract = ContractSpec {
+            expiry_ts: c.expiry_ts,
+            lots,
+            lot_size,
+            lot_changes,
+        };
+        validate_contract(bars, &contract)?;
+        cfg.contract = Some(contract);
+    }
+    if bars.len() < 2 {
         return Err("bars: at least 2 bars required".into());
     }
     Ok(cfg)
+}
+
+/// Resolve order sizing: explicit units, or lots × lot_size when a contract is set.
+fn resolve_units(
+    qty: Option<f64>,
+    defaulted: bool,
+    cfg: &BacktestConfig,
+) -> Result<UnitsSpec, String> {
+    if let Some(c) = &cfg.contract {
+        if qty.is_some() {
+            return Err("strategy.qty must be omitted when config.contract is set".into());
+        }
+        return Ok(UnitsSpec::Lots {
+            lots: c.lots as f64,
+            lot_size: c.lot_size,
+            changes: c.lot_changes.clone(),
+        });
+    }
+    let q = match qty {
+        Some(v) => v,
+        None if defaulted => 1.0,
+        None => return Err("strategy.qty is required when config.contract is not set".into()),
+    };
+    if !(q.is_finite() && q > 0.0) {
+        return Err("strategy.qty must be a positive number".into());
+    }
+    Ok(UnitsSpec::Fixed(q))
 }
 
 fn validate_bars(bars: &[Bar]) -> Result<(), String> {
@@ -192,7 +379,12 @@ fn validate_bars(bars: &[Bar]) -> Result<(), String> {
         if !finite || b.open <= 0.0 || b.high <= 0.0 || b.low <= 0.0 || b.close <= 0.0 {
             return Err(format!("bars[{i}]: prices must be finite and positive"));
         }
-        if b.high < b.low || b.high < b.open || b.high < b.close || b.low > b.open || b.low > b.close {
+        if b.high < b.low
+            || b.high < b.open
+            || b.high < b.close
+            || b.low > b.open
+            || b.low > b.close
+        {
             return Err(format!("bars[{i}]: inconsistent high/low"));
         }
         if b.volume < 0.0 {
@@ -203,13 +395,13 @@ fn validate_bars(bars: &[Bar]) -> Result<(), String> {
 }
 
 fn backtest(req: Request) -> Result<Value, String> {
+    let defaulted = req.strategy.is_none();
     let spec = req.strategy.unwrap_or(StrategySpec::EmaCross {
         fast: 9,
         slow: 21,
-        qty: 1.0,
+        qty: None,
     });
-    let cfg = build_config(req.config.unwrap_or_default(), req.bars.len())?;
-
+    let cfg = build_config(req.config.unwrap_or_default(), &req.bars)?;
     validate_bars(&req.bars)?;
 
     let mut strategy: Box<dyn Strategy> = match spec {
@@ -223,16 +415,15 @@ fn backtest(req: Request) -> Result<Value, String> {
             if slow > req.bars.len() {
                 return Err("strategy.slow must be <= number of bars".into());
             }
-            if !(qty.is_finite() && qty > 0.0) {
-                return Err("strategy.qty must be a positive number".into());
-            }
-            Box::new(EmaCross { fast, slow, qty })
+            let units = resolve_units(qty, defaulted, &cfg)?;
+            Box::new(EmaCross { fast, slow, units })
         }
         StrategySpec::BuyAndHold { qty } => {
-            if !(qty.is_finite() && qty > 0.0) {
-                return Err("strategy.qty must be a positive number".into());
-            }
-            Box::new(BuyAndHold { qty, bought: false })
+            let units = resolve_units(qty, defaulted, &cfg)?;
+            Box::new(BuyAndHold {
+                units,
+                bought: false,
+            })
         }
     };
 
@@ -270,7 +461,10 @@ fn regime(req: Request) -> Result<Value, String> {
 }
 
 fn walkforward(req: Request) -> Result<Value, String> {
-    let cfg = build_config(req.config.unwrap_or_default(), req.bars.len())?;
+    let cfg = build_config(req.config.unwrap_or_default(), &req.bars)?;
+    if cfg.contract.is_some() {
+        return Err("config.contract is not supported in walk-forward".into());
+    }
     validate_bars(&req.bars)?;
     let spec = req.walkforward.unwrap_or_default();
     let train_bars = spec
@@ -298,6 +492,9 @@ fn walkforward(req: Request) -> Result<Value, String> {
         initial_equity: cfg.initial_equity,
         slippage_bps: cfg.slippage_bps,
         segment: cfg.segment,
+        cost_schedule: cfg.cost_schedule,
+        cost_overrides: cfg.cost_overrides,
+        max_participation_pct: cfg.max_participation_pct,
     };
     let report = run_walkforward(&req.bars, &wf)?;
     Ok(json!({"ok": true, "report": report}))
@@ -305,7 +502,9 @@ fn walkforward(req: Request) -> Result<Value, String> {
 
 fn payoff(req: Request) -> Result<Value, String> {
     let spec = req.payoff.unwrap_or_default();
-    let spot = spec.spot.ok_or_else(|| "payoff.spot is required".to_string())?;
+    let spot = spec
+        .spot
+        .ok_or_else(|| "payoff.spot is required".to_string())?;
     let cfg = PayoffConfig {
         spot,
         legs: spec.legs,
@@ -326,9 +525,7 @@ const MAX_INDICATOR_PERIOD: usize = 500;
 
 fn check_indicator_period(label: &str, period: usize) -> Result<(), String> {
     if !(1..=MAX_INDICATOR_PERIOD).contains(&period) {
-        return Err(format!(
-            "{label} must be within 1..={MAX_INDICATOR_PERIOD}"
-        ));
+        return Err(format!("{label} must be within 1..={MAX_INDICATOR_PERIOD}"));
     }
     Ok(())
 }
@@ -572,7 +769,10 @@ mod tests {
         let rep = &v["report"];
         assert!(rep["final_equity"].as_f64().unwrap() > 0.0);
         assert!(rep["trades"].is_array());
-        assert!(rep["trades"].as_array().unwrap().len() >= 1, "expected at least one trade: {out}");
+        assert!(
+            rep["trades"].as_array().unwrap().len() >= 1,
+            "expected at least one trade: {out}"
+        );
         assert!(rep["total_costs"].as_f64().unwrap() > 0.0);
         assert!(rep["equity_curve"].as_array().unwrap().len() == 60);
     }
@@ -590,6 +790,256 @@ mod tests {
         let v = parse(&out);
         assert_eq!(v["ok"], true);
         assert_eq!(v["report"]["trades"].as_array().unwrap().len(), 1);
+    }
+
+    /// Bars from 2026-04-01 09:15 IST onward (nse-fno-2026-04 schedule).
+    fn apr26_bars(n: usize) -> Value {
+        let start = 1_774_981_800 + 9 * 900; // 2026-04-01 02:15 IST (same IST day → nse-fno-2026-04)
+        let mut bars = Vec::with_capacity(n);
+        for i in 0..n {
+            let base = 100.0 + i as f64;
+            bars.push(json!({
+                "ts": start + i as i64 * 300,
+                "open": base,
+                "high": base + 1.0,
+                "low": base - 1.0,
+                "close": base + 0.5,
+                "volume": 1000.0
+            }));
+        }
+        Value::Array(bars)
+    }
+
+    #[test]
+    fn backtest_v2_report_shape_and_contract_mode() {
+        let bars = apr26_bars(8);
+        let last_ts = bars.as_array().unwrap().last().unwrap()["ts"]
+            .as_i64()
+            .unwrap();
+        let req = json!({
+            "action": "backtest",
+            "bars": bars,
+            "strategy": {"type": "buy_and_hold"},
+            "config": {
+                "initial_equity": 200000.0,
+                "slippage_bps": 1.0,
+                "segment": "futures",
+                "contract": {"expiry_ts": last_ts, "lots": 2, "lot_size": 50.0}
+            }
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        let rep = &v["report"];
+        assert_eq!(rep["version"], "backtest-v2");
+        assert!(rep["engine_version"].is_string());
+        assert!(rep["assumptions"].as_array().unwrap().len() >= 4);
+        assert_eq!(rep["execution"]["cost_schedule"], "auto");
+        assert_eq!(
+            rep["execution"]["cost_schedules_used"],
+            json!(["nse-fno-2026-04"])
+        );
+        // Contract sizing: 2 lots × 50 = 100 units, settled at expiry close.
+        let trades = rep["trades"].as_array().unwrap();
+        assert_eq!(trades.len(), 1);
+        assert_eq!(trades[0]["qty"], 100.0);
+        assert_eq!(trades[0]["fills"], 2);
+        assert!(trades[0]["entry_cost"].as_f64().unwrap() > 0.0);
+        assert_eq!(rep["contract"]["expiry_ts"], last_ts);
+        assert_eq!(rep["contract"]["lots"], 2);
+        assert_eq!(rep["contract"]["lot_size"], 50.0);
+        assert_eq!(rep["contract"]["expired_in_position"], true);
+        assert!(rep["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("expiry session close")));
+        // Cost breakdown reconciles with totals.
+        let breakdown = &rep["cost_breakdown"];
+        let sum: f64 = [
+            "brokerage",
+            "stt",
+            "exchange_txn",
+            "stamp_duty",
+            "sebi_fee",
+            "gst",
+        ]
+        .iter()
+        .map(|k| breakdown[*k].as_f64().unwrap())
+        .sum();
+        assert!((sum - rep["total_costs"].as_f64().unwrap()).abs() < 1e-9);
+        assert_eq!(breakdown["brokerage"], 40.0);
+        let friction =
+            rep["total_costs"].as_f64().unwrap() + rep["slippage_cost"].as_f64().unwrap();
+        assert!((friction - rep["total_friction"].as_f64().unwrap()).abs() < 1e-9);
+        assert!(rep["slippage_cost"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn backtest_v2_rejects_bad_cost_liquidity_and_contract_config() {
+        let bars = apr26_bars(6);
+        let last_ts = bars.as_array().unwrap().last().unwrap()["ts"]
+            .as_i64()
+            .unwrap();
+        let contract = json!({"expiry_ts": last_ts, "lots": 1, "lot_size": 50.0});
+        let cases: Vec<(Value, &str)> = vec![
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"contract":contract.clone()}}),
+                "strategy.qty must be omitted",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold"},
+                       "config":{"qty":5.0,"contract":contract.clone()}}),
+                "config.qty must be omitted",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold"}}),
+                "strategy.qty is required",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"cost_schedule":"nse-fno-1999"}}),
+                "unknown schedule",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"cost_overrides":{"stt_futures_sell":-0.1}}}),
+                "stt_futures_sell",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"cost_overrides":{"gst":1.5}}}),
+                "gst",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"cost_overrides":{"brokerage_per_order":2000000.0}}}),
+                "brokerage_per_order",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"cost_overrides":{"bogus":1.0}}}),
+                "invalid request JSON",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"max_participation_pct":0.0}}),
+                "max_participation_pct",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"max_participation_pct":100.5}}),
+                "max_participation_pct",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold"},
+                       "config":{"contract":{"expiry_ts":last_ts - 1000,"lots":1,"lot_size":50.0}}}),
+                "beyond contract expiry",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold"},
+                       "config":{"contract":{"expiry_ts":last_ts,"lots":0,"lot_size":50.0}}}),
+                "lots",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold"},
+                       "config":{"contract":{"expiry_ts":last_ts,"lots":1}}}),
+                "lot_size is required",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold"},
+                       "config":{"contract":{"expiry_ts":last_ts,"lots":1,"lot_size":50.0,
+                                             "lot_changes":[{"from_ts":last_ts - 10,"lot_size":75.0},
+                                                            {"from_ts":last_ts - 20,"lot_size":80.0}]}}}),
+                "strictly increasing",
+            ),
+            (
+                json!({"action":"walkforward","bars":wavy_bars(40),"config":{"contract":contract},
+                       "walkforward":{"train_bars":20,"test_bars":10}}),
+                "not supported in walk-forward",
+            ),
+        ];
+        for (req, needle) in cases {
+            let (code, out) = handle(&req.to_string());
+            assert_eq!(code, 1, "expected rejection for {req}: {out}");
+            let err = parse(&out)["error"].as_str().unwrap_or("").to_string();
+            assert!(
+                err.contains(needle),
+                "error {err:?} should mention {needle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn backtest_v2_wires_overrides_participation_and_pinned_schedule() {
+        // Overrides: zero the flat brokerage and futures STT.
+        let req = json!({
+            "action": "backtest",
+            "bars": rising_bars(10),
+            "strategy": {"type": "buy_and_hold", "qty": 10.0},
+            "config": {
+                "segment": "futures",
+                "cost_overrides": {"brokerage_per_order": 0.0, "stt_futures_sell": 0.0}
+            }
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        let rep = &v["report"];
+        assert_eq!(rep["cost_breakdown"]["brokerage"], 0.0);
+        assert_eq!(rep["cost_breakdown"]["stt"], 0.0);
+        assert_eq!(
+            rep["execution"]["cost_overrides"]["brokerage_per_order"],
+            0.0
+        );
+        assert_eq!(rep["execution"]["cost_overrides"]["stt_futures_sell"], 0.0);
+        // Auto schedule for 1970 bars is the earliest modelled schedule.
+        assert_eq!(
+            rep["execution"]["cost_schedules_used"],
+            json!(["nse-fno-2023-04"])
+        );
+        assert!(rep["assumptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a.as_str().unwrap().contains("overrides")));
+
+        // Participation cap 0.25% of 1000 = 2.5 units per bar → 10 units need 4 entry fills.
+        let req = json!({
+            "action": "backtest",
+            "bars": rising_bars(10),
+            "strategy": {"type": "buy_and_hold", "qty": 10.0},
+            "config": {
+                "max_participation_pct": 0.25,
+                "cost_schedule": "nse-fno-2024-10"
+            }
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        let rep = &v["report"];
+        assert_eq!(rep["execution"]["max_participation_pct"], 0.25);
+        assert_eq!(rep["execution"]["cost_schedule"], "nse-fno-2024-10");
+        assert_eq!(
+            rep["execution"]["cost_schedules_used"],
+            json!(["nse-fno-2024-10"])
+        );
+        assert_eq!(rep["execution"]["fills"], 5);
+        assert_eq!(rep["cost_breakdown"]["brokerage"], 100.0);
+        let t = &rep["trades"][0];
+        assert_eq!(t["qty"], 10.0);
+        assert_eq!(t["fills"], 5);
+        assert!(rep["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("truncated")));
+        assert!(rep["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("forced exit")));
     }
 
     #[test]
@@ -665,7 +1115,10 @@ mod tests {
         let req = json!({"action": "regime", "bars": []});
         let (code, out) = handle(&req.to_string());
         assert_eq!(code, 1);
-        assert!(parse(&out)["error"].as_str().unwrap().contains("at least 1"));
+        assert!(parse(&out)["error"]
+            .as_str()
+            .unwrap()
+            .contains("at least 1"));
 
         let req = json!({
             "action": "regime",
@@ -674,7 +1127,10 @@ mod tests {
         });
         let (code, out) = handle(&req.to_string());
         assert_eq!(code, 1);
-        assert!(parse(&out)["error"].as_str().unwrap().contains("confidence_threshold"));
+        assert!(parse(&out)["error"]
+            .as_str()
+            .unwrap()
+            .contains("confidence_threshold"));
 
         let req = json!({
             "action": "regime",
@@ -692,7 +1148,10 @@ mod tests {
         });
         let (code, out) = handle(&req.to_string());
         assert_eq!(code, 1);
-        assert!(parse(&out)["error"].as_str().unwrap().contains("min_dwell_bars"));
+        assert!(parse(&out)["error"]
+            .as_str()
+            .unwrap()
+            .contains("min_dwell_bars"));
     }
 
     #[test]
@@ -708,7 +1167,7 @@ mod tests {
         let v = parse(&out);
         assert_eq!(v["ok"], true);
         let rep = &v["report"];
-        assert_eq!(rep["version"], "walkforward-v1");
+        assert_eq!(rep["version"], "walkforward-v2");
         assert_eq!(rep["windows"].as_array().unwrap().len(), 4);
         assert_eq!(rep["oos_equity_curve"].as_array().unwrap().len(), 60);
         assert_eq!(rep["candidates_per_window"], 4);
@@ -818,7 +1277,9 @@ mod tests {
         let rep = &v["report"];
         assert_eq!(rep["unbounded_loss"], true);
         assert!(rep["max_loss"].is_null());
-        assert!(rep["unbounded_profit"] == false && rep["max_profit"].as_f64().unwrap() > 9.0 - 1e-9);
+        assert!(
+            rep["unbounded_profit"] == false && rep["max_profit"].as_f64().unwrap() > 9.0 - 1e-9
+        );
         assert!(rep["greeks"].is_null() && rep["scenarios"].is_null());
         let be = rep["breakevens"].as_array().unwrap();
         assert_eq!(be.len(), 2);
@@ -912,7 +1373,10 @@ mod tests {
         assert!(upper > middle && middle > lower);
 
         // MACD defaults to 12/26/9; the MACD line starts at index slow - 1 = 25.
-        assert_eq!(series[5]["params"], json!({"fast": 12, "slow": 26, "signal": 9}));
+        assert_eq!(
+            series[5]["params"],
+            json!({"fast": 12, "slow": 26, "signal": 9})
+        );
         let macd_vals = series[5]["lines"][0]["values"].as_array().unwrap();
         assert!(macd_vals[24].is_null());
         assert!(macd_vals[25].is_number());

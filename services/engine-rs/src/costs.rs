@@ -1,10 +1,25 @@
-//! Indian F&O cost model.
+//! Indian F&O cost model with effective-dated NSE schedules.
 //!
-//! Defaults reflect commonly published NSE F&O rates (including the October 2024
-//! STT increase) and are intended to be **verified against current exchange,
-//! SEBI and broker schedules** before production use. All rates are fractions
-//! (0.001 = 0.1%). Every component is kept configurable and every calculation
-//! returns an itemised breakdown so reports can explain the total.
+//! Rates are fractions (0.001 = 0.1%). The schedule in force for a fill is
+//! selected from the bar timestamp ([`schedule_for_ts`]) unless a run pins one
+//! explicitly. Schedules encode published NSE/SEBI rate revisions for the
+//! derivatives segment:
+//!
+//! | schedule            | effective (IST) | STT options sell | STT futures sell | NSE txn options | NSE txn futures |
+//! |---------------------|-----------------|------------------|------------------|-----------------|-----------------|
+//! | `nse-fno-2023-04`   | 2023-04-01      | 0.05% premium    | 0.01% notional   | 0.05% premium   | 0.0019% notional|
+//! | `nse-fno-2024-10`   | 2024-10-01      | 0.10% premium    | 0.02% notional   | 0.03503% premium| 0.00173% notional|
+//! | `nse-fno-2026-03`   | 2026-03-01      | 0.10% premium    | 0.02% notional   | 0.03553% premium| 0.00183% notional|
+//! | `nse-fno-2026-04`   | 2026-04-01      | 0.15% premium    | 0.05% notional   | 0.03553% premium| 0.00183% notional|
+//!
+//! Stamp duty (0.003% options / 0.002% futures, buy side), the SEBI turnover fee
+//! (₹10 per crore, both sides), GST (18% on brokerage + exchange txn + SEBI) and
+//! flat ₹20 brokerage per executed order are held constant across schedules.
+//! Verify rates against the latest exchange, SEBI and broker circulars before
+//! production use; every component can be overridden per run via
+//! [`CostOverrides`]. IPFT charges and STT on exercised options are not modelled.
+
+use serde::{Deserialize, Serialize};
 
 /// Derivatives segment being traded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +36,7 @@ pub enum Side {
     Sell,
 }
 
-/// Configurable charge schedule. Defaults are NSE F&O values (verify before live use).
+/// Charge schedule for one effective period. All rates are fractions.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CostConfig {
     /// Flat brokerage per executed order (₹ per order).
@@ -46,21 +61,180 @@ pub struct CostConfig {
 
 impl Default for CostConfig {
     fn default() -> Self {
-        Self {
-            brokerage_per_order: 20.0,
-            stt_options_sell: 0.001,      // 0.1% of premium, sell side
-            stt_futures_sell: 0.0002,     // 0.02% of notional, sell side
-            exchange_txn_options: 0.0003503, // 0.03503% of premium (NSE options)
-            exchange_txn_futures: 0.0000173, // 0.00173% of notional (NSE futures)
-            stamp_duty_options_buy: 0.00003, // 0.003% of premium, buy side
-            stamp_duty_futures_buy: 0.00002, // 0.002% of notional, buy side
-            sebi_fee: 0.000001,           // 0.0001% of turnover
-            gst: 0.18,
-        }
+        // Current schedule (`nse-fno-2026-04`).
+        COST_SCHEDULES[COST_SCHEDULES.len() - 1].config
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+/// One effective-dated NSE F&O schedule.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CostSchedule {
+    /// Stable identifier persisted in reports and run provenance.
+    pub id: &'static str,
+    /// First instant (UTC epoch seconds) at which this schedule applies;
+    /// corresponds to 00:00 IST on the effective date.
+    pub effective_from_ts: i64,
+    /// Effective date label (IST, `YYYY-MM-DD`).
+    pub effective_from: &'static str,
+    pub config: CostConfig,
+}
+
+/// Schedules sorted by `effective_from_ts` ascending.
+pub static COST_SCHEDULES: [CostSchedule; 4] = [
+    CostSchedule {
+        id: "nse-fno-2023-04",
+        effective_from_ts: 1_680_287_400, // 2023-04-01 00:00 IST
+        effective_from: "2023-04-01",
+        config: CostConfig {
+            brokerage_per_order: 20.0,
+            stt_options_sell: 0.0005,        // 0.05% of premium
+            stt_futures_sell: 0.0001,        // 0.01% of notional
+            exchange_txn_options: 0.0005,    // 0.05% of premium
+            exchange_txn_futures: 0.000019,  // 0.0019% of notional
+            stamp_duty_options_buy: 0.00003, // 0.003% of premium
+            stamp_duty_futures_buy: 0.00002, // 0.002% of notional
+            sebi_fee: 0.000001,              // 0.0001% of turnover
+            gst: 0.18,
+        },
+    },
+    CostSchedule {
+        id: "nse-fno-2024-10",
+        effective_from_ts: 1_727_721_000, // 2024-10-01 00:00 IST
+        effective_from: "2024-10-01",
+        config: CostConfig {
+            brokerage_per_order: 20.0,
+            stt_options_sell: 0.001,         // 0.1% of premium
+            stt_futures_sell: 0.0002,        // 0.02% of notional
+            exchange_txn_options: 0.0003503, // 0.03503% of premium
+            exchange_txn_futures: 0.0000173, // 0.00173% of notional
+            stamp_duty_options_buy: 0.00003,
+            stamp_duty_futures_buy: 0.00002,
+            sebi_fee: 0.000001,
+            gst: 0.18,
+        },
+    },
+    CostSchedule {
+        id: "nse-fno-2026-03",
+        effective_from_ts: 1_772_303_400, // 2026-03-01 00:00 IST
+        effective_from: "2026-03-01",
+        config: CostConfig {
+            brokerage_per_order: 20.0,
+            stt_options_sell: 0.001,         // 0.1% of premium
+            stt_futures_sell: 0.0002,        // 0.02% of notional
+            exchange_txn_options: 0.0003553, // 0.03553% of premium
+            exchange_txn_futures: 0.0000183, // 0.00183% of notional
+            stamp_duty_options_buy: 0.00003,
+            stamp_duty_futures_buy: 0.00002,
+            sebi_fee: 0.000001,
+            gst: 0.18,
+        },
+    },
+    CostSchedule {
+        id: "nse-fno-2026-04",
+        effective_from_ts: 1_774_981_800, // 2026-04-01 00:00 IST
+        effective_from: "2026-04-01",
+        config: CostConfig {
+            brokerage_per_order: 20.0,
+            stt_options_sell: 0.0015,        // 0.15% of premium
+            stt_futures_sell: 0.0005,        // 0.05% of notional
+            exchange_txn_options: 0.0003553, // 0.03553% of premium
+            exchange_txn_futures: 0.0000183, // 0.00183% of notional
+            stamp_duty_options_buy: 0.00003,
+            stamp_duty_futures_buy: 0.00002,
+            sebi_fee: 0.000001,
+            gst: 0.18,
+        },
+    },
+];
+
+/// Schedule in force at `ts` (UTC epoch seconds); before the first effective
+/// date the earliest schedule is returned and is the caller's cue to warn.
+pub fn schedule_for_ts(ts: i64) -> &'static CostSchedule {
+    for s in COST_SCHEDULES.iter().rev() {
+        if ts >= s.effective_from_ts {
+            return s;
+        }
+    }
+    &COST_SCHEDULES[0]
+}
+
+/// Looks up a schedule by its stable id (e.g. `nse-fno-2024-10`).
+pub fn find_schedule(id: &str) -> Option<&'static CostSchedule> {
+    COST_SCHEDULES.iter().find(|s| s.id == id)
+}
+
+/// Per-run overrides layered on top of the selected schedule. `None` keeps the
+/// schedule value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct CostOverrides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brokerage_per_order: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stt_options_sell: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stt_futures_sell: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exchange_txn_options: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exchange_txn_futures: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stamp_duty_options_buy: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stamp_duty_futures_buy: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sebi_fee: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gst: Option<f64>,
+}
+
+impl CostOverrides {
+    pub fn is_empty(&self) -> bool {
+        self.brokerage_per_order.is_none()
+            && self.stt_options_sell.is_none()
+            && self.stt_futures_sell.is_none()
+            && self.exchange_txn_options.is_none()
+            && self.exchange_txn_futures.is_none()
+            && self.stamp_duty_options_buy.is_none()
+            && self.stamp_duty_futures_buy.is_none()
+            && self.sebi_fee.is_none()
+            && self.gst.is_none()
+    }
+}
+
+/// Applies overrides on top of a schedule config.
+pub fn apply_overrides(base: &CostConfig, o: &CostOverrides) -> CostConfig {
+    let mut c = *base;
+    if let Some(v) = o.brokerage_per_order {
+        c.brokerage_per_order = v;
+    }
+    if let Some(v) = o.stt_options_sell {
+        c.stt_options_sell = v;
+    }
+    if let Some(v) = o.stt_futures_sell {
+        c.stt_futures_sell = v;
+    }
+    if let Some(v) = o.exchange_txn_options {
+        c.exchange_txn_options = v;
+    }
+    if let Some(v) = o.exchange_txn_futures {
+        c.exchange_txn_futures = v;
+    }
+    if let Some(v) = o.stamp_duty_options_buy {
+        c.stamp_duty_options_buy = v;
+    }
+    if let Some(v) = o.stamp_duty_futures_buy {
+        c.stamp_duty_futures_buy = v;
+    }
+    if let Some(v) = o.sebi_fee {
+        c.sebi_fee = v;
+    }
+    if let Some(v) = o.gst {
+        c.gst = v;
+    }
+    c
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct CostBreakdown {
     pub brokerage: f64,
     pub stt: f64,
@@ -142,42 +316,153 @@ pub fn round_trip(
 mod tests {
     use super::*;
 
+    fn sched(id: &str) -> &'static CostSchedule {
+        find_schedule(id).unwrap_or_else(|| panic!("missing schedule {id}"))
+    }
+
     #[test]
-    fn options_round_trip_nifty_example() {
+    fn schedules_are_sorted_and_well_formed() {
+        for w in COST_SCHEDULES.windows(2) {
+            assert!(
+                w[0].effective_from_ts < w[1].effective_from_ts,
+                "schedules must ascend"
+            );
+            assert_ne!(w[0].id, w[1].id);
+        }
+        for s in &COST_SCHEDULES {
+            assert!(s.effective_from_ts > 0);
+            assert_eq!(find_schedule(s.id).map(|x| x.id), Some(s.id));
+            let c = &s.config;
+            assert!(c.brokerage_per_order >= 0.0);
+            assert!(c.stt_options_sell > 0.0 && c.stt_futures_sell > 0.0);
+            assert!(c.exchange_txn_options > 0.0 && c.exchange_txn_futures > 0.0);
+            assert!(c.stamp_duty_options_buy > 0.0 && c.stamp_duty_futures_buy > 0.0);
+            assert!(c.sebi_fee > 0.0 && c.gst > 0.0);
+        }
+        assert_eq!(
+            CostConfig::default(),
+            COST_SCHEDULES[COST_SCHEDULES.len() - 1].config
+        );
+        assert!(find_schedule("nse-fno-1999-01").is_none());
+    }
+
+    #[test]
+    fn schedule_lookup_respects_ist_midnight_boundaries() {
+        let oct24 = sched("nse-fno-2024-10").effective_from_ts;
+        let mar26 = sched("nse-fno-2026-03").effective_from_ts;
+        let apr26 = sched("nse-fno-2026-04").effective_from_ts;
+        let apr23 = sched("nse-fno-2023-04").effective_from_ts;
+
+        assert_eq!(schedule_for_ts(0).id, "nse-fno-2023-04");
+        assert_eq!(schedule_for_ts(apr23 - 1).id, "nse-fno-2023-04");
+        assert_eq!(schedule_for_ts(apr23).id, "nse-fno-2023-04");
+        assert_eq!(schedule_for_ts(oct24 - 1).id, "nse-fno-2023-04");
+        assert_eq!(schedule_for_ts(oct24).id, "nse-fno-2024-10");
+        assert_eq!(schedule_for_ts(mar26 - 1).id, "nse-fno-2024-10");
+        assert_eq!(schedule_for_ts(mar26).id, "nse-fno-2026-03");
+        assert_eq!(schedule_for_ts(apr26 - 1).id, "nse-fno-2026-03");
+        assert_eq!(schedule_for_ts(apr26).id, "nse-fno-2026-04");
+        assert_eq!(
+            schedule_for_ts(apr26 + 10 * 365 * 86_400).id,
+            "nse-fno-2026-04"
+        );
+    }
+
+    #[test]
+    fn options_round_trip_current_schedule() {
+        // `nse-fno-2026-04`: STT 0.15% of premium, txn 0.03553%, stamp 0.003%.
         let cfg = CostConfig::default();
         // Buy 75 qty at ₹150, sell at ₹200: buy turnover 11,250; sell turnover 15,000.
         let buy = leg_cost(&cfg, Segment::Options, Side::Buy, 150.0 * 75.0);
         assert!((buy.brokerage - 20.0).abs() < 1e-12);
         assert_eq!(buy.stt, 0.0);
-        assert!((buy.exchange_txn - 3.940875).abs() < 1e-9);
+        assert!((buy.exchange_txn - 3.997125).abs() < 1e-9);
         assert!((buy.stamp_duty - 0.3375).abs() < 1e-12);
         assert!((buy.sebi_fee - 0.01125).abs() < 1e-12);
-        assert!((buy.gst - 4.3113825).abs() < 1e-9);
-        assert!((buy.total() - 28.6010075).abs() < 1e-9);
+        assert!((buy.gst - 4.3215075).abs() < 1e-9);
+        assert!((buy.total() - 28.6673825).abs() < 1e-9);
 
         let sell = leg_cost(&cfg, Segment::Options, Side::Sell, 200.0 * 75.0);
-        assert!((sell.stt - 15.0).abs() < 1e-12);
+        assert!((sell.stt - 22.5).abs() < 1e-12);
         assert_eq!(sell.stamp_duty, 0.0);
-        assert!((sell.exchange_txn - 5.2545).abs() < 1e-9);
+        assert!((sell.exchange_txn - 5.3295).abs() < 1e-9);
         assert!((sell.sebi_fee - 0.015).abs() < 1e-12);
-        assert!((sell.gst - 4.54851).abs() < 1e-9);
-        assert!((sell.total() - 44.81801).abs() < 1e-9);
+        assert!((sell.gst - 4.56201).abs() < 1e-9);
+        assert!((sell.total() - 52.40651).abs() < 1e-9);
 
         let rt = round_trip(&cfg, Segment::Options, 150.0, 200.0, 75.0);
-        assert!((rt.total() - 73.4190175).abs() < 1e-9);
+        assert!((rt.total() - 81.0738925).abs() < 1e-9);
     }
 
     #[test]
-    fn futures_legs_use_notional_and_sell_stt() {
+    fn oct_2024_schedule_matches_published_rates() {
+        let cfg = sched("nse-fno-2024-10").config;
+        let rt = round_trip(&cfg, Segment::Options, 150.0, 200.0, 75.0);
+        assert!((rt.total() - 73.4190175).abs() < 1e-9);
+        let buy = leg_cost(&cfg, Segment::Futures, Side::Buy, 23_500.0 * 75.0);
+        assert!((buy.exchange_txn - 30.49125).abs() < 1e-9); // 0.00173%
+        assert!((buy.stamp_duty - 35.25).abs() < 1e-9); // 0.002%
+        let sell = leg_cost(&cfg, Segment::Futures, Side::Sell, 23_600.0 * 75.0);
+        assert!((sell.stt - 354.0).abs() < 1e-9); // 0.02%
+        assert_eq!(sell.stamp_duty, 0.0);
+    }
+
+    #[test]
+    fn march_2026_schedule_keeps_stt_and_raises_exchange_charge() {
+        let cfg = sched("nse-fno-2026-03").config;
+        assert_eq!(cfg.stt_options_sell, 0.001);
+        assert_eq!(cfg.stt_futures_sell, 0.0002);
+        let sell = leg_cost(&cfg, Segment::Options, Side::Sell, 15_000.0);
+        assert!((sell.stt - 15.0).abs() < 1e-12); // 0.1% of premium
+        assert!((sell.exchange_txn - 5.3295).abs() < 1e-9); // 0.03553%
+        let buy = leg_cost(&cfg, Segment::Futures, Side::Buy, 23_500.0 * 75.0);
+        assert!((buy.exchange_txn - 32.25375).abs() < 1e-9); // 0.00183%
+    }
+
+    #[test]
+    fn april_2023_schedule_matches_pre_oct_2024_rates() {
+        let cfg = sched("nse-fno-2023-04").config;
+        let sell = leg_cost(&cfg, Segment::Options, Side::Sell, 10_000.0);
+        assert!((sell.stt - 5.0).abs() < 1e-12); // 0.05%
+        assert!((sell.exchange_txn - 5.0).abs() < 1e-12); // 0.05%
+        let fut_sell = leg_cost(&cfg, Segment::Futures, Side::Sell, 1_000_000.0);
+        assert!((fut_sell.stt - 100.0).abs() < 1e-9); // 0.01%
+        assert!((fut_sell.exchange_txn - 19.0).abs() < 1e-9); // 0.0019%
+    }
+
+    #[test]
+    fn futures_legs_current_schedule() {
         let cfg = CostConfig::default();
         // One NIFTY futures lot: 75 × 23,500 = ₹17,62,500 notional.
         let buy = leg_cost(&cfg, Segment::Futures, Side::Buy, 23_500.0 * 75.0);
         assert!((buy.stamp_duty - 35.25).abs() < 1e-9); // 0.002% of 17,62,500
         assert_eq!(buy.stt, 0.0);
-        assert!((buy.exchange_txn - 30.49125).abs() < 1e-9); // 0.00173%
+        assert!((buy.exchange_txn - 32.25375).abs() < 1e-9); // 0.00183%
         let sell = leg_cost(&cfg, Segment::Futures, Side::Sell, 23_600.0 * 75.0);
-        assert!((sell.stt - 354.0).abs() < 1e-9); // 0.02% of 17,70,000
+        assert!((sell.stt - 885.0).abs() < 1e-9); // 0.05% of 17,70,000
         assert_eq!(sell.stamp_duty, 0.0);
+    }
+
+    #[test]
+    fn overrides_replace_selected_fields_only() {
+        let base = sched("nse-fno-2026-04").config;
+        let o = CostOverrides {
+            brokerage_per_order: Some(0.0),
+            gst: Some(0.0),
+            ..CostOverrides::default()
+        };
+        assert!(!o.is_empty());
+        let c = apply_overrides(&base, &o);
+        assert_eq!(c.brokerage_per_order, 0.0);
+        assert_eq!(c.gst, 0.0);
+        assert_eq!(c.stt_futures_sell, base.stt_futures_sell);
+        assert_eq!(c.exchange_txn_options, base.exchange_txn_options);
+        let leg = leg_cost(&c, Segment::Futures, Side::Buy, 1_000_000.0);
+        assert_eq!(leg.brokerage, 0.0);
+        assert_eq!(leg.gst, 0.0);
+        assert!((leg.stamp_duty - 20.0).abs() < 1e-9);
+        assert!(CostOverrides::default().is_empty());
+        assert!(apply_overrides(&base, &CostOverrides::default()) == base);
     }
 
     #[test]

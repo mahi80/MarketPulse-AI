@@ -19,10 +19,10 @@ Library crate `mp-engine` + sidecar binary `mp-engine` (`src/main.rs`):
 | `calendar` | NSE/BSE sessions, pre-open, weekly (NSE Tue / BSE Thu) & monthly expiries, holiday rollback |
 | `indicators` | SMA, EMA (SMA-seeded), RSI (Wilder), VWAP, MACD, True Range, ATR (Wilder), Bollinger Bands (population σ); golden-tested in `tests/indicators_golden.rs` against an independent JS reference (`tests/golden/indicators.json`) |
 | `greeks` | Black-Scholes-Merton price + delta/gamma/vega/theta/rho, implied volatility (Newton + bisection) |
-| `costs` | Indian F&O cost model: brokerage, STT, exchange txn, stamp duty, SEBI fee, GST (worked examples and rate caveats in [`architecture/BACKTEST_SPECIFICATION.md`](../architecture/BACKTEST_SPECIFICATION.md) §3) |
-| `backtest` | Event-driven bar backtester: next-open execution (no look-ahead), adverse slippage, full cost model, trade log, equity curve, max drawdown (semantics, assumptions and gaps in [`architecture/BACKTEST_SPECIFICATION.md`](../architecture/BACKTEST_SPECIFICATION.md)) |
+| `costs` | Indian F&O cost model with effective-dated NSE schedules (`nse-fno-2023-04`, `nse-fno-2024-10`, `nse-fno-2026-03`, `nse-fno-2026-04`), auto selection by fill timestamp or pinned schedule, per-run overrides, itemised breakdown (brokerage, STT, exchange txn, stamp duty, SEBI fee, GST); worked examples and rate caveats in [`architecture/BACKTEST_SPECIFICATION.md`](../architecture/BACKTEST_SPECIFICATION.md) §3 |
+| `backtest` | Event-driven bar backtester (`backtest-v2`): next-open execution (no look-ahead), adverse slippage, effective-dated cost model + overrides, liquidity-aware partial fills (`max_participation_pct`), contract lifecycle (lots × lot size, lot-size revisions by effective timestamp, expiry-day settlement), trade log, equity curve, max drawdown, `warnings` / `assumptions` / `execution` / `contract` provenance (semantics, assumptions and gaps in [`architecture/BACKTEST_SPECIFICATION.md`](../architecture/BACKTEST_SPECIFICATION.md)) |
 | `regime` | Deterministic market-regime classifier (`regime-v1`): trend, volatility, participation, expiry-proximity dimensions with confidence, evidence, hysteresis (min dwell) and a timeline |
-| `walkforward` | Rolling-origin walk-forward harness (`walkforward-v1`): picks the best EMA `(fast, slow)` per training window by post-cost equity, scores it once on the next untouched test slice, stitches OOS curves and compares against full-series buy & hold |
+| `walkforward` | Rolling-origin walk-forward harness (`walkforward-v2`): picks the best EMA `(fast, slow)` per training window by post-cost equity, scores it once on the next untouched test slice, stitches OOS curves and compares against full-series buy & hold; cost schedule, overrides and participation cap flow into every window |
 | `payoff` | Options strategy payoff (`payoff-v1`): expiry payoff grid, net premium, max profit/loss with unboundedness, breakevens, optional BSM Greeks and spot × IV scenario matrix |
 | `main.rs` | `mp-engine` sidecar: one JSON request on stdin → one JSON response line on stdout |
 
@@ -47,10 +47,23 @@ without touching HTTP handlers.
 {"action": "backtest",
  "bars": [{"ts": 1767000000, "open": 23000, "high": 23012, "low": 22994, "close": 23005, "volume": 10000}, ...],
  "strategy": {"type": "ema_cross", "fast": 9, "slow": 21, "qty": 75},   // or {"type": "buy_and_hold", "qty": 75}
- "config": {"initial_equity": 200000, "slippage_bps": 1.0, "segment": "futures", "close_at_end": true}}
+ "config": {"initial_equity": 200000, "slippage_bps": 1.0, "segment": "futures", "close_at_end": true,
+            "cost_schedule": "auto", "max_participation_pct": 5.0,
+            "cost_overrides": {"brokerage_per_order": 0.0},
+            "contract": {"expiry_ts": 1777370400, "lots": 1, "lot_size": 75,
+                         "lot_changes": [{"from_ts": 1774981800, "lot_size": 65}]}}}
+ // contract mode: omit strategy.qty (units = lots × lot_size at the signal bar ts);
+ // cost_schedule = "auto" | nse-fno-2023-04 | nse-fno-2024-10 | nse-fno-2026-03 | nse-fno-2026-04
 
 // stdout (exit 0)
-{"ok": true, "report": {"trades": [...], "final_equity": ..., "total_return_pct": ..., "max_drawdown_pct": ..., "total_costs": ..., "equity_curve": [[ts, equity], ...]}}
+{"ok": true, "report": {"version": "backtest-v2", "engine_version": "0.1.0", "trades": [{"entry_ts": ..., "qty": ..., "gross_pnl": ..., "costs": ..., "entry_cost": ..., "exit_cost": ..., "fills": 2, "net_pnl": ...}],
+  "final_equity": ..., "total_return_pct": ..., "max_drawdown_pct": ..., "total_costs": ...,
+  "cost_breakdown": {"brokerage": ..., "stt": ..., "exchange_txn": ..., "stamp_duty": ..., "sebi_fee": ..., "gst": ...},
+  "slippage_cost": ..., "total_friction": ..., "equity_curve": [[ts, equity], ...],
+  "warnings": [...], "assumptions": [...],
+  "execution": {"bars": ..., "first_ts": ..., "last_ts": ..., "segment": "futures", "slippage_bps": ..., "close_at_end": true,
+                "max_participation_pct": 5.0, "cost_schedule": "auto", "cost_schedules_used": ["nse-fno-2026-04"], "cost_overrides": {...}, "fills": ...},
+  "contract": null}}
 // stdout (exit 1)
 {"ok": false, "error": "strategy.slow must be > strategy.fast"}
 
@@ -72,7 +85,7 @@ without touching HTTP handlers.
  "walkforward": {"train_bars": 40, "test_bars": 20, "fast_grid": [2,3,5,8], "slow_grid": [8,13,21]}}
 
 // stdout
-{"ok": true, "report": {"version": "walkforward-v1", "windows": [{"index": 0, "train_start_ts": ..., "test_end_ts": ..., "fast": 2, "slow": 8, "train": {...}, "test": {...}}, ...],
+{"ok": true, "report": {"version": "walkforward-v2", "windows": [{"index": 0, "train_start_ts": ..., "test_end_ts": ..., "fast": 2, "slow": 8, "train": {...}, "test": {...}}, ...],
   "oos": {"trades": ..., "final_equity": ..., "total_return_pct": ..., "max_drawdown_pct": ..., "total_costs": ..., "win_rate": ..., "profit_factor": ...},
   "oos_equity_curve": [[ts, equity], ...], "benchmark": {...}, "oos_bars": 80, "total_bars": 120, "candidates_per_window": 11}}
 
@@ -130,7 +143,7 @@ Payoff rules (`src/payoff.rs`, pinned to `payoff-v1`):
 - Costs (brokerage/STT/slippage) and early exercise are excluded and listed
   in `assumptions`.
 
-Walk-forward rules (`src/walkforward.rs`, pinned to `walkforward-v1`):
+Walk-forward rules (`src/walkforward.rs`, pinned to `walkforward-v2`):
 
 - Non-overlapping rolling origin: windows advance by `test_bars`; the test slice
   immediately follows its training slice and is never used for selection.
@@ -139,6 +152,8 @@ Walk-forward rules (`src/walkforward.rs`, pinned to `walkforward-v1`):
   smaller slow).
 - Test windows are evaluated once each and compound (window k+1 starts from window
   k's test close); OOS curves are stitched into one curve for drawdown and returns.
+- `config.cost_schedule`, `config.cost_overrides` and `config.max_participation_pct` flow
+  into every window; `config.contract` is rejected in walk-forward mode.
 - `benchmark` is a full-series buy & hold reference (includes training periods, not
   out-of-sample). `win_rate` / `profit_factor` are `null` when undefined (no trades /
   no losing trades).
@@ -167,13 +182,13 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `POST /api/v1/bars/import?symbol=NAME` | Import CSV bars (header optional; ts epoch s/ms/µs or IST datetime; merged by ts); response includes `rows`, `inserted`, `updated`, `total`, `meta`. Optional provenance params: `source`, `dataset`, `licence`, `entitlement`, `as_of` (RFC3339 or IST `YYYY-MM-DD[ HH:MM]`); omitted fields keep stored values; invalid provenance → `400`; audited as `bars_imported` (detail includes `source=`) |
 | `GET /api/v1/bars` | List stored symbols with count, ts range and `meta` (provenance; defaults when a legacy series has none) |
 | `GET /api/v1/bars/{symbol}` | All stored bars for a symbol plus its `meta` |
-| `POST /api/v1/backtests` | Run a backtest from inline `bars` **or** a stored `symbol`; persists the run; returns `{"run_id", "report"}`; audited as `backtest_run` |
+| `POST /api/v1/backtests` | Run a backtest (`backtest-v2`) from inline `bars` **or** a stored `symbol`; persists the run with `inputs_fingerprint`; returns `{"run_id", "report", "inputs_fingerprint"}`; audited as `backtest_run`. `config` accepts `initial_equity`, `slippage_bps`, `segment`, `close_at_end`, `cost_schedule` (`auto` or a schedule id), `cost_overrides` (9 optional rate fields), `max_participation_pct` (0, 100], and `contract` (`expiry` YYYY-MM-DD resolved to 15:30 IST or `expiry_ts`, `lots` 1..=100000, `lot_size`, `lot_changes` of `from`/`from_ts` + `lot_size`); contract mode requires `strategy.qty` and `config.qty` omitted and bars ending on or before expiry |
 | `GET /api/v1/backtests` | List persisted run summaries, newest first |
 | `GET /api/v1/backtests/{id}` | Full persisted run (request params + report) |
 | `GET /api/v1/backtests/{id}/export?format=json\|csv\|equity` | Download a persisted run as an attachment (`Content-Disposition`): `json` (default) = full run incl. strategy/config/report; `csv` = trade log (`trade_no, entry_ts, entry_time_ist, entry_price, exit_ts, exit_time_ist, exit_price, qty, gross_pnl, costs, net_pnl`); `equity` = equity curve (`ts, time_ist, equity`). IST columns use fixed +05:30. Unknown format → `400` |
 | `POST /api/v1/regime` | Classify the regime vector for a stored `symbol` or inline `bars` (optional `config`: `min_dwell_bars`, `confidence_threshold`, `exchange`) and select a playbook; returns `{"symbol","report","playbook"}`; audited as `regime_evaluated` |
 | `GET /api/v1/playbooks` | Playbook registry (`registry_version` `pb-2026.12-v1` + entries) |
-| `POST /api/v1/walkforward` | Rolling walk-forward validation for `ema_cross` from inline `bars` **or** a stored `symbol`: `config` (`qty` required, plus equity/slippage/segment) + `walkforward` (`train_bars`, `test_bars`, optional `fast_grid`/`slow_grid`); returns `{"symbol","report"}`; audited as `walkforward_run` |
+| `POST /api/v1/walkforward` | Rolling walk-forward validation (`walkforward-v2`) for `ema_cross` from inline `bars` **or** a stored `symbol`: `config` (`qty` required, plus equity/slippage/segment/cost_schedule/cost_overrides/max_participation_pct; `contract` rejected) + `walkforward` (`train_bars`, `test_bars`, optional `fast_grid`/`slow_grid`); returns `{"symbol","report"}`; audited as `walkforward_run` |
 | `POST /api/v1/payoff` | Options payoff and scenario analysis: `spot`, `legs` (`action` buy/sell|long/short, `type` call/put|ce/pe, `strike`, `premium`, `qty`, optional `iv`; aliases normalised), optional `price_range_pct`, `price_steps`, `days_to_expiry`, `days_passed`, `iv_shift_pct`, `rate`, `dividend_yield`; returns `{"report"}`; audited as `payoff_evaluated` |
 | `POST /api/v1/indicators` | Indicator series (`indicators-v1`) for a stored `symbol` **or** inline `bars` plus 1..12 `indicators` specs: `sma`/`ema`/`rsi`/`atr` with `period` 1..=500, `bollinger` with `period` + optional `stddev` (0, 10], `macd` with optional `fast`/`slow`/`signal` (defaults 12/26/9, slow > fast), `vwap`; returns `{"symbol","report"}` with `values` aligned 1:1 to bars and `latest`; audited as `indicators_evaluated` |
 | `POST /api/v1/journal` | Create a paper trade-journal entry (`symbol`, `side` long/short, `thesis`, optional `status` planned/open/closed, `segment`, `strategy`, `confidence` 1–5, `entry_price`, `stop_loss`, `target`, `qty`, `planned_risk`, `exit_price`, `exit_reason`, `review`, `risk_plan`, `tags`); returns `201` `{"entry"}`; audited as `journal_entry_created` |
@@ -328,9 +343,30 @@ curl -s -X POST http://localhost:8080/api/v1/backtests -H 'Content-Type: applica
 }'
 ```
 
-Status codes on `POST /api/v1/backtests`: `200` `{"run_id","report"}` · `400` validation error /
+Status codes on `POST /api/v1/backtests`: `200` `{"run_id","report","inputs_fingerprint"}` · `400` validation error /
 unknown symbol · `422` engine rejected request · `502` engine process failure ·
 `503` engine not configured · `504` engine timeout.
+
+Contract-mode request (lot-sized entries, expiry settlement, pinned cost schedule, 5% participation cap):
+
+```bash
+curl -s -X POST http://localhost:8080/api/v1/backtests -H 'Content-Type: application/json' -d '{
+  "symbol": "NIFTY-FUT",
+  "strategy": {"type": "ema_cross", "fast": 5, "slow": 13},
+  "config": {
+    "initial_equity": 500000, "slippage_bps": 1.0, "segment": "futures",
+    "cost_schedule": "nse-fno-2026-04", "max_participation_pct": 5,
+    "cost_overrides": {"brokerage_per_order": 0},
+    "contract": {
+      "expiry": "2026-04-28", "lots": 1, "lot_size": 65,
+      "lot_changes": [{"from": "2026-04-01", "lot_size": 75}]
+    }
+  }
+}'
+# {"run_id":"...","inputs_fingerprint":"sha256:...","report":{"version":"backtest-v2","warnings":[...],"assumptions":[...],
+#   "execution":{"cost_schedule":"nse-fno-2026-04","cost_schedules_used":["nse-fno-2026-04"],"max_participation_pct":5,"fills":...},
+#   "contract":{"expiry_ts":1777370400,"lots":1,"lot_size":65,"lot_changes":[...],"expired_in_position":...},...}}
+```
 
 Typical flow with stored bars:
 
@@ -357,7 +393,7 @@ curl -s -X POST http://localhost:8080/api/v1/backtests -H 'Content-Type: applica
   "strategy": {"type": "ema_cross", "fast": 5, "slow": 13, "qty": 75},
   "config": {"initial_equity": 200000, "slippage_bps": 1.0, "segment": "futures"}
 }'
-# {"run_id":"20261228T012626-ada1a655","report":{...}}
+# {"run_id":"20261228T012626-ada1a655","inputs_fingerprint":"sha256:...","report":{"version":"backtest-v2",...}}
 
 # 3) review later (and download: format=json (default) | csv (trades) | equity)
 curl -s http://localhost:8080/api/v1/backtests
@@ -376,7 +412,7 @@ curl -s -X POST http://localhost:8080/api/v1/walkforward -H 'Content-Type: appli
   "config": {"qty": 75, "initial_equity": 200000, "slippage_bps": 1.0, "segment": "futures"},
   "walkforward": {"train_bars": 40, "test_bars": 20, "fast_grid": [2,3,5,8], "slow_grid": [8,13,21]}
 }'
-# {"symbol":"NIFTY-FUT","report":{"version":"walkforward-v1","windows":[...],"oos":{...},"oos_equity_curve":[...],"benchmark":{...},...}}
+# {"symbol":"NIFTY-FUT","report":{"version":"walkforward-v2","windows":[...],"oos":{...},"oos_equity_curve":[...],"benchmark":{...},...}}
 
 # 6) analyse an options payoff (bull call spread with IVs → Greeks + scenario grid)
 curl -s -X POST http://localhost:8080/api/v1/payoff -H 'Content-Type: application/json' -d '{
@@ -448,7 +484,7 @@ the equity curve is a hand-rolled SVG component.
 
 | Tab | What it does |
 |---|---|
-| Backtest | Pick a stored symbol, strategy (`ema_cross` / `buy_and_hold`), qty, equity, slippage, segment → runs `POST /api/v1/backtests`, then shows the persisted run: stat cards, equity curve, trade log |
+| Backtest | Pick a stored symbol, strategy (`ema_cross` / `buy_and_hold`), qty (or contract mode: expiry, lots, lot size), cost schedule (`auto` or pinned), max participation % (blank = unlimited), equity, slippage, segment → runs `POST /api/v1/backtests`, then shows the persisted run: stat cards (incl. total friction), execution warnings, equity curve, trade log (with fill counts), itemised cost breakdown (brokerage/STT/exchange/stamp/SEBI/GST + slippage), execution provenance (schedule(s) used, participation cap, fills, overrides), contract details (expiry, lots × size, lot revisions, expiry settlement) and the inputs fingerprint |
 | Walk-forward | Run `POST /api/v1/walkforward` for a stored symbol (train/test bars, fast/slow EMA grids, qty, equity, slippage, segment) → OOS stat cards vs full-series buy & hold benchmark, stitched OOS equity curve, per-window parameter choices and test metrics |
 | Regime | Evaluate `POST /api/v1/regime` for a stored symbol: playbook selection (mode, bounds, controls, rationale) + the 4-dimension regime vector with confidence/evidence + stabilized state timeline |
 | Indicators | Indicator workbench over `POST /api/v1/indicators`: toggle SMA / EMA / RSI / ATR / Bollinger / MACD / VWAP with editable periods (Bollinger stddev, MACD fast/slow/signal) for a stored symbol → per-series cards with the latest value, a hand-rolled SVG multi-line sparkline aligned by bar index, and a legend with each line's latest value |

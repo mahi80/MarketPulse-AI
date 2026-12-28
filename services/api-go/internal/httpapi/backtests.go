@@ -2,22 +2,39 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/engine"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/marketcal"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/runs"
 )
 
 const (
 	maxBacktestBodyBytes = 8 << 20
 	maxBacktestBars      = 100_000
+	// Mirrors the engine's MAX_CONTRACT_LOTS bound.
+	maxContractLots = 100_000
 )
+
+// knownCostSchedules are the schedule ids accepted by config.cost_schedule
+// (plus "auto"). The engine re-validates against its compiled schedule table.
+var knownCostSchedules = map[string]bool{
+	"auto":            true,
+	"nse-fno-2023-04": true,
+	"nse-fno-2024-10": true,
+	"nse-fno-2026-03": true,
+	"nse-fno-2026-04": true,
+}
 
 // handleBacktestRun accepts either inline `bars` or a `symbol` referencing the
 // bar store, runs the engine, persists the run and returns {"run_id", "report"}.
@@ -81,11 +98,12 @@ func (s *Server) handleBacktestRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	run := &runs.Run{
-		Symbol:   req.Symbol,
-		Bars:     len(req.Bars),
-		Strategy: req.Strategy,
-		Config:   req.Config,
-		Report:   rep,
+		Symbol:           req.Symbol,
+		Bars:             len(req.Bars),
+		Strategy:         req.Strategy,
+		Config:           req.Config,
+		InputFingerprint: fingerprintInputs(req),
+		Report:           rep,
 	}
 	if err := s.runs.Save(run); err != nil {
 		s.log.Error("run_persist_failed", "err", err)
@@ -95,9 +113,13 @@ func (s *Server) handleBacktestRun(w http.ResponseWriter, r *http.Request) {
 		Actor:   "api",
 		Action:  "backtest_run",
 		Subject: req.Strategy.Type,
-		Detail:  fmt.Sprintf("run=%s symbol=%s bars=%d trades=%d", run.ID, req.Symbol, len(req.Bars), len(rep.Trades)),
+		Detail:  fmt.Sprintf("run=%s symbol=%s bars=%d trades=%d version=%s", run.ID, req.Symbol, len(req.Bars), len(rep.Trades), rep.Version),
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"run_id": run.ID, "report": rep})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"run_id":             run.ID,
+		"report":             rep,
+		"inputs_fingerprint": run.InputFingerprint,
+	})
 }
 
 func (s *Server) handleBacktestList(w http.ResponseWriter, r *http.Request) {
@@ -154,9 +176,109 @@ func validateBars(bars []engine.Bar) error {
 	return nil
 }
 
+// closeClock is the exchange session close (IST hour, minute) used as the
+// expiry settlement timestamp for contract specs given as a date.
+var closeHour, closeMinute = func() (int, int) {
+	t, err := time.ParseInLocation("15:04", marketcal.CloseIST, marketcal.IST)
+	if err != nil {
+		return 15, 30
+	}
+	return t.Hour(), t.Minute()
+}()
+
+func checkRate(name string, v *float64, max float64) error {
+	if v == nil {
+		return nil
+	}
+	if *v < 0 || *v > max {
+		return fmt.Errorf("config.cost_overrides.%s must be within 0..=%g", name, max)
+	}
+	return nil
+}
+
+// validateCostOverrides bounds the per-run rate overrides. Rates are fractions
+// (0..=1); brokerage_per_order is a flat per-fill currency amount.
+func validateCostOverrides(o *engine.CostOverrides) error {
+	checks := []struct {
+		name string
+		v    *float64
+		max  float64
+	}{
+		{"brokerage_per_order", o.BrokeragePerOrder, 1_000_000},
+		{"stt_options_sell", o.STTOptionsSell, 1},
+		{"stt_futures_sell", o.STTFuturesSell, 1},
+		{"exchange_txn_options", o.ExchangeTxnOptions, 1},
+		{"exchange_txn_futures", o.ExchangeTxnFutures, 1},
+		{"stamp_duty_options_buy", o.StampDutyOptionsBuy, 1},
+		{"stamp_duty_futures_buy", o.StampDutyFuturesBuy, 1},
+		{"sebi_fee", o.SEBIFee, 1},
+		{"gst", o.GST, 1},
+	}
+	for _, c := range checks {
+		if err := checkRate(c.name, c.v, c.max); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// normalizeContract validates the contract lifecycle block in place: it
+// resolves date-based expiry and lot-change dates to IST epoch timestamps,
+// clears the date strings, and enforces lot/lot-size/revision invariants.
+func normalizeContract(c *engine.ContractSpec) error {
+	if (c.Expiry == "") == (c.ExpiryTs == 0) {
+		return fmt.Errorf("config.contract: provide exactly one of expiry (YYYY-MM-DD) or expiry_ts")
+	}
+	if c.Expiry != "" {
+		day, err := marketcal.ParseDate(c.Expiry)
+		if err != nil {
+			return fmt.Errorf("config.contract.expiry: %v", err)
+		}
+		// Expiry settles at the exchange session close (15:30 IST) on that date.
+		c.ExpiryTs = time.Date(day.Year(), day.Month(), day.Day(), closeHour, closeMinute, 0, 0, marketcal.IST).Unix()
+		c.Expiry = ""
+	} else if c.ExpiryTs <= 0 {
+		return fmt.Errorf("config.contract.expiry_ts must be > 0")
+	}
+	if c.Lots < 1 || c.Lots > maxContractLots {
+		return fmt.Errorf("config.contract.lots must be within 1..=%d", maxContractLots)
+	}
+	if c.LotSize <= 0 {
+		return fmt.Errorf("config.contract.lot_size must be > 0")
+	}
+	var prevTs int64
+	for i := range c.LotChanges {
+		lc := &c.LotChanges[i]
+		if (lc.From == "") == (lc.FromTs == 0) {
+			return fmt.Errorf("config.contract.lot_changes[%d]: provide exactly one of from (YYYY-MM-DD) or from_ts", i)
+		}
+		if lc.From != "" {
+			day, err := marketcal.ParseDate(lc.From)
+			if err != nil {
+				return fmt.Errorf("config.contract.lot_changes[%d].from: %v", i, err)
+			}
+			lc.FromTs = day.Unix() // ParseDate yields 00:00 IST on that date
+			lc.From = ""
+		} else if lc.FromTs < 0 {
+			return fmt.Errorf("config.contract.lot_changes[%d].from_ts must be >= 0", i)
+		}
+		if lc.LotSize <= 0 {
+			return fmt.Errorf("config.contract.lot_changes[%d].lot_size must be > 0", i)
+		}
+		if i > 0 && lc.FromTs <= prevTs {
+			return fmt.Errorf("config.contract.lot_changes[%d].from/from_ts must be strictly increasing", i)
+		}
+		if lc.FromTs > c.ExpiryTs {
+			return fmt.Errorf("config.contract.lot_changes[%d] must not be after contract expiry", i)
+		}
+		prevTs = lc.FromTs
+	}
+	return nil
+}
+
 // validateConfig enforces engine config overrides shared by backtest and
-// walk-forward requests.
-func validateConfig(cfg engine.ConfigSpec) error {
+// walk-forward requests. It normalises date-based contract fields in place.
+func validateConfig(cfg *engine.ConfigSpec) error {
 	if cfg.InitialEquity != nil && *cfg.InitialEquity <= 0 {
 		return fmt.Errorf("config.initial_equity must be > 0")
 	}
@@ -165,6 +287,31 @@ func validateConfig(cfg engine.ConfigSpec) error {
 	}
 	if cfg.Segment != "" && cfg.Segment != "options" && cfg.Segment != "futures" {
 		return fmt.Errorf("config.segment: unknown %q (want options or futures)", cfg.Segment)
+	}
+	if cfg.CostSchedule != "" {
+		s := strings.ToLower(strings.TrimSpace(cfg.CostSchedule))
+		if !knownCostSchedules[s] {
+			return fmt.Errorf("config.cost_schedule: unknown %q (want auto, nse-fno-2023-04, nse-fno-2024-10, nse-fno-2026-03 or nse-fno-2026-04)", cfg.CostSchedule)
+		}
+		cfg.CostSchedule = s
+	}
+	if cfg.CostOverrides != nil {
+		if err := validateCostOverrides(cfg.CostOverrides); err != nil {
+			return err
+		}
+	}
+	if cfg.MaxParticipationPct != nil {
+		if p := *cfg.MaxParticipationPct; !(p > 0 && p <= 100) {
+			return fmt.Errorf("config.max_participation_pct must be within (0, 100]")
+		}
+	}
+	if cfg.Contract != nil {
+		if cfg.Qty != nil {
+			return fmt.Errorf("config.qty must be omitted when config.contract is set")
+		}
+		if err := normalizeContract(cfg.Contract); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -195,9 +342,47 @@ func validateBacktestRequest(req *engine.BacktestRequest) error {
 	default:
 		return fmt.Errorf("strategy.type: unknown %q (want ema_cross or buy_and_hold)", req.Strategy.Type)
 	}
+
+	if err := validateConfig(&req.Config); err != nil {
+		return err
+	}
+	if req.Config.Contract != nil {
+		// With a contract, entries are sized lots × lot_size by the engine.
+		if req.Strategy.Qty != 0 {
+			return fmt.Errorf("strategy.qty must be omitted when config.contract is set")
+		}
+		if last := req.Bars[len(req.Bars)-1].Ts; last > req.Config.Contract.ExpiryTs {
+			return fmt.Errorf("bars extend beyond contract expiry (last bar ts %d > expiry_ts %d)", last, req.Config.Contract.ExpiryTs)
+		}
+		return nil
+	}
 	if req.Strategy.Qty <= 0 {
 		return fmt.Errorf("strategy.qty must be > 0")
 	}
+	return nil
+}
 
-	return validateConfig(req.Config)
+// runInputs is the canonical input set hashed into a run's fingerprint.
+type runInputs struct {
+	Symbol   string              `json:"symbol"`
+	Bars     []engine.Bar        `json:"bars"`
+	Strategy engine.StrategySpec `json:"strategy"`
+	Config   engine.ConfigSpec   `json:"config"`
+}
+
+// fingerprintInputs returns a deterministic SHA-256 over the resolved request
+// inputs (stored bars, defaulted strategy, normalised config) so a persisted
+// run can be reproduced and audited.
+func fingerprintInputs(req engine.BacktestRequest) string {
+	data, err := json.Marshal(runInputs{
+		Symbol:   req.Symbol,
+		Bars:     req.Bars,
+		Strategy: req.Strategy,
+		Config:   req.Config,
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
 }

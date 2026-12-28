@@ -12,10 +12,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/config"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/engine"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/marketcal"
 )
 
 type fakeBacktester struct {
@@ -72,8 +74,9 @@ func postJSON(t *testing.T, h http.Handler, path string, body any) *httptest.Res
 }
 
 type backtestResponse struct {
-	RunID  string         `json:"run_id"`
-	Report *engine.Report `json:"report"`
+	RunID             string         `json:"run_id"`
+	Report            *engine.Report `json:"report"`
+	InputsFingerprint string         `json:"inputs_fingerprint"`
 }
 
 func TestBacktestNotConfiguredReturns503(t *testing.T) {
@@ -105,6 +108,9 @@ func TestBacktestHappyPathPersistsRun(t *testing.T) {
 	if resp.RunID == "" {
 		t.Fatalf("expected run_id in response: %s", rec.Body.String())
 	}
+	if !strings.HasPrefix(resp.InputsFingerprint, "sha256:") || len(resp.InputsFingerprint) != len("sha256:")+64 {
+		t.Fatalf("expected sha256 inputs_fingerprint, got %q", resp.InputsFingerprint)
+	}
 	if fb.calls != 1 || len(fb.gotReq.Bars) != 4 || fb.gotReq.Strategy.Type != "ema_cross" {
 		t.Fatalf("engine not called correctly: calls=%d req=%+v", fb.calls, fb.gotReq)
 	}
@@ -121,16 +127,20 @@ func TestBacktestHappyPathPersistsRun(t *testing.T) {
 		t.Fatalf("GET run: status = %d, body = %s", getRec.Code, getRec.Body.String())
 	}
 	var run struct {
-		ID     string            `json:"id"`
-		Bars   int               `json:"bars"`
-		Report *engine.Report    `json:"report"`
-		Config engine.ConfigSpec `json:"config"`
+		ID               string            `json:"id"`
+		Bars             int               `json:"bars"`
+		Report           *engine.Report    `json:"report"`
+		Config           engine.ConfigSpec `json:"config"`
+		InputFingerprint string            `json:"inputs_fingerprint"`
 	}
 	if err := json.Unmarshal(getRec.Body.Bytes(), &run); err != nil {
 		t.Fatalf("decode run: %v", err)
 	}
 	if run.ID != resp.RunID || run.Bars != 4 || run.Report == nil || run.Report.FinalEquity != 201234.5 {
 		t.Fatalf("unexpected stored run: %+v", run)
+	}
+	if run.InputFingerprint != resp.InputsFingerprint {
+		t.Fatalf("stored fingerprint %q != response %q", run.InputFingerprint, resp.InputsFingerprint)
 	}
 
 	listRec := do(t, s.Handler(), http.MethodGet, "/api/v1/backtests")
@@ -284,5 +294,204 @@ func TestMetaReportsBacktestEnabled(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
 	if body["backtest_enabled"] != true {
 		t.Fatalf("backtest_enabled = %v", body["backtest_enabled"])
+	}
+}
+
+// contractBacktestBody is a minimal buy_and_hold contract run: sizing comes
+// from lots × lot_size (strategy.qty omitted).
+func contractBacktestBody() map[string]any {
+	return map[string]any{
+		"bars": []map[string]any{
+			{"ts": 100, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 10.0},
+			{"ts": 200, "open": 100.5, "high": 102.0, "low": 100.0, "close": 101.5, "volume": 12.0},
+		},
+		"strategy": map[string]any{"type": "buy_and_hold"},
+		"config": map[string]any{
+			"segment": "futures",
+			"contract": map[string]any{
+				"expiry":   "2026-04-28",
+				"lots":     2,
+				"lot_size": 50.0,
+			},
+		},
+	}
+}
+
+func TestBacktestV2ConfigNormalizationAndForwarding(t *testing.T) {
+	fb := &fakeBacktester{report: &engine.Report{Version: "backtest-v2", FinalEquity: 200000}}
+	s, _ := serverWithBacktester(t, fb)
+	body := contractBacktestBody()
+	cfg := body["config"].(map[string]any)
+	cfg["initial_equity"] = 200000.0
+	cfg["cost_schedule"] = " NSE-FNO-2026-04 "
+	cfg["cost_overrides"] = map[string]any{"brokerage_per_order": 0.0}
+	cfg["max_participation_pct"] = 5.0
+	cfg["contract"].(map[string]any)["lot_changes"] = []map[string]any{
+		{"from": "2026-04-01", "lot_size": 75.0},
+	}
+
+	rec := postJSON(t, s.Handler(), "/api/v1/backtests", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if fb.calls != 1 {
+		t.Fatalf("engine calls = %d, want 1", fb.calls)
+	}
+	got := fb.gotReq
+	if got.Strategy.Qty != 0 {
+		t.Fatalf("strategy.qty must be omitted with contract, got %v", got.Strategy.Qty)
+	}
+	if got.Config.CostSchedule != "nse-fno-2026-04" {
+		t.Fatalf("cost_schedule = %q", got.Config.CostSchedule)
+	}
+	if got.Config.CostOverrides == nil || got.Config.CostOverrides.BrokeragePerOrder == nil || *got.Config.CostOverrides.BrokeragePerOrder != 0 {
+		t.Fatalf("cost_overrides not forwarded: %+v", got.Config.CostOverrides)
+	}
+	if got.Config.MaxParticipationPct == nil || *got.Config.MaxParticipationPct != 5.0 {
+		t.Fatalf("max_participation_pct not forwarded: %+v", got.Config.MaxParticipationPct)
+	}
+	c := got.Config.Contract
+	if c == nil {
+		t.Fatalf("contract not forwarded")
+	}
+	wantExpiry := time.Date(2026, 4, 28, 15, 30, 0, 0, marketcal.IST).Unix()
+	if c.Expiry != "" || c.ExpiryTs != wantExpiry {
+		t.Fatalf("expiry not normalised: expiry=%q expiry_ts=%d (want %d)", c.Expiry, c.ExpiryTs, wantExpiry)
+	}
+	if c.Lots != 2 || c.LotSize != 50.0 {
+		t.Fatalf("contract sizing not forwarded: %+v", c)
+	}
+	if len(c.LotChanges) != 1 {
+		t.Fatalf("lot_changes not forwarded: %+v", c.LotChanges)
+	}
+	wantFrom := time.Date(2026, 4, 1, 0, 0, 0, 0, marketcal.IST).Unix()
+	lc := c.LotChanges[0]
+	if lc.From != "" || lc.FromTs != wantFrom || lc.LotSize != 75.0 {
+		t.Fatalf("lot change not normalised: %+v (want from_ts %d)", lc, wantFrom)
+	}
+
+	// The persisted run stores the normalised config (dates resolved).
+	var resp backtestResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	getRec := do(t, s.Handler(), http.MethodGet, "/api/v1/backtests/"+resp.RunID)
+	var run struct {
+		Config engine.ConfigSpec `json:"config"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &run); err != nil {
+		t.Fatalf("decode run: %v", err)
+	}
+	if run.Config.Contract == nil || run.Config.Contract.Expiry != "" || run.Config.Contract.ExpiryTs != wantExpiry {
+		t.Fatalf("stored contract not normalised: %+v", run.Config.Contract)
+	}
+}
+
+func TestBacktestV2ValidationErrors(t *testing.T) {
+	fb := &fakeBacktester{report: &engine.Report{Version: "backtest-v2"}}
+	s, _ := serverWithBacktester(t, fb)
+
+	contractCfg := func(m map[string]any) (map[string]any, map[string]any) {
+		cfg := m["config"].(map[string]any)
+		return cfg, cfg["contract"].(map[string]any)
+	}
+	cases := map[string]func(m map[string]any){
+		"bad cost_schedule": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["cost_schedule"] = "nse-fno-1999"
+		},
+		"negative override": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["cost_overrides"] = map[string]any{"brokerage_per_order": -1.0}
+		},
+		"override rate > 1": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["cost_overrides"] = map[string]any{"gst": 1.5}
+		},
+		"participation zero": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["max_participation_pct"] = 0.0
+		},
+		"participation > 100": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["max_participation_pct"] = 101.0
+		},
+		"contract expiry both": func(m map[string]any) {
+			_, c := contractCfg(m)
+			c["expiry_ts"] = 1_800_000_000.0
+		},
+		"contract expiry neither": func(m map[string]any) {
+			_, c := contractCfg(m)
+			delete(c, "expiry")
+		},
+		"bad expiry date": func(m map[string]any) {
+			_, c := contractCfg(m)
+			c["expiry"] = "2026-13-40"
+		},
+		"zero lots": func(m map[string]any) {
+			_, c := contractCfg(m)
+			c["lots"] = 0
+		},
+		"too many lots": func(m map[string]any) {
+			_, c := contractCfg(m)
+			c["lots"] = 100001
+		},
+		"zero lot size": func(m map[string]any) {
+			_, c := contractCfg(m)
+			c["lot_size"] = 0.0
+		},
+		"lot change both": func(m map[string]any) {
+			_, c := contractCfg(m)
+			c["lot_changes"] = []map[string]any{{"from": "2026-04-01", "from_ts": 1_774_981_800.0, "lot_size": 75.0}}
+		},
+		"lot change unsorted": func(m map[string]any) {
+			_, c := contractCfg(m)
+			c["lot_changes"] = []map[string]any{
+				{"from": "2026-04-10", "lot_size": 75.0},
+				{"from": "2026-04-05", "lot_size": 60.0},
+			}
+		},
+		"lot change after expiry": func(m map[string]any) {
+			_, c := contractCfg(m)
+			c["lot_changes"] = []map[string]any{{"from": "2026-05-01", "lot_size": 75.0}}
+		},
+		"lot change negative ts": func(m map[string]any) {
+			_, c := contractCfg(m)
+			c["lot_changes"] = []map[string]any{{"from_ts": -5.0, "lot_size": 75.0}}
+		},
+		"lot change zero size": func(m map[string]any) {
+			_, c := contractCfg(m)
+			c["lot_changes"] = []map[string]any{{"from": "2026-04-01", "lot_size": 0.0}}
+		},
+		"strategy qty with contract": func(m map[string]any) {
+			m["strategy"].(map[string]any)["qty"] = 5.0
+		},
+		"config qty with contract": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["qty"] = 5.0
+		},
+		"bars extend beyond expiry": func(m map[string]any) {
+			_, c := contractCfg(m)
+			delete(c, "expiry")
+			c["expiry_ts"] = 150.0 // last bar ts is 200
+		},
+	}
+	for name, mutate := range cases {
+		body := contractBacktestBody()
+		mutate(body)
+		rec := postJSON(t, s.Handler(), "/api/v1/backtests", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400 (body=%s)", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Without a contract, strategy.qty is required.
+	body := validBacktestBody()
+	body["strategy"] = map[string]any{"type": "buy_and_hold"}
+	if rec := postJSON(t, s.Handler(), "/api/v1/backtests", body); rec.Code != http.StatusBadRequest {
+		t.Errorf("missing qty without contract: status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if fb.calls != 0 {
+		t.Fatalf("engine must not be called on validation failures, got %d calls", fb.calls)
 	}
 }

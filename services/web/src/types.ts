@@ -54,10 +54,40 @@ export interface StrategySpec {
   type: StrategyType;
   fast?: number;
   slow?: number;
-  qty: number;
+  /** Omitted (or 0) in contract mode, where size comes from lots × lot_size. */
+  qty?: number;
 }
 
 export type Segment = "options" | "futures";
+
+/** Per-run overrides layered over the effective-dated NSE cost schedule. */
+export interface CostOverrides {
+  brokerage_per_order?: number;
+  stt_options_sell?: number;
+  stt_futures_sell?: number;
+  exchange_txn_options?: number;
+  exchange_txn_futures?: number;
+  stamp_duty_options_buy?: number;
+  stamp_duty_futures_buy?: number;
+  sebi_fee?: number;
+  gst?: number;
+}
+
+export interface LotChangeSpec {
+  /** Inclusive effective date (YYYY-MM-DD, resolved to IST midnight by the API). */
+  from?: string;
+  from_ts?: number;
+  lot_size: number;
+}
+
+/** Contract lifecycle spec. Provide expiry (date) or expiry_ts (epoch seconds). */
+export interface ContractSpec {
+  expiry?: string;
+  expiry_ts?: number;
+  lots?: number;
+  lot_size?: number;
+  lot_changes?: LotChangeSpec[];
+}
 
 export interface BacktestConfig {
   initial_equity?: number;
@@ -65,6 +95,12 @@ export interface BacktestConfig {
   segment?: Segment;
   close_at_end?: boolean;
   qty?: number;
+  /** "auto" (match game plan date to schedule) or a pinned schedule id. */
+  cost_schedule?: string;
+  cost_overrides?: CostOverrides;
+  /** Cap each fill at this % of the bar's volume; omitted = unlimited. */
+  max_participation_pct?: number;
+  contract?: ContractSpec;
 }
 
 export interface Trade {
@@ -75,16 +111,74 @@ export interface Trade {
   qty: number;
   gross_pnl: number;
   costs: number;
+  entry_cost: number;
+  exit_cost: number;
+  /** Executed fills (entry + exit) that built and closed this trade. */
+  fills: number;
   net_pnl: number;
 }
 
+/** Statutory + brokerage charges summed over every executed fill. */
+export interface CostBreakdown {
+  brokerage: number;
+  stt: number;
+  exchange_txn: number;
+  stamp_duty: number;
+  sebi_fee: number;
+  gst: number;
+}
+
+/** Resolved execution settings recorded with the report. */
+export interface ExecutionSummary {
+  bars: number;
+  first_ts: number;
+  last_ts: number;
+  segment: Segment;
+  slippage_bps: number;
+  close_at_end: boolean;
+  max_participation_pct: number | null;
+  /** "auto" or the pinned schedule id. */
+  cost_schedule: string;
+  /** Schedule ids actually used by at least one fill, ordered by effective date. */
+  cost_schedules_used: string[];
+  cost_overrides: CostOverrides;
+  /** Total executed fills across all orders (one per partial fill). */
+  fills: number;
+}
+
+export interface LotChangeReport {
+  from_ts: number;
+  lot_size: number;
+}
+
+export interface ContractReport {
+  expiry_ts: number;
+  lots: number;
+  lot_size: number;
+  lot_changes: LotChangeReport[];
+  /** True when an open position was settled at the expiry session close. */
+  expired_in_position: boolean;
+}
+
 export interface Report {
+  version?: string;
+  engine_version?: string;
   trades: Trade[];
   final_equity: number;
   total_return_pct: number;
   max_drawdown_pct: number;
+  /** Statutory + brokerage charges summed over every executed fill. */
   total_costs: number;
+  cost_breakdown?: CostBreakdown;
+  /** Adverse price impact of slippage on every fill, in currency. */
+  slippage_cost?: number;
+  /** total_costs + slippage_cost. */
+  total_friction?: number;
   equity_curve: [number, number][];
+  warnings?: string[];
+  assumptions?: string[];
+  execution?: ExecutionSummary;
+  contract?: ContractReport | null;
 }
 
 export interface Run {
@@ -94,6 +188,7 @@ export interface Run {
   bars: number;
   strategy: StrategySpec;
   config: BacktestConfig;
+  inputs_fingerprint?: string;
   report: Report;
 }
 
