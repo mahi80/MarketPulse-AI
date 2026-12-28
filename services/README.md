@@ -60,7 +60,16 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `GET /healthz` | Liveness |
 | `GET /readyz` | Readiness (dependency checks land with Postgres/engine wiring) |
 | `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled` |
-| `POST /api/v1/backtests` | Validate a backtest request, run it in `mp-engine`, return the report; audited as `backtest_run` |
+| `POST /api/v1/bars/import?symbol=NAME` | Import CSV bars (header optional; ts epoch s/ms/µs or IST datetime; merged by ts); audited as `bars_imported` |
+| `GET /api/v1/bars` | List stored symbols with count and ts range |
+| `GET /api/v1/bars/{symbol}` | All stored bars for a symbol |
+| `POST /api/v1/backtests` | Run a backtest from inline `bars` **or** a stored `symbol`; persists the run; returns `{"run_id", "report"}`; audited as `backtest_run` |
+| `GET /api/v1/backtests` | List persisted run summaries, newest first |
+| `GET /api/v1/backtests/{id}` | Full persisted run (request params + report) |
+
+Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
+rewrite on merge) and `DATA_DIR/runs/<id>.json`. Move both to Postgres/Parquet when
+multi-user accounts land.
 
 Middleware: panic recovery → structured request logging (`log/slog` JSON) → request ID.
 Audit: append-only JSONL event log (`internal/audit`, `AUDIT_FILE`, default `audit.jsonl`).
@@ -73,6 +82,7 @@ Environment:
 | `APP_ENV` | `development` | Environment label |
 | `APP_VERSION` | `0.1.0-dev` | Version exposed on `/api/v1/meta` |
 | `AUDIT_FILE` | `audit.jsonl` | Append-only JSONL audit log |
+| `DATA_DIR` | `data` | Root for local `bars/` and `runs/` stores |
 | `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → `POST /api/v1/backtests` returns 503 |
 | `ENGINE_TIMEOUT` | `10s` | Per-call timeout for the engine process |
 
@@ -97,13 +107,35 @@ curl -s -X POST http://localhost:8080/api/v1/backtests -H 'Content-Type: applica
 }'
 ```
 
-Status codes on `POST /api/v1/backtests`: `200` report · `400` validation error ·
-`422` engine rejected request · `502` engine process failure · `503` engine not configured · `504` engine timeout.
+Status codes on `POST /api/v1/backtests`: `200` `{"run_id","report"}` · `400` validation error /
+unknown symbol · `422` engine rejected request · `502` engine process failure ·
+`503` engine not configured · `504` engine timeout.
+
+Typical flow with stored bars:
+
+```bash
+# 1) import a CSV (header optional; timestamps may be epoch s/ms/µs or IST "YYYY-MM-DD HH:MM")
+curl -s -X POST --data-binary @nifty_5min.csv \
+  'http://localhost:8080/api/v1/bars/import?symbol=NIFTY-FUT'
+# {"symbol":"NIFTY-FUT","rows":75,"total":75,"first_ts":1798429500,"last_ts":1798451700}
+
+# 2) backtest the stored symbol
+curl -s -X POST http://localhost:8080/api/v1/backtests -H 'Content-Type: application/json' -d '{
+  "symbol": "NIFTY-FUT",
+  "strategy": {"type": "ema_cross", "fast": 5, "slow": 13, "qty": 75},
+  "config": {"initial_equity": 200000, "slippage_bps": 1.0, "segment": "futures"}
+}'
+# {"run_id":"20261228T012626-ada1a655","report":{...}}
+
+# 3) review later
+curl -s http://localhost:8080/api/v1/backtests
+curl -s http://localhost:8080/api/v1/backtests/20261228T012626-ada1a655
+```
 
 ## Not done yet (next steps)
 
 - gRPC/protobuf contract between `api-go` and `engine-rs` (replacing the stdio transport)
-- Tick ingestion: CSV/Parquet import endpoint, then Dhan / Angel One SmartAPI feeds
-- Backtest persistence (Postgres) and Parquet tick store
+- Tick ingestion from broker feeds (Dhan / Angel One SmartAPI) and Parquet tick store
+- Postgres for users/runs; auth, subscriptions, journal endpoints
 - Regime engine fast-loop (see `architecture/ADAPTIVE_REGIME_ENGINE.md`)
-- Auth, subscriptions, journal endpoints
+- Web SPA (React + Vite) over these endpoints

@@ -15,6 +15,9 @@ type Config struct {
 	Version string
 	// AuditFile is the append-only JSONL audit log path (env: AUDIT_FILE).
 	AuditFile string
+	// DataDir is the root directory for local persistence: bars/ and runs/
+	// subdirectories live under it (env: DATA_DIR, default "data").
+	DataDir string
 	// EngineBin is the path to the Rust `mp-engine` binary. Empty disables
 	// POST /api/v1/backtests (env: ENGINE_BIN).
 	EngineBin string
@@ -28,6 +31,7 @@ func Load() Config {
 		Env:           getenv("APP_ENV", "development"),
 		Version:       getenv("APP_VERSION", "0.1.0-dev"),
 		AuditFile:     getenv("AUDIT_FILE", "audit.jsonl"),
+		DataDir:       getenv("DATA_DIR", "data"),
 		EngineBin:     getenv("ENGINE_BIN", ""),
 		EngineTimeout: getenvDuration("ENGINE_TIMEOUT", 10*time.Second),
 	}

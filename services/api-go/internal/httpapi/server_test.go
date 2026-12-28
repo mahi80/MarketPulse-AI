@@ -13,8 +13,9 @@ import (
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/config"
 )
 
-func testServer() *Server {
-	cfg := config.Config{Port: "0", Env: "test", Version: "9.9.9-test"}
+func testServer(t *testing.T) *Server {
+	t.Helper()
+	cfg := config.Config{Port: "0", Env: "test", Version: "9.9.9-test", DataDir: t.TempDir()}
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	aud := audit.New(io.Discard)
 	return New(cfg, log, aud, nil)
@@ -29,7 +30,7 @@ func do(t *testing.T, h http.Handler, method, path string) *httptest.ResponseRec
 }
 
 func TestHealthz(t *testing.T) {
-	rec := do(t, testServer().Handler(), http.MethodGet, "/healthz")
+	rec := do(t, testServer(t).Handler(), http.MethodGet, "/healthz")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -45,7 +46,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestMeta(t *testing.T) {
-	rec := do(t, testServer().Handler(), http.MethodGet, "/api/v1/meta")
+	rec := do(t, testServer(t).Handler(), http.MethodGet, "/api/v1/meta")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -59,10 +60,13 @@ func TestMeta(t *testing.T) {
 	if body["execution"] != "paper-only" {
 		t.Fatalf("execution mode should advertise paper-only in MVP, got %v", body["execution"])
 	}
+	if body["backtest_enabled"] != false {
+		t.Fatalf("backtest_enabled should be false with nil engine, got %v", body["backtest_enabled"])
+	}
 }
 
 func TestMethodNotAllowed(t *testing.T) {
-	rec := do(t, testServer().Handler(), http.MethodPost, "/healthz")
+	rec := do(t, testServer(t).Handler(), http.MethodPost, "/healthz")
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want 405", rec.Code)
 	}
@@ -72,7 +76,7 @@ func TestRequestIDPassthrough(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	req.Header.Set("X-Request-ID", "abc123")
 	rec := httptest.NewRecorder()
-	testServer().Handler().ServeHTTP(rec, req)
+	testServer(t).Handler().ServeHTTP(rec, req)
 	if got := rec.Header().Get("X-Request-ID"); got != "abc123" {
 		t.Fatalf("X-Request-ID = %q, want abc123", got)
 	}

@@ -34,8 +34,9 @@ func (f *fakeBacktester) Backtest(ctx context.Context, req engine.BacktestReques
 	return f.report, nil
 }
 
-func serverWithBacktester(bt Backtester) (*Server, *bytes.Buffer) {
-	cfg := config.Config{Env: "test", Version: "test"}
+func serverWithBacktester(t *testing.T, bt Backtester) (*Server, *bytes.Buffer) {
+	t.Helper()
+	cfg := config.Config{Env: "test", Version: "test", DataDir: t.TempDir()}
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	auditBuf := &bytes.Buffer{}
 	return New(cfg, log, audit.New(auditBuf), bt), auditBuf
@@ -70,31 +71,39 @@ func postJSON(t *testing.T, h http.Handler, path string, body any) *httptest.Res
 	return rec
 }
 
+type backtestResponse struct {
+	RunID  string         `json:"run_id"`
+	Report *engine.Report `json:"report"`
+}
+
 func TestBacktestNotConfiguredReturns503(t *testing.T) {
-	s, _ := serverWithBacktester(nil)
+	s, _ := serverWithBacktester(t, nil)
 	rec := postJSON(t, s.Handler(), "/api/v1/backtests", validBacktestBody())
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
 	}
 }
 
-func TestBacktestHappyPath(t *testing.T) {
+func TestBacktestHappyPathPersistsRun(t *testing.T) {
 	fb := &fakeBacktester{report: &engine.Report{
 		FinalEquity: 201234.5,
 		Trades:      []engine.Trade{{EntryTs: 200, ExitTs: 400, Qty: 75, NetPnl: 1234.5}},
 		EquityCurve: [][2]float64{{100, 200000}, {200, 200100}},
 	}}
-	s, auditBuf := serverWithBacktester(fb)
+	s, auditBuf := serverWithBacktester(t, fb)
 	rec := postJSON(t, s.Handler(), "/api/v1/backtests", validBacktestBody())
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	var rep engine.Report
-	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
+	var resp backtestResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if rep.FinalEquity != 201234.5 || len(rep.Trades) != 1 {
-		t.Fatalf("unexpected report: %+v", rep)
+	if resp.Report == nil || resp.Report.FinalEquity != 201234.5 || len(resp.Report.Trades) != 1 {
+		t.Fatalf("unexpected report: %+v", resp.Report)
+	}
+	if resp.RunID == "" {
+		t.Fatalf("expected run_id in response: %s", rec.Body.String())
 	}
 	if fb.calls != 1 || len(fb.gotReq.Bars) != 4 || fb.gotReq.Strategy.Type != "ema_cross" {
 		t.Fatalf("engine not called correctly: calls=%d req=%+v", fb.calls, fb.gotReq)
@@ -105,11 +114,93 @@ func TestBacktestHappyPath(t *testing.T) {
 	if !strings.Contains(auditBuf.String(), `"action":"backtest_run"`) {
 		t.Fatalf("audit event missing: %s", auditBuf.String())
 	}
+
+	// The run is retrievable and listed.
+	getRec := do(t, s.Handler(), http.MethodGet, "/api/v1/backtests/"+resp.RunID)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET run: status = %d, body = %s", getRec.Code, getRec.Body.String())
+	}
+	var run struct {
+		ID     string            `json:"id"`
+		Bars   int               `json:"bars"`
+		Report *engine.Report    `json:"report"`
+		Config engine.ConfigSpec `json:"config"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &run); err != nil {
+		t.Fatalf("decode run: %v", err)
+	}
+	if run.ID != resp.RunID || run.Bars != 4 || run.Report == nil || run.Report.FinalEquity != 201234.5 {
+		t.Fatalf("unexpected stored run: %+v", run)
+	}
+
+	listRec := do(t, s.Handler(), http.MethodGet, "/api/v1/backtests")
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET list: status = %d", listRec.Code)
+	}
+	var list struct {
+		Runs []struct {
+			ID          string  `json:"id"`
+			Strategy    string  `json:"strategy"`
+			Trades      int     `json:"trades"`
+			FinalEquity float64 `json:"final_equity"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(list.Runs) != 1 || list.Runs[0].ID != resp.RunID || list.Runs[0].Strategy != "ema_cross" || list.Runs[0].Trades != 1 {
+		t.Fatalf("unexpected list: %+v", list.Runs)
+	}
+}
+
+func TestBacktestBySymbolLoadsStoredBars(t *testing.T) {
+	fb := &fakeBacktester{report: &engine.Report{FinalEquity: 100000}}
+	s, _ := serverWithBacktester(t, fb)
+	h := s.Handler()
+
+	csv := "ts,open,high,low,close,volume\n100,10,11,9,10.5,100\n200,10.5,11.5,10,11,100\n300,11,12,10.5,11.5,100\n"
+	impReq := httptest.NewRequest(http.MethodPost, "/api/v1/bars/import?symbol=NIFTY-FUT", strings.NewReader(csv))
+	impRec := httptest.NewRecorder()
+	h.ServeHTTP(impRec, impReq)
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("import status = %d, body = %s", impRec.Code, impRec.Body.String())
+	}
+
+	rec := postJSON(t, h, "/api/v1/backtests", map[string]any{
+		"symbol":   "NIFTY-FUT",
+		"strategy": map[string]any{"type": "ema_cross", "fast": 1, "slow": 2, "qty": 75.0},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if fb.calls != 1 || len(fb.gotReq.Bars) != 3 || fb.gotReq.Bars[2].Close != 11.5 {
+		t.Fatalf("stored bars not passed to engine: calls=%d bars=%+v", fb.calls, fb.gotReq.Bars)
+	}
+
+	// Unknown symbol → 400 before engine is called.
+	fbBefore := fb.calls
+	rec = postJSON(t, h, "/api/v1/backtests", map[string]any{
+		"symbol":   "DOES-NOT-EXIST",
+		"strategy": map[string]any{"type": "buy_and_hold", "qty": 10.0},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown symbol status = %d, want 400", rec.Code)
+	}
+	// Both symbol and bars → 400.
+	body := validBacktestBody()
+	body["symbol"] = "NIFTY-FUT"
+	rec = postJSON(t, h, "/api/v1/backtests", body)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("both symbol+bars status = %d, want 400", rec.Code)
+	}
+	if fb.calls != fbBefore {
+		t.Fatalf("engine must not be called for invalid symbol requests")
+	}
 }
 
 func TestBacktestValidationErrors(t *testing.T) {
 	fb := &fakeBacktester{report: &engine.Report{}}
-	s, _ := serverWithBacktester(fb)
+	s, _ := serverWithBacktester(t, fb)
 
 	cases := map[string]func(m map[string]any){
 		"one bar":        func(m map[string]any) { m["bars"] = m["bars"].([]map[string]any)[:1] },
@@ -140,7 +231,7 @@ func TestBacktestValidationErrors(t *testing.T) {
 }
 
 func TestBacktestMalformedJSON(t *testing.T) {
-	s, _ := serverWithBacktester(&fakeBacktester{})
+	s, _ := serverWithBacktester(t, &fakeBacktester{})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/backtests", strings.NewReader("{not json"))
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -160,7 +251,7 @@ func TestBacktestEngineErrorMapping(t *testing.T) {
 		{"transport", errors.New("exec: not found"), http.StatusBadGateway},
 	}
 	for _, tc := range cases {
-		s, _ := serverWithBacktester(&fakeBacktester{err: tc.err})
+		s, _ := serverWithBacktester(t, &fakeBacktester{err: tc.err})
 		rec := postJSON(t, s.Handler(), "/api/v1/backtests", validBacktestBody())
 		if rec.Code != tc.want {
 			t.Errorf("%s: status = %d, want %d (body=%s)", tc.name, rec.Code, tc.want, rec.Body.String())
@@ -168,16 +259,26 @@ func TestBacktestEngineErrorMapping(t *testing.T) {
 	}
 }
 
+func TestBacktestGetMissingAndInvalidIDs(t *testing.T) {
+	s, _ := serverWithBacktester(t, &fakeBacktester{})
+	if rec := do(t, s.Handler(), http.MethodGet, "/api/v1/backtests/nope"); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing run: status = %d, want 404", rec.Code)
+	}
+	if rec := do(t, s.Handler(), http.MethodGet, "/api/v1/backtests/bad%20id!"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid run id: status = %d, want 400", rec.Code)
+	}
+}
+
 func TestBacktestMethodNotAllowed(t *testing.T) {
-	s, _ := serverWithBacktester(&fakeBacktester{})
-	rec := do(t, s.Handler(), http.MethodGet, "/api/v1/backtests")
+	s, _ := serverWithBacktester(t, &fakeBacktester{})
+	rec := do(t, s.Handler(), http.MethodDelete, "/api/v1/backtests")
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want 405", rec.Code)
 	}
 }
 
 func TestMetaReportsBacktestEnabled(t *testing.T) {
-	s, _ := serverWithBacktester(&fakeBacktester{})
+	s, _ := serverWithBacktester(t, &fakeBacktester{})
 	rec := do(t, s.Handler(), http.MethodGet, "/api/v1/meta")
 	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)

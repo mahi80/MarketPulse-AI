@@ -46,7 +46,10 @@ type ConfigSpec struct {
 }
 
 type BacktestRequest struct {
-	Action   string       `json:"action"`
+	Action string `json:"action"`
+	// Symbol references bars stored in the API's bar store. Resolved by the HTTP
+	// layer before the request reaches the engine; never sent to the sidecar.
+	Symbol   string       `json:"symbol,omitempty"`
 	Bars     []Bar        `json:"bars"`
 	Strategy StrategySpec `json:"strategy"`
 	Config   ConfigSpec   `json:"config"`
@@ -120,6 +123,7 @@ type response struct {
 // Backtest runs a backtest in the engine and returns its report.
 func (c *Client) Backtest(ctx context.Context, req BacktestRequest) (*Report, error) {
 	req.Action = "backtest"
+	req.Symbol = "" // resolved upstream; the sidecar only understands bars
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("engine: encode request: %w", err)
