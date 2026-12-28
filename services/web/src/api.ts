@@ -37,6 +37,9 @@ import type {
   TradebookImportSummary,
   WalkForwardResponse,
   WalkForwardSpec,
+  Watchlist,
+  WatchlistInput,
+  WatchlistListResponse,
 } from "./types";
 import { authHeaders, readApiKey } from "./lib/apiKey";
 
@@ -288,6 +291,34 @@ export const api = {
 
   deleteReview: (id: string) =>
     request<{ deleted: string }>(`/api/v1/reviews/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  /** Named research symbol lists and their stored-data availability. */
+  listWatchlists: () =>
+    request<WatchlistListResponse>("/api/v1/watchlists").then((r) => r.watchlists ?? []),
+
+  getWatchlist: (id: string) =>
+    request<{ watchlist: Watchlist }>(`/api/v1/watchlists/${encodeURIComponent(id)}`).then(
+      (r) => r.watchlist,
+    ),
+
+  createWatchlist: (input: WatchlistInput) =>
+    request<{ watchlist: Watchlist }>("/api/v1/watchlists", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }).then((r) => r.watchlist),
+
+  updateWatchlist: (id: string, input: WatchlistInput) =>
+    request<{ watchlist: Watchlist }>(`/api/v1/watchlists/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }).then((r) => r.watchlist),
+
+  deleteWatchlist: (id: string) =>
+    request<{ deleted: string }>(`/api/v1/watchlists/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
 };

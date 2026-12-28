@@ -1108,3 +1108,27 @@ export interface ReviewSummary {
   total_net_diff: number;
   has_lesson: boolean;
 }
+
+// ---- Watchlists ----
+
+export interface Watchlist {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  revision: number;
+  actor?: string;
+  name: string;
+  description?: string;
+  symbols: string[];
+}
+
+export interface WatchlistInput {
+  name?: string;
+  description?: string;
+  symbols?: string[];
+}
+
+export interface WatchlistListResponse {
+  watchlists: Watchlist[];
+  count: number;
+}

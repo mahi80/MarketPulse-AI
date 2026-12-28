@@ -16,6 +16,7 @@ import { ReviewPanel } from "./components/ReviewPanel";
 import { RunDetail } from "./components/RunDetail";
 import { RunsPanel } from "./components/RunsPanel";
 import { WalkForwardPanel } from "./components/WalkForwardPanel";
+import { WatchlistsPanel } from "./components/WatchlistsPanel";
 import { runSubtitle } from "./lib/runModel";
 import type { Meta, Run, SymbolInfo } from "./types";
 
@@ -26,6 +27,7 @@ type Tab =
   | "indicators"
   | "payoff"
   | "journal"
+  | "watchlists"
   | "data"
   | "ingestion"
   | "reconcile"
@@ -42,6 +44,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "indicators", label: "Indicators" },
   { id: "payoff", label: "Payoff" },
   { id: "journal", label: "Journal" },
+  { id: "watchlists", label: "Watchlists" },
   { id: "data", label: "Data" },
   { id: "ingestion", label: "Ingestion" },
   { id: "reconcile", label: "Reconcile" },
@@ -213,6 +216,8 @@ export default function App() {
         ) : null}
 
         {tab === "journal" ? <JournalPanel /> : null}
+
+        {tab === "watchlists" ? <WatchlistsPanel symbols={symbols} /> : null}
 
         {tab === "ingestion" ? (
           <IngestionPanel version={dataVersion} onImported={handleImported} />

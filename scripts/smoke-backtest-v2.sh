@@ -356,6 +356,49 @@ get "/api/v1/reviews/rv-20260101T000000Z-deadbeef" rv_missing.json
 curl -sS -o "$DATA/res_review_delete.json" -w '%{http_code}' -X DELETE "$BASE/api/v1/reviews/$REVIEW_ID" > "$DATA/res_review_delete.json.status"
 get "/api/v1/reviews/$REVIEW_ID" rv_after_delete.json
 
+# 6b4) watchlists (named research symbol lists, normalised and revisioned)
+python3 - "$DATA/req_watchlist.json" <<'PY'
+import json, sys
+json.dump({
+    "name": "  F&O Focus ",
+    "description": " liquid index + single stock ",
+    "symbols": [" simnifty ", "NIFTY", "SIMNIFTY", ""],
+}, open(sys.argv[1], "w"))
+PY
+post /api/v1/watchlists req_watchlist.json res_watchlist.json
+WATCHLIST_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["watchlist"]["id"])' "$DATA/res_watchlist.json")
+get /api/v1/watchlists wl_list.json
+get "/api/v1/watchlists/$WATCHLIST_ID" wl_get.json
+python3 - "$DATA/req_watchlist_update.json" <<'PY'
+import json, sys
+json.dump({
+    "name": "F&O Core",
+    "description": "edited",
+    "symbols": ["SIMNIFTY", "BANKNIFTY", "simnifty"],
+}, open(sys.argv[1], "w"))
+PY
+curl -sS -o "$DATA/res_watchlist_update.json" -w '%{http_code}' -X PUT "$BASE/api/v1/watchlists/$WATCHLIST_ID" \
+  -H 'Content-Type: application/json' --data-binary @"$DATA/req_watchlist_update.json" > "$DATA/res_watchlist_update.json.status"
+python3 - "$DATA/req_watchlist_bad_symbol.json" <<'PY'
+import json, sys
+json.dump({"symbols": ["BAD/SYM"]}, open(sys.argv[1], "w"))
+PY
+curl -sS -o "$DATA/res_watchlist_bad_symbol.json" -w '%{http_code}' -X PUT "$BASE/api/v1/watchlists/$WATCHLIST_ID" \
+  -H 'Content-Type: application/json' --data-binary @"$DATA/req_watchlist_bad_symbol.json" > "$DATA/res_watchlist_bad_symbol.json.status"
+python3 - "$DATA/req_watchlist_spoof.json" <<'PY'
+import json, sys
+json.dump({"name": "Spoof", "id": "wl-fake", "actor": "spoofed"}, open(sys.argv[1], "w"))
+PY
+post /api/v1/watchlists req_watchlist_spoof.json res_watchlist_spoof.json
+python3 - "$DATA/req_watchlist_tmp.json" <<'PY'
+import json, sys
+json.dump({"name": "Temp List", "symbols": ["TATAMOTORS"]}, open(sys.argv[1], "w"))
+PY
+post /api/v1/watchlists req_watchlist_tmp.json res_watchlist_tmp.json
+WATCHLIST_TMP_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["watchlist"]["id"])' "$DATA/res_watchlist_tmp.json")
+curl -sS -o "$DATA/res_watchlist_delete.json" -w '%{http_code}' -X DELETE "$BASE/api/v1/watchlists/$WATCHLIST_TMP_ID" > "$DATA/res_watchlist_delete.json.status"
+get "/api/v1/watchlists/$WATCHLIST_TMP_ID" wl_after_delete.json
+
 # 6c) regime attribution for run 1 (re-runs the regime classifier on the stored bars)
 get "/api/v1/backtests/$RUN1/attribution" run1_attribution.json
 get "/api/v1/backtests/does-not-exist/attribution" attr_missing.json
@@ -363,7 +406,7 @@ get "/api/v1/backtests/does-not-exist/attribution" attr_missing.json
 # 6d) readiness probes + backup/verify/restore of local persistence and audit log
 BK="$DATA/backup"
 mkdir -p "$BK/src/data"
-for store in bars runs journal reviews tradebooks ingestions instruments; do
+for store in bars runs journal reviews tradebooks ingestions instruments watchlists; do
   if [ -d "$DATA/$store" ]; then cp -R "$DATA/$store" "$BK/src/data/"; fi
 done
 if [ -f "$DATA/holidays.txt" ]; then cp "$DATA/holidays.txt" "$BK/src/data/"; fi
@@ -898,6 +941,41 @@ audit_rv = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
 check("rv.audit", '"action":"review_created"' in audit_rv and rv["id"] in audit_rv
       and '"action":"review_updated"' in audit_rv and "revision=2" in audit_rv
       and '"action":"review_deleted"' in audit_rv, "")
+
+# watchlists (named research symbol lists)
+wl = load("res_watchlist.json").get("watchlist", {})
+check("wl.create", status("res_watchlist.json") == 201 and str(wl.get("id", "")).startswith("wl-")
+      and wl.get("name") == "F&O Focus" and wl.get("description") == "liquid index + single stock"
+      and wl.get("symbols") == ["SIMNIFTY", "NIFTY"] and wl.get("revision") == 1
+      and wl.get("actor") == "api", str(wl)[:300])
+wl_list = load("wl_list.json")
+check("wl.list", status("wl_list.json") == 200 and wl_list.get("count") == 1
+      and len(wl_list.get("watchlists", [])) == 1
+      and wl_list["watchlists"][0].get("id") == wl.get("id"), str(wl_list)[:300])
+wl_get = load("wl_get.json").get("watchlist", {})
+check("wl.get", status("wl_get.json") == 200 and wl_get.get("id") == wl.get("id")
+      and wl_get.get("symbols") == ["SIMNIFTY", "NIFTY"], str(wl_get)[:300])
+wl_upd = load("res_watchlist_update.json").get("watchlist", {})
+check("wl.update", status("res_watchlist_update.json") == 200 and wl_upd.get("revision") == 2
+      and wl_upd.get("name") == "F&O Core" and wl_upd.get("description") == "edited"
+      and wl_upd.get("symbols") == ["SIMNIFTY", "BANKNIFTY"]
+      and wl_upd.get("created_at") == wl.get("created_at")
+      and parse_ts(wl_upd.get("updated_at")) >= parse_ts(wl.get("updated_at")), str(wl_upd)[:300])
+wl_bad = load("res_watchlist_bad_symbol.json")
+check("wl.invalid_symbol_400", status("res_watchlist_bad_symbol.json") == 400
+      and "invalid symbol" in wl_bad.get("error", ""), str(wl_bad)[:200])
+wl_spoof = load("res_watchlist_spoof.json")
+check("wl.rejects_server_fields", status("res_watchlist_spoof.json") == 400
+      and "unknown field" in wl_spoof.get("error", ""), str(wl_spoof)[:200])
+wl_tmp = load("res_watchlist_tmp.json").get("watchlist", {})
+wl_del = load("res_watchlist_delete.json")
+check("wl.delete", status("res_watchlist_tmp.json") == 201 and wl_tmp.get("symbols") == ["TATAMOTORS"]
+      and status("res_watchlist_delete.json") == 200 and wl_del.get("deleted") == wl_tmp.get("id")
+      and status("wl_after_delete.json") == 404, str(wl_del)[:200])
+audit_wl = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
+check("wl.audit", '"action":"watchlist_created"' in audit_wl and wl["id"] in audit_wl
+      and '"action":"watchlist_updated"' in audit_wl and "revision=2" in audit_wl
+      and '"action":"watchlist_deleted"' in audit_wl, "")
 
 # regime attribution for run 1
 att = load("run1_attribution.json")
