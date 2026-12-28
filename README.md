@@ -195,10 +195,164 @@ Track revenue, gross margin after data/compute/delivery, retention, data cost pe
 - Keep client/private data isolated; never use it for shared-model training without separate explicit permission and appropriate contractual safeguards.
 - Obtain specialist Indian securities-law advice on actual functionality, compensation and delivery. SEBI Research Analyst and Investment Adviser requirements may apply depending on the service.
 - Do not distribute personalised security-specific recommendations or regulated research before applicable authorisation and controls are in place.
-- No autonomous order execution in early research stages. Any later execution research requires separate legal, risk, security and human-approval gates.
+- Live broker-connected trading is not enabled by default. Any order-generation or execution capability must pass the dedicated Trading Agent release gates in Section 11, including current Indian regulatory review, broker/exchange requirements, customer approval, deterministic risk controls and operational testing.
 - No guaranteed-return claims or presentation of backtests as actual client performance.
 
-## 11. Technology strategy
+## 11. AI Trading Agent — customer-approved execution
+
+### Product objective
+
+Develop a financial cognitive agent that can progress from market observation and research to proposing a specific trade and, only when legally permitted and operationally enabled, submitting that exact order through the customer's authorised broker connection after explicit customer approval.
+
+The intended workflow is:
+
+**Perceive → Research → Form hypothesis → Evaluate strategy → Run risk checks → Propose exact order → Obtain customer approval → Submit through approved broker route → Monitor execution → Reconcile → Review and learn.**
+
+This is a controlled, customer-authorised execution capability, not an unrestricted autonomous trading bot. Customer approval is necessary for the approval-based mode but does not by itself exempt the system, provider, broker or order flow from SEBI, exchange, broker or other applicable requirements.
+
+### Modes and staged autonomy
+
+| Mode | Behaviour | Release condition |
+|---|---|---|
+| Research-only | Analyse markets and explain evidence; no order proposal submitted to a broker | Data, entitlement and research controls |
+| Paper trading | Generate proposals and simulate order lifecycle and fills | Validated simulation, risk and audit tests |
+| Approval-based live execution | Present an exact order ticket; submit only after explicit approval | Legal classification, broker/API eligibility, applicable exchange/provider approvals, security and operational sign-off |
+| Pre-authorised strategy automation | Execute within customer-defined strategy permissions and hard limits without per-order approval | Separate regulatory, broker, exchange, suitability, consent, risk and governance approval; not part of initial live release |
+
+Do not describe approval-based execution as automatically non-algorithmic. Whether an order flow is an algorithm, research/advisory service or another regulated activity depends on its actual functionality and current rules, not on the presence of a confirmation button or disclaimer.
+
+### Customer journey and approval contract
+
+1. Customer connects an eligible broker account through the broker's supported authorisation mechanism. MarketPulse never asks customers to disclose broker passwords, PINs, OTPs or API secrets in chat.
+2. The agent gathers entitled, timestamped market evidence and produces a research explanation with assumptions, uncertainty and counter-evidence.
+3. Strategy and deterministic risk services evaluate the proposal. The agent cannot bypass or override their decisions.
+4. The customer sees a complete order preview: account/broker, exchange, instrument and contract identifier, side, quantity and lot size, product type, order type, limit/trigger price where relevant, validity, estimated margin, fees where available, exposure, risk scenarios, rationale, data timestamp and expiry.
+5. Approval is explicit, authenticated, time-limited and bound to a cryptographic or otherwise tamper-evident hash/version of the exact order payload and risk result.
+6. Any material change to instrument, side, quantity, price, order type, product type, account or other order parameter invalidates the approval and requires a new approval.
+7. After approval, the gateway revalidates the quote, market session, account permission, available funds/margin, order constraints, risk limits and approval expiry immediately before submission.
+8. The gateway submits through the approved broker/API route and records the broker's acknowledgement and exchange/order identifiers.
+9. Execution monitoring handles pending, open, partially filled, filled, rejected, cancelled and unknown states. It must never assume that an API timeout means an order failed.
+10. The platform reconciles broker orders, trades, positions and funds with its internal ledger; discrepancies trigger alerts and block unsafe subsequent actions.
+11. The customer receives a clear execution report and can inspect the proposal, approval, submission, fills, costs and subsequent review.
+
+Approval must not be bundled into vague consent such as "let the AI trade". Consent to connect a broker is separate from approval of a particular order. Any future standing strategy mandate must be a distinct product and legal workstream.
+
+### Reference architecture and service boundaries
+
+- **Financial Cognitive Agent:** observes market evidence, reasons, creates hypotheses and drafts proposals. It has no direct broker credentials or order-submission tool.
+- **Research/Strategy Service:** converts a hypothesis into a versioned, explicit strategy specification and reproducible test.
+- **Market Data and Quote Service:** supplies licensed, entitlement-checked and timestamped data; distinguishes delayed, indicative and executable quotes.
+- **Deterministic Risk Service:** enforces customer limits, exposure, margin, concentration, liquidity, product/instrument permissions, market-session rules and kill-switch state.
+- **Suitability/Permissions Controls:** applies the legally reviewed customer/product permissions and any required assessments. A self-declared risk persona cannot override formal controls.
+- **Order Proposal Service:** creates immutable, versioned order previews with expiry and unique identifiers.
+- **Customer Approval Service:** authenticates the customer and records approval/rejection/expiry against the exact payload hash and policy version.
+- **Compliance and Broker Gateway:** the only component allowed to communicate with broker order APIs; checks provider/broker configuration, applicable approvals, entitlements and signed approval.
+- **Execution Monitor:** consumes broker updates and polls/reconciles where permitted; handles partial fills, rejections, cancellations, retries and ambiguous outcomes.
+- **Portfolio Reconciliation:** compares broker source-of-truth records against internal positions, orders, trades and cash/margin records.
+- **Audit and Learning Pipeline:** stores immutable decision/execution events and produces post-trade evaluation. Research learning is offline and cannot silently alter the live model or limits.
+- **Emergency Control Plane:** blocks new submissions, disables affected strategies and invokes only permitted cancellation procedures. A kill switch cannot guarantee cancellation of already executed trades.
+
+The cognitive agent must never hold broker API secrets or call a broker directly. The broker gateway must independently verify identity, account binding, approval validity, order hash, risk result, idempotency key and policy version.
+
+### Mandatory risk, security and operational controls
+
+- Per-customer broker account binding, least privilege and supported broker authentication; no credential sharing.
+- Explicit consent for account linking and separate approval for each order in the initial live mode.
+- Exact-order approval with expiry, replay protection and reapproval after any material amendment.
+- Hard limits for order value, quantity, leverage/margin, open exposure, concentration, daily loss and strategy-level risk, configurable only within permitted policy.
+- Pre-trade checks for instrument eligibility, contract expiry, lot size, price bands/tick size, market status, available margin, liquidity and stale data.
+- Quote freshness checks and maximum price-deviation rules between approval and submission.
+- Idempotent submission and duplicate-order prevention.
+- Safe handling of API timeouts and ambiguous states: reconcile with broker before any retry.
+- Partial-fill, rejection, cancellation, exchange outage and broker outage handling.
+- Rate limits, secrets vault, encryption, signed webhooks where supported, network controls and penetration/security testing.
+- Customer-visible order status, notifications, complete audit trail and support/escalation process.
+- Emergency stop for new orders, strategy disablement and incident runbooks.
+- No withdrawal, fund transfer or credential access by the agent.
+- No guarantee that stop-loss orders, cancellation requests or risk limits eliminate market, gap, liquidity or execution risk.
+
+### Indian regulatory and broker dependency gate
+
+Before any live order capability is offered, obtain current specialist Indian securities-law advice and written confirmation from the selected broker and relevant exchange/provider route. Assess, as applicable:
+
+- SEBI's current retail algorithmic trading framework and subsequent circulars/clarifications.
+- Broker API access, client identification, static-IP or other connectivity conditions, rate limits and approved order pathways.
+- Exchange registration/identification and approval requirements for applicable algorithms.
+- Algo-provider empanelment, broker due diligence, audit, testing and reporting obligations where applicable.
+- Whether the agent's research, recommendations, strategy generation or black-box behaviour triggers Research Analyst, Investment Adviser or other requirements.
+- Customer onboarding, KYC, consent, suitability, disclosures, grievance handling, record retention, cybersecurity and outsourcing requirements.
+- Data-vendor rights for real-time/historical display, derived data, storage and model training.
+- Contractual allocation of responsibility among MarketPulse, broker, exchange-empanelled provider and customer.
+
+Do not assume that customer approval, a disclaimer, a broker API key or a paper-trading result makes the service compliant. Do not launch live execution until the exact operating model is reviewed and all applicable permissions, empanelments, approvals and broker agreements are confirmed. Keep regulatory requirements as a maintained release checklist because they can change.
+
+### Build and validation plan
+
+| Stage | Build scope | Exit criteria |
+|---|---|---|
+| T0 — Legal/product discovery | Map proposed workflows, order types, broker APIs, regulatory classification and data rights | Written legal assessment; broker/provider feasibility; no unresolved critical blocker |
+| T1 — Research-only proposals | Agent creates evidence-backed, structured hypothetical order proposals; no broker submission | Proposal schema, provenance, deterministic calculations and evaluation tests |
+| T2 — Paper execution | Simulated order state machine, realistic fees/slippage, partial fills, rejects and reconciliation | Reproducible tests across normal and failure scenarios; paper/live clearly separated |
+| T3 — Broker sandbox/integration | Account linking, broker sandbox or permitted test route, signed callbacks, idempotency, audit | Broker-approved integration test; security review; recovery and reconciliation tests |
+| T4 — Controlled live pilot | Small opt-in cohort and limited approved instruments/order types, per-order approval and conservative limits | Written launch sign-offs; monitored pilot; incident/rollback readiness; customer support |
+| T5 — Expansion | Additional brokers/instruments and improved research/monitoring | Evidence of reliability, customer value, compliant operating capacity and positive unit economics |
+| T6 — Separate automation research | Customer-mandated strategy execution without per-order approval | Separate legal and broker/exchange approval, consent model, risk framework and independent release gate; not assumed or promised |
+
+### Initial engineering backlog
+
+1. Write the order domain model and state machine, including proposal, approval, submission, acknowledgement, partial fill, fill, rejection, cancellation and unknown states.
+2. Define typed Go APIs and versioned contracts for proposal, risk result, approval and execution events.
+3. Implement an immutable order proposal with canonical payload hashing and expiry.
+4. Implement customer authentication, broker-account binding and approval capture.
+5. Build a deterministic pre-trade risk service with hard limits and test fixtures.
+6. Build broker adapters behind a narrow interface; select the first broker only after the regulatory/API feasibility assessment.
+7. Implement idempotency, rate limits, signed webhook validation, retries only after reconciliation and an outbox/event log.
+8. Implement execution monitoring, portfolio reconciliation and customer notifications.
+9. Add audit views, emergency controls, incident response and operational dashboards.
+10. Create paper-trading and failure-injection suites before any live pilot.
+11. Add independent security, compliance and model-risk reviews before release.
+
+### First 90 days for the Trading Agent workstream
+
+- **Days 1–15:** Regulatory workflow map, broker shortlist, legal questions, customer approval UX and order schema.
+- **Days 16–30:** Research-only proposal generation, deterministic risk contract and audit-event design.
+- **Days 31–45:** Paper order state machine, fees/slippage and partial-fill/rejection simulation.
+- **Days 46–60:** Broker sandbox feasibility, account linking design, security and idempotency tests.
+- **Days 61–75:** End-to-end approval-to-paper-execution tests, reconciliation and incident drills.
+- **Days 76–90:** Independent readiness review and decision on whether a compliant controlled live pilot can proceed. If legal, broker or exchange prerequisites are not met, remain in paper mode.
+
+### Trading Agent release metrics
+
+- Approval-to-submission integrity: every submitted order matches the exact approved payload.
+- Zero duplicate submissions in tested retry/timeout scenarios.
+- 100% reconciliation or explicit unresolved-state escalation for broker order events.
+- Correct enforcement of risk limits and kill-switch tests.
+- Quote freshness and approval-expiry rejection rates.
+- Partial-fill, rejection and cancellation handling correctness.
+- Audit completeness and customer notification latency.
+- Paper/live divergence and execution-cost attribution.
+- Customer complaints, incidents and unauthorised-action reports.
+
+No live release should be judged by simulated profitability alone.
+
+### Commercial packaging
+
+The product may eventually offer:
+- **Research:** market intelligence and hypothesis investigation.
+- **Quant:** backtesting, scenario analysis and saved experiments.
+- **Trading Agent:** order proposals, customer approval and execution monitoring, only for eligible customers and through approved broker/provider arrangements.
+
+Pricing and packaging must wait for broker costs, data rights, regulatory obligations, support burden and customer willingness-to-pay validation. Do not charge for live execution as an available feature before it is actually authorised and operational.
+
+### Non-negotiable release principle
+
+**The AI may research and propose. Deterministic controls decide whether an order is eligible. The customer approves the exact order. The approved broker gateway submits it. Broker records determine what actually happened.**
+
+No agent may bypass this chain, fabricate fills, silently modify an approved order or change live trading policy through uncontrolled self-learning.
+
+---
+
+## 12. Technology strategy
 
 Separate experimental training from production serving and cognitive orchestration.
 
@@ -218,7 +372,7 @@ The existing RTX 4080 Laptop GPU with approximately 12 GB VRAM is suitable for s
 
 Rust remains important for performance-sensitive services and runtime, but research should not be blocked by a language constraint. Compare Rust-native training tools with established research frameworks and document trade-offs.
 
-## 12. Research governance and operating principles
+## 13. Research governance and operating principles
 
 1. No AGI claims without broad, independently evaluated evidence.
 2. No demo-driven acceptance; preserve baselines and failed experiments.
@@ -231,7 +385,7 @@ Rust remains important for performance-sensitive services and runtime, but resea
 9. Record compute, data and researcher time to understand scientific efficiency.
 10. Prefer the simplest model that demonstrates the capability; complexity must earn its place.
 
-## 13. Initial team and capital discipline
+## 14. Initial team and capital discipline
 
 Prioritise a small research team:
 - Founder/research architect: mission, architecture and research prioritisation.
@@ -245,7 +399,7 @@ Use collaborators and academic partnerships where possible. Do not hire a large 
 
 The previously discussed ₹8 lakh envelope is only seed-stage planning capital. It can support baselines, small experiments, data evaluation and a prototype; it cannot fund frontier-scale foundation-model training. Release spending in stages and preserve runway.
 
-## 14. Repository map
+## 15. Repository map
 
 - `research/` — charter, operational definition, literature review, hypotheses and roadmap.
 - `cognitive-architecture/` — perception, reasoning, memory, planning and orchestration.
@@ -258,7 +412,7 @@ The previously discussed ₹8 lakh envelope is only seed-stage planning capital.
 
 Existing market research, financial product, suitability, agentic and technical architecture documents remain useful supporting material. They should be treated as legacy or supporting plans and progressively reconciled with this research mission, not as the controlling product strategy.
 
-## 15. Guiding principle
+## 16. Guiding principle
 
 **Build intelligence, not a collection of financial tools. Use financial markets as the first demanding environment in which that intelligence must learn, reason, adapt and prove itself. Earn revenue from validated financial capabilities, and reinvest it into original research.**
 
