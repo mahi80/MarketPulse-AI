@@ -1,0 +1,575 @@
+// Package fills ingests broker tradebook CSV exports as a normalized execution
+// ledger and reconciles the actual round-trip trades against a saved backtest
+// run.
+//
+// A tradebook is a CSV with a header row. Column names are matched against
+// common Indian broker exports (for example Zerodha's symbol, trade_type,
+// quantity, price, trade_id, order_id, order_execution_time), so the same file
+// can be uploaded without editing. Required columns: symbol, side, quantity,
+// price and execution timestamp. Optional columns: trade id, order id and
+// exchange.
+//
+// Parsing is all-or-nothing: any invalid row rejects the whole file with its
+// 1-based line number. Rows sharing a trade id are de-duplicated when
+// identical and rejected when they conflict; rows without a trade id are never
+// de-duplicated. Accepted fills are stored as an immutable JSON import under
+// <DATA_DIR>/tradebooks/<import_id>.json.
+package fills
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/csv"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var (
+	ErrInvalid   = errors.New("fills: invalid tradebook")
+	ErrNotFound  = errors.New("fills: not found")
+	ErrStore     = errors.New("fills: store failure")
+	ErrInvalidID = errors.New("fills: invalid import id")
+)
+
+var (
+	importIDRe = regexp.MustCompile(`^tb-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}(-[0-9]+)?$`)
+	// fillSymbolRe is looser than the bars symbol rule so real broker symbols
+	// such as M&M-L are accepted, but still safe to appear in JSON and logs.
+	fillSymbolRe = regexp.MustCompile(`^[A-Z0-9][A-Z0-9._&-]{0,47}$`)
+)
+
+var ist = time.FixedZone("IST", 5*3600+30*60)
+
+// Fill is one normalized executed trade from a broker tradebook.
+type Fill struct {
+	Ts       int64   `json:"ts"`
+	Symbol   string  `json:"symbol"`
+	Side     string  `json:"side"` // buy | sell
+	Qty      float64 `json:"qty"`
+	Price    float64 `json:"price"`
+	OrderID  string  `json:"order_id,omitempty"`
+	TradeID  string  `json:"trade_id,omitempty"`
+	Exchange string  `json:"exchange,omitempty"`
+}
+
+// Import is one stored tradebook import with its normalized fills.
+type Import struct {
+	ImportID   string   `json:"import_id"`
+	ImportedAt string   `json:"imported_at"`
+	Actor      string   `json:"actor,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	FileName   string   `json:"file_name,omitempty"`
+	Rows       int      `json:"rows"`
+	Accepted   int      `json:"accepted"`
+	Duplicates int      `json:"duplicates"`
+	FirstTs    int64    `json:"first_ts"`
+	LastTs     int64    `json:"last_ts"`
+	Symbols    []string `json:"symbols"`
+	Fills      []Fill   `json:"fills"`
+}
+
+// ImportSummary is the list-view projection of an Import (no fills).
+type ImportSummary struct {
+	ImportID   string   `json:"import_id"`
+	ImportedAt string   `json:"imported_at"`
+	Actor      string   `json:"actor,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	FileName   string   `json:"file_name,omitempty"`
+	Rows       int      `json:"rows"`
+	Accepted   int      `json:"accepted"`
+	Duplicates int      `json:"duplicates"`
+	FirstTs    int64    `json:"first_ts"`
+	LastTs     int64    `json:"last_ts"`
+	Symbols    []string `json:"symbols"`
+}
+
+func (imp Import) summary() ImportSummary {
+	return ImportSummary{
+		ImportID:   imp.ImportID,
+		ImportedAt: imp.ImportedAt,
+		Actor:      imp.Actor,
+		Source:     imp.Source,
+		FileName:   imp.FileName,
+		Rows:       imp.Rows,
+		Accepted:   imp.Accepted,
+		Duplicates: imp.Duplicates,
+		FirstTs:    imp.FirstTs,
+		LastTs:     imp.LastTs,
+		Symbols:    imp.Symbols,
+	}
+}
+
+// Column categories and their header aliases.
+const (
+	colSymbol = iota
+	colSide
+	colQty
+	colPrice
+	colTime
+	colOrderID
+	colTradeID
+	colExchange
+	numCols
+)
+
+const maxTradebookRows = 200_000
+
+var colNames = [numCols]string{"symbol", "side", "quantity", "price", "timestamp", "order_id", "trade_id", "exchange"}
+
+var columnAliases = [numCols][]string{
+	colSymbol:   {"symbol", "tradingsymbol", "trading_symbol", "instrument", "scrip", "scripsymbol", "scrip_symbol"},
+	colSide:     {"side", "trade_type", "transaction_type", "type", "buy_sell", "buy/sell", "direction"},
+	colQty:      {"qty", "quantity", "trade_qty", "filled_quantity", "fill_qty", "order_qty", "size"},
+	colPrice:    {"price", "trade_price", "fill_price", "avg_price", "average_price", "executed_price", "execution_price"},
+	colTime:     {"timestamp", "executed_at", "execution_time", "order_execution_time", "trade_time", "fill_time", "datetime", "date_time", "trade_date", "date", "time"},
+	colOrderID:  {"order_id", "orderid", "order_no", "order_ref", "order_reference"},
+	colTradeID:  {"trade_id", "tradeid", "exchange_trade_id", "fill_id", "execution_id"},
+	colExchange: {"exchange", "exch"},
+}
+
+func normHeader(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(raw, "\ufeff")))
+	s = strings.ReplaceAll(s, " ", "_")
+	s = strings.ReplaceAll(s, "-", "_")
+	return s
+}
+
+func aliasCategory(name string) int {
+	for c := 0; c < numCols; c++ {
+		for _, a := range columnAliases[c] {
+			if name == a {
+				return c
+			}
+		}
+	}
+	return -1
+}
+
+func parseHeader(rec []string) ([numCols]int, []string, error) {
+	idx := [numCols]int{}
+	for c := range idx {
+		idx[c] = -1
+	}
+	headers := make([]string, len(rec))
+	for i, raw := range rec {
+		headers[i] = strings.TrimSpace(strings.TrimPrefix(raw, "\ufeff"))
+		name := normHeader(raw)
+		c := aliasCategory(name)
+		if c < 0 {
+			continue
+		}
+		if idx[c] == -1 {
+			idx[c] = i
+			continue
+		}
+		if c == colTime {
+			return idx, headers, fmt.Errorf("%w: header has multiple timestamp columns (%q, %q); keep one combined timestamp column", ErrInvalid, headers[idx[c]], headers[i])
+		}
+	}
+	required := []int{colSymbol, colSide, colQty, colPrice, colTime}
+	var missing []string
+	for _, c := range required {
+		if idx[c] == -1 {
+			missing = append(missing, colNames[c])
+		}
+	}
+	if len(missing) > 0 {
+		return idx, headers, fmt.Errorf("%w: header is missing required column(s): %s", ErrInvalid, strings.Join(missing, ", "))
+	}
+	return idx, headers, nil
+}
+
+// parseTradebook parses a broker tradebook CSV. It returns the accepted fills
+// in file order, the number of data rows read and the number of duplicate
+// trade-id rows dropped.
+func parseTradebook(r io.Reader) ([]Fill, int, int, error) {
+	cr := csv.NewReader(bufio.NewReader(r))
+	cr.FieldsPerRecord = -1
+	cr.TrimLeadingSpace = true
+
+	var (
+		idx     [numCols]int
+		headers []string
+		fills   []Fill
+		rows    int
+		dupes   int
+		line    int
+		byTrade = map[string]Fill{}
+		haveHdr bool
+	)
+
+	for {
+		rec, err := cr.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, rows, 0, fmt.Errorf("%w: csv: %v", ErrInvalid, err)
+		}
+		line++
+		if len(rec) == 0 || (len(rec) == 1 && strings.TrimSpace(rec[0]) == "") {
+			continue
+		}
+		if !haveHdr {
+			idx, headers, err = parseHeader(rec)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			haveHdr = true
+			continue
+		}
+		rows++
+		if rows > maxTradebookRows {
+			return nil, rows, 0, fmt.Errorf("%w: tradebook has more than %d rows", ErrInvalid, maxTradebookRows)
+		}
+		f, err := parseFillRow(rec, idx, headers)
+		if err != nil {
+			return nil, rows, 0, fmt.Errorf("%w: row %d: %v", ErrInvalid, line, err)
+		}
+		if f.TradeID != "" {
+			if prev, dup := byTrade[f.TradeID]; dup {
+				if prev != f {
+					return nil, rows, 0, fmt.Errorf("%w: row %d: trade_id %q repeats with conflicting values", ErrInvalid, line, f.TradeID)
+				}
+				dupes++
+				continue
+			}
+			byTrade[f.TradeID] = f
+		}
+		fills = append(fills, f)
+	}
+
+	if !haveHdr {
+		return nil, 0, 0, fmt.Errorf("%w: file is empty", ErrInvalid)
+	}
+	if len(fills) == 0 {
+		return nil, rows, dupes, fmt.Errorf("%w: no fills found", ErrInvalid)
+	}
+	return fills, rows, dupes, nil
+}
+
+func parseFillRow(rec []string, idx [numCols]int, headers []string) (Fill, error) {
+	get := func(c int) (string, error) {
+		i := idx[c]
+		if i < 0 {
+			return "", nil
+		}
+		if i >= len(rec) {
+			return "", fmt.Errorf("missing column %q", headers[i])
+		}
+		return strings.TrimSpace(rec[i]), nil
+	}
+
+	symRaw, err := get(colSymbol)
+	if err != nil {
+		return Fill{}, err
+	}
+	symbol := strings.ToUpper(strings.TrimSpace(symRaw))
+	if !fillSymbolRe.MatchString(symbol) {
+		return Fill{}, fmt.Errorf("invalid symbol %q", symRaw)
+	}
+
+	sideRaw, err := get(colSide)
+	if err != nil {
+		return Fill{}, err
+	}
+	var side string
+	switch strings.ToLower(strings.TrimSpace(sideRaw)) {
+	case "buy", "b", "long":
+		side = "buy"
+	case "sell", "s", "short":
+		side = "sell"
+	default:
+		return Fill{}, fmt.Errorf("invalid side %q (want buy or sell)", sideRaw)
+	}
+
+	qtyRaw, err := get(colQty)
+	if err != nil {
+		return Fill{}, err
+	}
+	qty, err := parsePositive(qtyRaw, "quantity")
+	if err != nil {
+		return Fill{}, err
+	}
+
+	priceRaw, err := get(colPrice)
+	if err != nil {
+		return Fill{}, err
+	}
+	price, err := parsePositive(priceRaw, "price")
+	if err != nil {
+		return Fill{}, err
+	}
+
+	tsRaw, err := get(colTime)
+	if err != nil {
+		return Fill{}, err
+	}
+	ts, err := parseFillTs(tsRaw)
+	if err != nil {
+		return Fill{}, err
+	}
+
+	orderID, err := get(colOrderID)
+	if err != nil {
+		return Fill{}, err
+	}
+	tradeID, err := get(colTradeID)
+	if err != nil {
+		return Fill{}, err
+	}
+	exch, err := get(colExchange)
+	if err != nil {
+		return Fill{}, err
+	}
+	if len(orderID) > 128 || len(tradeID) > 128 || len(exch) > 32 {
+		return Fill{}, fmt.Errorf("order_id, trade_id or exchange is too long")
+	}
+	return Fill{
+		Ts:       ts,
+		Symbol:   symbol,
+		Side:     side,
+		Qty:      qty,
+		Price:    price,
+		OrderID:  orderID,
+		TradeID:  tradeID,
+		Exchange: strings.ToUpper(exch),
+	}, nil
+}
+
+func parsePositive(raw, field string) (float64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("%s is empty", field)
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0, fmt.Errorf("invalid %s %q (must be a positive number)", field, raw)
+	}
+	return v, nil
+}
+
+// parseFillTs accepts epoch seconds/milliseconds/microseconds, RFC3339, and
+// naive timestamps interpreted as IST: "YYYY-MM-DD[ HH:MM[:SS]]",
+// "YYYY-MM-DDTHH:MM[:SS]" and "DD-MM-YYYY[ HH:MM[:SS]]".
+func parseFillTs(raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("empty timestamp")
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		switch {
+		case n >= 1_000_000_000_000_000: // microseconds
+			return n / 1_000_000, nil
+		case n >= 100_000_000_000: // milliseconds
+			return n / 1_000, nil
+		default: // seconds
+			return n, nil
+		}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.Unix(), nil
+	}
+	for _, layout := range []string{
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04",
+		"2006-01-02T15:04",
+		"2006-01-02",
+		"02-01-2006 15:04:05",
+		"02-01-2006 15:04",
+		"02-01-2006",
+	} {
+		if t, err := time.ParseInLocation(layout, s, ist); err == nil {
+			return t.Unix(), nil
+		}
+	}
+	return 0, fmt.Errorf("unparseable timestamp %q", raw)
+}
+
+// Service stores tradebook imports under a directory.
+type Service struct {
+	dir   string
+	Actor string
+	now   func() time.Time
+}
+
+// New returns a Service rooted at dir.
+func New(dir, actor string) *Service {
+	return &Service{dir: dir, Actor: actor, now: time.Now}
+}
+
+// maxImportSuffix bounds the -2, -3, ... suffix search for same-second
+// identical deliveries.
+const maxImportSuffix = 1000
+
+// ImportCSV parses a tradebook CSV, stores the normalized import and returns
+// it. source and fileName are optional provenance labels.
+func (s *Service) ImportCSV(r io.Reader, source, fileName string) (Import, error) {
+	fills, rows, dupes, err := parseTradebook(r)
+	if err != nil {
+		return Import{}, err
+	}
+	source = strings.TrimSpace(source)
+	fileName = strings.TrimSpace(fileName)
+	if len(source) > 120 {
+		source = source[:120]
+	}
+	if len(fileName) > 255 {
+		fileName = fileName[:255]
+	}
+
+	symSet := map[string]bool{}
+	firstTs, lastTs := fills[0].Ts, fills[0].Ts
+	for _, f := range fills {
+		symSet[f.Symbol] = true
+		if f.Ts < firstTs {
+			firstTs = f.Ts
+		}
+		if f.Ts > lastTs {
+			lastTs = f.Ts
+		}
+	}
+	symbols := make([]string, 0, len(symSet))
+	for sym := range symSet {
+		symbols = append(symbols, sym)
+	}
+	sort.Strings(symbols)
+
+	now := s.now().UTC()
+	enc, err := json.Marshal(fills)
+	if err != nil {
+		return Import{}, fmt.Errorf("%w: encode fills: %v", ErrStore, err)
+	}
+	h := sha256.New()
+	h.Write(enc)
+	h.Write([]byte{0})
+	h.Write([]byte(source))
+	base := fmt.Sprintf("tb-%s-%s", now.Format("20060102T150405Z"), hex.EncodeToString(h.Sum(nil)[:4]))
+
+	imp := Import{
+		ImportID:   base,
+		ImportedAt: now.Format(time.RFC3339),
+		Actor:      s.Actor,
+		Source:     source,
+		FileName:   fileName,
+		Rows:       rows,
+		Accepted:   len(fills),
+		Duplicates: dupes,
+		FirstTs:    firstTs,
+		LastTs:     lastTs,
+		Symbols:    symbols,
+		Fills:      fills,
+	}
+	if s.dir == "" {
+		return imp, nil
+	}
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return Import{}, fmt.Errorf("%w: create tradebook dir: %v", ErrStore, err)
+	}
+	for n := 1; n <= maxImportSuffix; n++ {
+		id := base
+		if n > 1 {
+			id = fmt.Sprintf("%s-%d", base, n)
+		}
+		imp.ImportID = id
+		raw, err := json.MarshalIndent(imp, "", "  ")
+		if err != nil {
+			return Import{}, fmt.Errorf("%w: encode import: %v", ErrStore, err)
+		}
+		raw = append(raw, '\n')
+		target := filepath.Join(s.dir, id+".json")
+		f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			return Import{}, fmt.Errorf("%w: create import: %v", ErrStore, err)
+		}
+		if _, err := f.Write(raw); err != nil {
+			_ = f.Close()
+			_ = os.Remove(target)
+			return Import{}, fmt.Errorf("%w: write import: %v", ErrStore, err)
+		}
+		if err := f.Close(); err != nil {
+			_ = os.Remove(target)
+			return Import{}, fmt.Errorf("%w: close import: %v", ErrStore, err)
+		}
+		return imp, nil
+	}
+	return Import{}, fmt.Errorf("%w: too many imports for %s", ErrStore, base)
+}
+
+// Imports lists stored tradebook imports newest first.
+func (s *Service) Imports() ([]ImportSummary, error) {
+	out := []ImportSummary{}
+	if s.dir == "" {
+		return out, nil
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return out, nil
+		}
+		return nil, fmt.Errorf("%w: list imports: %v", ErrStore, err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(e.Name(), ".json")
+		imp, err := s.read(id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, imp.summary())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ImportID > out[j].ImportID })
+	return out, nil
+}
+
+// Import returns one stored tradebook import by id.
+func (s *Service) Import(id string) (Import, error) {
+	if !importIDRe.MatchString(id) {
+		return Import{}, fmt.Errorf("%w: %q", ErrInvalidID, id)
+	}
+	if s.dir == "" {
+		return Import{}, fmt.Errorf("%w: import %q", ErrNotFound, id)
+	}
+	return s.read(id)
+}
+
+func (s *Service) read(id string) (Import, error) {
+	raw, err := os.ReadFile(filepath.Join(s.dir, id+".json"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Import{}, fmt.Errorf("%w: import %q", ErrNotFound, id)
+		}
+		return Import{}, fmt.Errorf("%w: read import %s: %v", ErrStore, id, err)
+	}
+	var imp Import
+	if err := json.Unmarshal(raw, &imp); err != nil {
+		return Import{}, fmt.Errorf("%w: corrupt import %s: %v", ErrStore, id, err)
+	}
+	if imp.ImportID == "" {
+		imp.ImportID = id
+	}
+	if imp.Symbols == nil {
+		imp.Symbols = []string{}
+	}
+	if imp.Fills == nil {
+		imp.Fills = []Fill{}
+	}
+	return imp, nil
+}

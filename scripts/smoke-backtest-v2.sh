@@ -258,6 +258,30 @@ get "/api/v1/backtests/$RUN4" run4_persisted.json
 get "/api/v1/backtests/$RUN1/export?format=csv" run1_trades.csv
 get "/api/v1/backtests/$RUN1/export?format=json" run1_export.json
 
+# 6b) broker tradebook import + reconciliation against run 1
+python3 - "$DATA/run1_persisted.json" "$DATA/tradebook.csv" <<'PY'
+import json, sys
+run = json.load(open(sys.argv[1]))
+t = run["report"]["trades"][0]
+lines = ["symbol,trade_type,quantity,price,trade_id,order_id,order_execution_time"]
+lines.append(f"SIMNIFTY,buy,{t['qty']},{t['entry_price'] + 1},T1,O1,{t['entry_ts']}")
+lines.append(f"SIMNIFTY,sell,{t['qty']},{t['exit_price'] - 0.25},T2,O2,{t['exit_ts']}")
+lines.append(f"SIMNIFTY,buy,{t['qty']},{t['entry_price'] + 1},T1,O1,{t['entry_ts']}")
+lines.append("TCS,buy,1,3800,T3,O3,1777261500")
+open(sys.argv[2], "w").write("\n".join(lines) + "\n")
+PY
+curl -sS -o "$DATA/tb_import.json" -w '%{http_code}' -X POST \
+  "$BASE/api/v1/tradebooks?source=smoke-broker&file_name=tradebook.csv" \
+  -H 'Content-Type: text/csv' --data-binary @"$DATA/tradebook.csv" > "$DATA/tb_import.json.status"
+TB_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["import_id"])' "$DATA/tb_import.json")
+get /api/v1/tradebooks tb_list.json
+get "/api/v1/tradebooks/$TB_ID" tb_get.json
+python3 - "$DATA/req_reconcile.json" "$RUN1" "$TB_ID" <<'PY'
+import json, sys
+json.dump({"run_id": sys.argv[2], "import_id": sys.argv[3]}, open(sys.argv[1], "w"))
+PY
+post /api/v1/reconcile req_reconcile.json res_reconcile.json
+
 # 7) assertions
 python3 - "$DATA" <<'PY'
 import json, os, sys
@@ -504,6 +528,42 @@ check("ing.receipt_get", status("ing_receipt.json") == 200 and irec.get("receipt
 audit_late = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
 check("ing.audit", '"action":"dataset_ingested"' in audit_late
       and "source=mcx-vendor-fixture" in audit_late and iapp["receipt_id"] in audit_late)
+
+# broker tradebook import + reconciliation against run 1
+tbimp = load("tb_import.json")
+check("tb.import_status", status("tb_import.json") == 200 and str(tbimp.get("import_id", "")).startswith("tb-"), str(tbimp)[:200])
+check("tb.import_counts", tbimp.get("rows") == 4 and tbimp.get("accepted") == 3 and tbimp.get("duplicates") == 1
+      and tbimp.get("symbols") == ["SIMNIFTY", "TCS"] and tbimp.get("source") == "smoke-broker"
+      and tbimp.get("file_name") == "tradebook.csv", str(tbimp)[:300])
+tblist = load("tb_list.json")
+check("tb.list", status("tb_list.json") == 200 and any(i["import_id"] == tbimp["import_id"] for i in tblist.get("imports", []))
+      and "fills" not in tblist.get("imports", [{}])[0], str(tblist)[:200])
+tbget = load("tb_get.json")
+check("tb.get", status("tb_get.json") == 200 and len(tbget.get("fills", [])) == 3
+      and tbget["fills"][0]["symbol"] == "SIMNIFTY" and tbget["fills"][0]["side"] == "buy", str(tbget)[:200])
+tb_run = load("run1_persisted.json"); tb_t0 = tb_run["report"]["trades"][0]
+tbrep = load("res_reconcile.json")
+tb_exp_gross = sum(t["gross_pnl"] for t in tb_run["report"]["trades"])
+tb_act_gross = ((tb_t0["exit_price"] - 0.25) - (tb_t0["entry_price"] + 1)) * tb_t0["qty"]
+check("tb.reconcile_status", status("res_reconcile.json") == 200 and tbrep.get("version") == "reconcile-v1"
+      and tbrep.get("symbol") == "SIMNIFTY" and tbrep.get("matched") == 1
+      and tbrep.get("expected_trades") == len(tb_run["report"]["trades"])
+      and tbrep.get("actual_trades") == 1 and tbrep.get("actual_fills") == 2
+      and tbrep.get("other_symbol_fills") == 1 and tbrep.get("other_symbols") == ["TCS"]
+      and tbrep.get("open_qty") == 0 and len(tbrep.get("assumptions", [])) >= 4, str(tbrep)[:400])
+tbp0 = tbrep["pairs"][0]
+check("tb.reconcile_pair", close(tbp0["entry_diff"], 1.0) and close(tbp0["exit_diff"], -0.25)
+      and close(tbp0["entry_diff_bps"], 10000.0 / tb_t0["entry_price"])
+      and close(tbp0["exit_diff_bps"], -2500.0 / tb_t0["exit_price"])
+      and close(tbp0["gross_diff"], -1.25 * tb_t0["qty"]) and tbp0["entry_ts_diff"] == 0, str(tbp0)[:300])
+check("tb.reconcile_totals", close(tbrep["total_expected_gross"], tb_exp_gross)
+      and close(tbrep["total_actual_gross"], tb_act_gross)
+      and close(tbrep["total_gross_diff"], tb_act_gross - tb_exp_gross)
+      and tbrep.get("unmatched_expected") == len(tb_run["report"]["trades"]) - 1
+      and tbrep.get("unmatched_actual") == 0, str(tbrep)[:300])
+audit_tb = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
+check("tb.audit", '"action":"tradebook_imported"' in audit_tb and tbimp["import_id"] in audit_tb
+      and '"action":"fills_reconciled"' in audit_tb and tb_run["id"] in audit_tb)
 
 # walk-forward
 wfr = load("res_wf.json")

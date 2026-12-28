@@ -13,6 +13,7 @@ import (
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/config"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/engine"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/fills"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/ingest"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/instruments"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/journal"
@@ -40,6 +41,7 @@ type Server struct {
 	playbooks   *playbook.Registry
 	bars        *bars.Store
 	ingest      *ingest.Service
+	fills       *fills.Service
 	runs        *runs.Store
 	journal     *journal.Store
 	holidays    map[string]bool
@@ -72,6 +74,7 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		playbooks:   playbook.Default(),
 		bars:        bars.New(filepath.Join(dataDir, "bars")),
 		runs:        runs.New(filepath.Join(dataDir, "runs")),
+		fills:       fills.New(filepath.Join(dataDir, "tradebooks"), "api"),
 		journal:     journal.New(filepath.Join(dataDir, "journal")),
 		holidays:    holidays,
 		calendar:    marketcal.New(holidays),
@@ -111,6 +114,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/ingestions", s.handleIngestionRun)
 	s.mux.HandleFunc("GET /api/v1/ingestions", s.handleIngestionList)
 	s.mux.HandleFunc("GET /api/v1/ingestions/{id}", s.handleIngestionGet)
+
+	s.mux.HandleFunc("POST /api/v1/tradebooks", s.handleTradebookImport)
+	s.mux.HandleFunc("GET /api/v1/tradebooks", s.handleTradebookList)
+	s.mux.HandleFunc("GET /api/v1/tradebooks/{id}", s.handleTradebookGet)
+	s.mux.HandleFunc("POST /api/v1/reconcile", s.handleReconcile)
 
 	s.mux.HandleFunc("GET /api/v1/instruments", s.handleInstrumentList)
 	s.mux.HandleFunc("POST /api/v1/instruments", s.handleInstrumentSave)

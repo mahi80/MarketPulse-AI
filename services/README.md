@@ -19,7 +19,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs 
 | Rust engine | `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked --all-targets` |
 | Go API | `gofmt -l .`, `go vet ./...`, `go test -race ./...` |
 | Web SPA | `npx tsc --noEmit`, `npm test` (vitest, `src/**/*.test.{ts,tsx}`), `npm run build` |
-| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
+| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
 
 Run the smoke test locally from the repo root with `bash scripts/smoke-backtest-v2.sh` (uses port `18100`; override with `SMOKE_PORT`).
 
@@ -223,12 +223,17 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `POST /api/v1/ingestions` | Run a licensed dataset delivery (`multipart/form-data`): a `manifest` part (or plain field) plus one `files` part per manifest file (matched by manifest path or unique basename); optional `?dry_run=true\|1\|yes` plans without writing bars or a receipt. Strict manifest (version 1; `source`, `licence`, `entitlement`, `as_of`, `exchange` NSE\|BSE\|MCX, `format` `nse-udiff-eod`\|`column-map`\|`bar-csv`, optional MCX `commodity_class`, `filters`, `remap`, `files`). EOD rows are stamped at the market's session close on their IST date; weekends/holidays, bad prices/volumes and conflicting duplicates reject the whole delivery (all-or-nothing, no partial writes). Returns the report (`rows_read/accepted/filtered/skipped/duplicate`, `inserted`, `updated`, `unchanged`, per-symbol `meta`, `receipt_id` on apply); `400` manifest/validation/upload error · `413` upload cap (65 MiB total, 32 MiB/file, 64 files) · `500` store failure; audited as `dataset_ingest_planned` / `dataset_ingested` |
 | `GET /api/v1/ingestions` | List ingestion receipt summaries, newest first → `{"ingestions":[...]}` |
 | `GET /api/v1/ingestions/{id}` | One full receipt (manifest + report + actor + `ingested_at`) → receipt JSON; `400` invalid id · `404` not found |
+| `POST /api/v1/tradebooks` | Import a broker tradebook CSV (raw `text/csv` body; optional `?source=` and `?file_name=` provenance labels). The header is matched against common Indian broker export aliases (`symbol`/`tradingsymbol`/`instrument`, `side`/`trade_type`/`transaction_type`, `qty`/`quantity`/`filled_quantity`, `price`/`trade_price`/`avg_price`, `timestamp`/`order_execution_time`/`trade_time`/`date`, optional `order_id`, `trade_id`, `exchange`); sides accept buy/b/long and sell/s/short; timestamps accept epoch s/ms/µs, RFC3339 and naive IST forms. All-or-nothing validation (1-based line numbers); identical repeated `trade_id` rows are dropped (`duplicates`), conflicting repeats and multiple timestamp columns reject the file; rows without `trade_id` are never de-duplicated. Returns the stored import (counts, first/last ts, sorted `symbols`, normalized `fills`); `400` invalid CSV · `413` body over 16 MiB · `500` store failure; audited as `tradebook_imported` |
+| `GET /api/v1/tradebooks` | List tradebook import summaries (no fills), newest first → `{"imports":[...]}` |
+| `GET /api/v1/tradebooks/{id}` | One stored import with its normalized fills → import JSON; `400` invalid id · `404` not found |
+| `POST /api/v1/reconcile` | Reconcile a saved backtest run against a stored tradebook: body `{"run_id","import_id"}` → `reconcile-v1` report. Fills for the run's symbol are netted flat-to-flat in timestamp order (quantity-weighted entry/exit prices, long/short, flip and open-position handling) and paired chronologically with the run's trades; reports per-pair `entry_diff`, `exit_diff`, `*_diff_bps` (diff / expected price × 10,000), `qty_diff`, `gross_diff`, `entry_ts_diff`, `exit_ts_diff`, quantity-weighted average diff bps, expected/actual/matched/total gross figures, unmatched trades/trips, `open_qty`, `warnings` and `assumptions`; `400` bad body / run without report or symbol · `404` run or import not found · `500`; audited as `fills_reconciled` |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
 rewrite on merge) with `DATA_DIR/bars/<symbol>.meta.json` (dataset provenance, atomically
 written), `DATA_DIR/runs/<id>.json`, `DATA_DIR/journal/<id>.json`,
 `DATA_DIR/instruments/<SYMBOL>.json` (custom instruments; atomically written),
-`DATA_DIR/ingestions/<receipt_id>.json` (immutable ingestion receipts) and
+`DATA_DIR/ingestions/<receipt_id>.json` (immutable ingestion receipts),
+`DATA_DIR/tradebooks/<import_id>.json` (immutable broker tradebook imports) and
 `DATA_DIR/holidays.txt` (optional exchange-holiday calendar for quality checks and the
 session calendar). Move these to Postgres/Parquet when multi-user accounts land.
 
@@ -318,6 +323,59 @@ Licensed dataset ingestion pipeline (`internal/ingest` + `cmd/ingest`):
   `go run ./cmd/ingest -manifest manifest.json [-dry-run]` reads files relative to the
   manifest, honours `DATA_DIR`/`AUDIT_FILE`, and prints the same report JSON (actor
   `cli`).
+
+Broker tradebook import and fill reconciliation (`internal/fills`, Evidence Loop step 4):
+
+- A tradebook is a CSV with a header row, matched unedited against common Indian broker
+  export column names (spaces/hyphens normalized to `_`, upper/lower case, BOM ignored):
+  required `symbol` (`tradingsymbol`, `trading_symbol`, `instrument`, `scrip`,
+  `scripsymbol`, `scrip_symbol`), `side` (`trade_type`, `transaction_type`, `type`,
+  `buy_sell`, `buy/sell`, `direction`), `quantity` (`qty`, `trade_qty`,
+  `filled_quantity`, `fill_qty`, `order_qty`, `size`), `price` (`trade_price`,
+  `fill_price`, `avg_price`, `average_price`, `executed_price`, `execution_price`) and
+  one timestamp column (`timestamp`, `executed_at`, `execution_time`,
+  `order_execution_time`, `trade_time`, `fill_time`, `datetime`, `date_time`,
+  `trade_date`, `date`, `time`; several timestamp columns are rejected — keep one combined
+  column); optional `order_id`, `trade_id` and `exchange` (`exch`), unknown columns are
+  ignored.
+- Values: symbols are upper-cased and cleaned against `^[A-Z0-9][A-Z0-9._&-]{0,47}$`
+  (looser than the bar-store rule so broker symbols like `M&M-L` parse); sides accept
+  buy/b/long and sell/s/short; quantity and price must be positive finite numbers;
+  timestamps accept epoch seconds/milliseconds/microseconds, RFC3339 and naive IST forms
+  `YYYY-MM-DD[ HH:MM[:SS]]`, `YYYY-MM-DDTHH:MM[:SS]`, `DD-MM-YYYY[ HH:MM[:SS]]`.
+- Parsing is all-or-nothing: any invalid row rejects the whole file with its 1-based line
+  number; files are capped at 200,000 rows and uploads at 16 MiB. Rows sharing a
+  `trade_id` are de-duplicated when identical (`duplicates` count) and rejected when they
+  conflict; rows without a `trade_id` are never de-duplicated. Accepted fills keep file
+  order.
+- Imports are immutable JSON at `DATA_DIR/tradebooks/<import_id>.json`; ids look like
+  `tb-<UTC yyyymmddThhmmssZ>-<8 hex sha256 of the normalized fills + source>`, created
+  with an exclusive create and a `-2`, `-3`… suffix when the same delivery repeats in the
+  same second. `source` / `file_name` query labels are optional provenance (truncated to
+  120 / 255 chars). Audited as `tradebook_imported` (subject import id, detail with row
+  counts, symbols and source).
+- Round trips (`fills.RoundTrips`): fills for one symbol are stable-sorted by timestamp
+  and netted flat-to-flat; entry and exit prices are quantity-weighted averages of the
+  fills that built and closed the position; same-side fills add to the open position, an
+  opposite fill that exceeds it closes the position and flips the remainder into a new one
+  at the same timestamp and price. A position still open at the end of the fills is not a
+  round trip: its quantity is returned as `open_qty` with a warning.
+- Reconciliation (`POST /api/v1/reconcile`, `reconcile-v1`): only fills for the run's
+  symbol are used (other symbols are counted in `other_symbol_fills` / `other_symbols` with
+  a warning); actual round trips are paired with the run's expected trades in chronological
+  order by index, so the first `min(expected, actual)` trades pair and the rest are
+  reported as `unmatched_expected_trades` / `unmatched_actual_trips`. Diffs are actual
+  minus expected (positive entry diff = higher buy price, positive exit diff = higher sell
+  price); bps = diff / expected price × 10,000; averages are quantity-weighted over matched
+  pairs by expected qty (actual qty fallback). P&L comparison is gross only — broker
+  charges are not on the actual side, so `net_pnl` is not compared. Totals cover all
+  expected vs all actual trades (matched totals are also reported separately). The report
+  carries `warnings` (other-symbol fills ignored, no fills for symbol, run has no trades,
+  open position, unmatched counts) and the five `assumptions` strings verbatim. Audited as
+  `fills_reconciled` (subject run id, detail with import id, symbol, counts and gross
+  diff). Note: the "backtest expects trades on the same side/order as the broker
+  fills" pairing is positional — a skipped trade shifts every later pair, which surfaces
+  as large `entry_ts_diff` values and unmatched counts.
 
 Instrument master (`internal/instruments`, seed `instruments-2026.12-v2`):
 
@@ -560,6 +618,20 @@ curl -s http://localhost:8080/api/v1/ingestions
 curl -s http://localhost:8080/api/v1/ingestions/ing-20260428T123500Z-1a2b3c4d
 # ...or from the CLI (files are read relative to the manifest):
 # (cd services/api-go && go run ./cmd/ingest -manifest manifest.json -dry-run)
+
+# 12) import a broker tradebook CSV and reconcile it against a saved run
+# tradebook.csv: symbol,trade_type,quantity,price,trade_id,order_id,order_execution_time,exchange
+#   RELIANCE,buy,10,985.50,T1,O1,2026-04-27 10:15:00,NSE
+#   RELIANCE,sell,10,990.25,T2,O2,2026-04-27 13:45:00,NSE
+curl -s -X POST 'http://localhost:8080/api/v1/tradebooks?source=zerodha&file_name=tradebook.csv' \
+  -H 'Content-Type: text/csv' --data-binary @tradebook.csv
+# {"import_id":"tb-20260427T160000Z-1a2b3c4d","rows":2,"accepted":2,"duplicates":0,"symbols":["RELIANCE"],"fills":[...]}
+curl -s http://localhost:8080/api/v1/tradebooks
+curl -s http://localhost:8080/api/v1/tradebooks/tb-20260427T160000Z-1a2b3c4d
+curl -s -X POST http://localhost:8080/api/v1/reconcile -H 'Content-Type: application/json' \
+  -d '{"run_id":"<saved run id>","import_id":"tb-20260427T160000Z-1a2b3c4d"}'
+# {"version":"reconcile-v1","symbol":"RELIANCE","expected_trades":1,"actual_trades":1,"matched":1,
+#  "pairs":[{"entry_diff":1,"exit_diff":-0.25,"entry_diff_bps":...,"gross_diff":...,...}],"warnings":[...],"assumptions":[...]}
 ```
 
 Status codes on `POST /api/v1/backtests`, `POST /api/v1/regime`,
