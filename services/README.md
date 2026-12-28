@@ -211,6 +211,40 @@ Dataset provenance (`internal/bars` metadata sidecar, Stage-1 data-adapter metad
   sidecar fails the request instead of silently resetting provenance. Invalid provenance
   rejects the import before any data or metadata is written.
 
+Synthetic EOD dataset (`internal/synthdata` + `cmd/seed-demo`, generator `eod-synth-v1`):
+
+- Real exchange/vendor data is licensed and not redistributed with the repo, so the
+  prototype ships a deterministic, clearly fictional daily dataset. It is for demos,
+  smoke tests and UI/backtest prototyping only — never for trading decisions.
+- Two built-in specs (`synthdata.Specs()`): `SIMNIFTY` (simulated broad-market index:
+  start 23000, drift 9%/yr, vol 15%/yr, base volume 150000) and `SIMSTOCK` (simulated
+  single stock: start 1450, drift 18%/yr, vol 28%/yr, base volume 800000).
+- `Generate` walks `sessions` weekday sessions (no holiday file, so output is identical
+  on any machine) ending on or before the `-end` date at the 15:30 IST close. Each bar is
+  a lognormal close-to-close move with an overnight gap, wick tails, two-decimal prices,
+  enforced OHLC invariants (high ≥ open/close ≥ low) and integer volume scaled by the
+  day's move. Randomness is splitmix64 seeded from FNV-1a of `eod-synth-v1:<SYMBOL>` —
+  same inputs ⇒ byte-identical CSV and fingerprint. Bump `Version` if the path changes.
+- Seeding goes through the normal bar store (`bars.ImportCSVWithMeta`) with explicit
+  provenance: `source=synthetic-generator`, `dataset=eod-daily-sim`, `licence=CC0-1.0`,
+  `entitlement=synthetic-simulation`, `as_of` = UTC instant of the last bar's close
+  (e.g. `2026-12-24T10:00:00Z`), plus the usual `imported_at` and SHA-256 `fingerprint`.
+  Re-running with the same inputs is an idempotent merge (`inserted 0`, `updated 0`,
+  identical fingerprint, refreshed `imported_at`).
+
+```bash
+# from services/api-go: seed DATA_DIR/bars (default -data $DATA_DIR or ./data)
+go run ./cmd/seed-demo -data ./data -sessions 250 -end 2026-12-24 -csv ./demo-csv
+# prints JSON: {"version":"eod-synth-v1","source":"synthetic-generator","dataset":"eod-daily-sim",
+#   "licence":"CC0-1.0","entitlement":"synthetic-simulation","end":"2026-12-24","sessions":250,
+#   "symbols":[{"symbol":"SIMNIFTY","name":"Simulated broad-market index","bars":250,"inserted":250,
+#   "updated":0,"total":250,"first_ts":...,"last_ts":...,"fingerprint":"<sha256>","as_of":"2026-12-24T10:00:00Z",...},...]}
+```
+
+Flags: `-data` (data root containing `bars/`), `-sessions` (1..2000, default 250),
+`-end` (`YYYY-MM-DD` IST, default `2026-12-24`), `-csv` (optional directory that also
+receives the generated `<SYMBOL>.csv` inputs; byte-identical to the stored CSV).
+
 Instrument master (`internal/instruments`, seed `instruments-2026.12-v1`):
 
 - Built-in seed (read-only, 20 records): 8 cash indices with reference market lots —
@@ -301,6 +335,14 @@ unknown symbol · `422` engine rejected request · `502` engine process failure 
 Typical flow with stored bars:
 
 ```bash
+# 0) optional: seed the deterministic synthetic EOD dataset (SIMNIFTY, SIMSTOCK) into
+#    ./data/bars with explicit provenance — no licensed data needed to exercise every endpoint below
+(cd services/api-go && go run ./cmd/seed-demo -sessions 250 -end 2026-12-24)
+curl -s http://localhost:8080/api/v1/bars
+# {"symbols":[{"symbol":"SIMNIFTY","count":250,...,"meta":{"source":"synthetic-generator",
+#   "dataset":"eod-daily-sim","licence":"CC0-1.0","entitlement":"synthetic-simulation",
+#   "as_of":"2026-12-24T10:00:00Z","fingerprint":"<sha256>",...}},...]}
+
 # 1) import a CSV (header optional; timestamps may be epoch s/ms/µs or IST "YYYY-MM-DD HH:MM")
 curl -s -X POST --data-binary @nifty_5min.csv \
   'http://localhost:8080/api/v1/bars/import?symbol=NIFTY-FUT'
