@@ -34,6 +34,8 @@ type fakeAccountStore struct {
 	updateMemberFn func(context.Context, string, string, string, string) (accounts.Member, error)
 	removeMemberFn func(context.Context, string, string, string) error
 	pingFn         func(context.Context) error
+	countTenantsFn func(context.Context) (int, error)
+	soleTenantFn   func(context.Context) (string, error)
 }
 
 func (f *fakeAccountStore) Register(ctx context.Context, in accounts.RegisterInput) (accounts.SessionBundle, error) {
@@ -104,6 +106,20 @@ func (f *fakeAccountStore) RemoveMember(ctx context.Context, tenantID, actorRole
 		return f.removeMemberFn(ctx, tenantID, actorRole, targetUserID)
 	}
 	return nil
+}
+
+func (f *fakeAccountStore) CountTenants(ctx context.Context) (int, error) {
+	if f.countTenantsFn != nil {
+		return f.countTenantsFn(ctx)
+	}
+	return 1, nil
+}
+
+func (f *fakeAccountStore) SoleTenantID(ctx context.Context) (string, error) {
+	if f.soleTenantFn != nil {
+		return f.soleTenantFn(ctx)
+	}
+	return "ten-20261228T100000Z-bbbbbbbb", nil
 }
 
 func (f *fakeAccountStore) Ping(ctx context.Context) error {
@@ -243,6 +259,11 @@ func accountServer(t *testing.T, cfg config.Config) (*Server, *bytes.Buffer, *by
 	if cfg.Version == "" {
 		cfg.Version = "9.9.9-test"
 	}
+	// The account/assistant handler suite exercises explicit multi-tenant
+	// account APIs; production defaults to fail-closed single-tenant mode.
+	// fakeAccountStore reports a single existing workspace so file-backed
+	// research endpoints remain reachable in this fixture.
+	cfg.AllowMultiTenant = true
 	var auditBuf, logBuf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&logBuf, nil))
 	aud := audit.New(&auditBuf)

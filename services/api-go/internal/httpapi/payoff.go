@@ -61,14 +61,18 @@ func (s *Server) handlePayoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "payoff_evaluated",
 		Subject: "options",
 		Detail: fmt.Sprintf("spot=%.2f legs=%d net_premium=%.2f max_profit=%s max_loss=%s breakevens=%d greeks=%t scenarios=%t",
 			spec.Spot, len(spec.Legs), rep.NetPremium, payoffExtreme(rep.MaxProfit, "unbounded"),
 			payoffExtreme(rep.MaxLoss, "unbounded"), len(rep.Breakevens), rep.Greeks != nil, rep.Scenarios != nil),
-	})
+	}) {
+
+		return
+
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"report": rep})
 }
 

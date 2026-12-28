@@ -57,11 +57,14 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	_ = aud.Append(audit.Event{
+	if err := aud.Append(audit.Event{
 		Actor:  "system",
 		Action: "server_started",
 		Detail: "env=" + cfg.Env + " version=" + cfg.Version + " port=" + cfg.Port,
-	})
+	}); err != nil {
+		log.Error("audit_append_failed", "action", "server_started", "err", err)
+		os.Exit(1)
+	}
 	log.Info("server_started", "port", cfg.Port, "env", cfg.Env, "version", cfg.Version)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -90,6 +93,8 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Error("graceful_shutdown_failed", "err", err)
 	}
-	_ = aud.Append(audit.Event{Actor: "system", Action: "server_stopped"})
+	if err := aud.Append(audit.Event{Actor: "system", Action: "server_stopped"}); err != nil {
+		log.Error("audit_append_failed", "action", "server_stopped", "err", err)
+	}
 	log.Info("server_stopped")
 }

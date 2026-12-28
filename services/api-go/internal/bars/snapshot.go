@@ -9,11 +9,11 @@ import (
 // Snapshot holds the raw CSV and metadata bytes of one symbol captured before a
 // multi-symbol write, so callers can roll back a partially applied delivery.
 type Snapshot struct {
-	symbol  string
-	csv     []byte
-	meta    []byte
-	hasCSV  bool
-	hasMeta bool
+	Symbol  string `json:"symbol"`
+	CSV     []byte `json:"csv,omitempty"`
+	Meta    []byte `json:"meta,omitempty"`
+	HasCSV  bool   `json:"has_csv"`
+	HasMeta bool   `json:"has_meta"`
 }
 
 // SnapshotSymbols reads the current raw CSV and metadata files for each symbol.
@@ -35,14 +35,14 @@ func (tx *Tx) SnapshotSymbols(symbols []string) ([]Snapshot, error) {
 		if !ValidSymbol(sym) {
 			return nil, fmt.Errorf("%w: %q", ErrInvalidSymbol, sym)
 		}
-		sn := Snapshot{symbol: sym}
+		sn := Snapshot{Symbol: sym}
 		if b, err := os.ReadFile(tx.s.path(sym)); err == nil {
-			sn.csv, sn.hasCSV = b, true
+			sn.CSV, sn.HasCSV = b, true
 		} else if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("bars: snapshot %s: %w", sym, err)
 		}
 		if b, err := os.ReadFile(tx.s.metaPath(sym)); err == nil {
-			sn.meta, sn.hasMeta = b, true
+			sn.Meta, sn.HasMeta = b, true
 		} else if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("bars: snapshot metadata %s: %w", sym, err)
 		}
@@ -67,8 +67,8 @@ func (tx *Tx) RestoreSnapshots(snaps []Snapshot) error {
 		}
 	}
 	for _, sn := range snaps {
-		note(tx.restoreFileUnlocked(tx.s.path(sn.symbol), sn.csv, sn.hasCSV))
-		note(tx.restoreFileUnlocked(tx.s.metaPath(sn.symbol), sn.meta, sn.hasMeta))
+		note(tx.restoreFileUnlocked(tx.s.path(sn.Symbol), sn.CSV, sn.HasCSV))
+		note(tx.restoreFileUnlocked(tx.s.metaPath(sn.Symbol), sn.Meta, sn.HasMeta))
 	}
 	if firstErr != nil {
 		return fmt.Errorf("bars: restore snapshot: %w", firstErr)

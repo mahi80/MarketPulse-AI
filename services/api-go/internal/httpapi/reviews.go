@@ -137,13 +137,15 @@ func (s *Server) handleReviewCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to save review"})
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "review_created",
 		Subject: rev.ID,
 		Detail: fmt.Sprintf("run=%s import=%s symbol=%s matched=%d charges=%t net_diff=%.2f digest=%s",
 			rev.RunID, rev.ImportID, rev.Symbol, rep.Matched, rep.ChargesIncluded, rep.TotalNetDiff, rev.Evidence.ReconcileDigest[:12]),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{"review": rev})
 }
 
@@ -181,13 +183,15 @@ func (s *Server) handleReviewUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeReviewError(w, "review_update_failed", id, err)
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "review_updated",
 		Subject: rev.ID,
 		Detail: fmt.Sprintf("run=%s import=%s revision=%d lesson=%t tags=%d",
 			rev.RunID, rev.ImportID, rev.Revision, rev.Lesson != "", len(rev.Tags)),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"review": rev})
 }
 
@@ -197,12 +201,14 @@ func (s *Server) handleReviewDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeReviewError(w, "review_delete_failed", id, err)
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "review_deleted",
 		Subject: id,
 		Detail:  fmt.Sprintf("id=%s", id),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 

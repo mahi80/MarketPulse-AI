@@ -111,13 +111,17 @@ func (s *Server) handleBacktestAttribution(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "attribution_evaluated",
 		Subject: run.ID,
 		Detail: fmt.Sprintf("symbol=%s trades=%d attributed=%d buckets=%d regime=%s version=%s",
 			out.Symbol, out.Trades, out.Attributed, countBuckets(out), out.RegimeVersion, out.Version),
-	})
+	}) {
+
+		return
+
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 

@@ -114,13 +114,15 @@ func (s *Server) handleIndicators(w http.ResponseWriter, r *http.Request) {
 	if subject == "" {
 		subject = "inline"
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "indicators_evaluated",
 		Subject: subject,
 		Detail: fmt.Sprintf("bars=%d series=%d types=%s",
 			len(req.Bars), len(rep.Series), strings.Join(types, ",")),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"symbol": req.Symbol,
 		"report": rep,

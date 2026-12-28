@@ -17,11 +17,13 @@ import (
 
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/accounts"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/assistant"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/atomicfile"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/auth"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/config"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/engine"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/filelock"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/fills"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/ingest"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/instruments"
@@ -74,6 +76,7 @@ type Server struct {
 	instruments *instruments.Store
 	now         func() time.Time
 	mux         *http.ServeMux
+	writerLock  *filelock.Lock
 }
 
 // New builds the HTTP server. bt may be nil, in which case POST /api/v1/backtests
@@ -103,6 +106,25 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 	if dataDir == "" {
 		dataDir = "data"
 	}
+	lock, err := filelock.Acquire(filepath.Join(dataDir, ".write.lock"))
+	if err != nil {
+		if log != nil {
+			log.Error("single_writer_lock_failed", "data_dir", dataDir, "err", err)
+		}
+		return nil, errors.New("single-writer lock unavailable: another API process is using DATA_DIR")
+	}
+	keepLock := false
+	defer func() {
+		if !keepLock {
+			_ = lock.Release()
+		}
+	}()
+	now := time.Now()
+	for _, sub := range []string{"bars", "tradebooks", "ingestions", "ingest-journal", "instruments", "journal", "reviews", "watchlists", "runs"} {
+		if _, err := atomicfile.CleanupStaleTemps(filepath.Join(dataDir, sub), 24*time.Hour, now); err != nil && log != nil {
+			log.Warn("stale_temp_cleanup_failed", "dir", sub, "err", err)
+		}
+	}
 	holidays, err := quality.LoadHolidays(filepath.Join(dataDir, "holidays.txt"))
 	if err != nil && log != nil {
 		log.Error("holidays_load_failed", "err", err)
@@ -125,6 +147,7 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		instruments: instruments.New(filepath.Join(dataDir, "instruments")),
 		now:         time.Now,
 		mux:         http.NewServeMux(),
+		writerLock:  lock,
 	}
 	if re, ok := bt.(RegimeEngine); ok {
 		s.regime = re
@@ -173,13 +196,33 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 			}
 			return nil, errors.New("database connection failed")
 		}
-		accStore, err := accounts.NewWithOptions(db, accounts.Options{SessionTTL: cfg.AccountSessionTTL})
+		accStore, err := accounts.NewWithOptions(db, accounts.Options{
+			SessionTTL:   cfg.AccountSessionTTL,
+			SingleTenant: !cfg.AllowMultiTenant,
+		})
 		if err != nil {
 			_ = db.Close()
 			if log != nil {
 				log.Error("accounts_migrate_failed", "err", err)
 			}
 			return nil, errors.New("accounts schema migration failed")
+		}
+		if !cfg.AllowMultiTenant {
+			count, err := accStore.CountTenants(context.Background())
+			if err != nil {
+				_ = db.Close()
+				if log != nil {
+					log.Error("tenant_policy_check_failed", "err", err)
+				}
+				return nil, errors.New("single-tenant policy check failed")
+			}
+			if count > 1 {
+				_ = db.Close()
+				if log != nil {
+					log.Error("tenant_policy_violation", "tenants", count)
+				}
+				return nil, errors.New("single-tenant mode refuses a database with multiple workspaces; set ALLOW_MULTI_TENANT=true only if file-backed research stores are not exposed")
+			}
 		}
 		assistantStore, err := assistant.NewStore(db)
 		if err != nil {
@@ -194,16 +237,29 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		s.assistant = assistant.NewService(assistantStore, chatClient, sttClient)
 	}
 	s.ingest = ingest.New(s.bars, s.calendar, aud, dataDir)
+	if err := s.ingest.Recover(); err != nil {
+		if log != nil {
+			log.Error("ingest_recovery_failed", "err", err)
+		}
+		return nil, errors.New("incomplete ingestion recovery failed; inspect ingest-journal RECOVERY_REQUIRED records before restarting")
+	}
 	s.routes()
+	keepLock = true
 	return s, nil
 }
 
-// Close releases the PostgreSQL handle, if configured.
+// Close releases the PostgreSQL handle and the single-writer DATA_DIR lock.
 func (s *Server) Close() error {
+	var err error
 	if s.db != nil {
-		return s.db.Close()
+		err = s.db.Close()
 	}
-	return nil
+	if s.writerLock != nil {
+		if lerr := s.writerLock.Release(); err == nil {
+			err = lerr
+		}
+	}
+	return err
 }
 
 func (s *Server) routes() {
@@ -300,6 +356,7 @@ func (s *Server) routes() {
 // Handler returns the root handler with middleware applied.
 func (s *Server) Handler() http.Handler {
 	var h http.Handler = s.mux
+	h = s.tenantPolicy(h)
 	h = s.requireAuth(h)
 	h = requestID(h)
 	h = requestLog(s.log, h)
@@ -382,6 +439,9 @@ func (s *Server) checkDataDir() readyCheck {
 }
 
 func (s *Server) checkAuditFile() readyCheck {
+	if s.audit != nil && !s.audit.Healthy() {
+		return readyCheck{Name: "audit", Status: "failed", Detail: "an audit append failed; inspect logs and repair audit storage before restarting"}
+	}
 	if s.cfg.AuditFile == "" {
 		return readyCheck{Name: "audit", OK: true, Status: "disabled", Detail: "AUDIT_FILE not configured"}
 	}

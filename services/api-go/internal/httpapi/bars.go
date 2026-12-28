@@ -45,12 +45,14 @@ func (s *Server) handleBarsImport(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "bars_imported",
 		Subject: symbol,
 		Detail:  fmt.Sprintf("rows=%d inserted=%d updated=%d total=%d source=%s", res.Rows, res.Inserted, res.Updated, res.Total, res.Meta.Source),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 

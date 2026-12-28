@@ -101,8 +101,9 @@ func TestReadyzAllGreen(t *testing.T) {
 		t.Fatalf("auth detail = %q", au.Detail)
 	}
 	// The readiness probe leaves no temp files behind and creates the audit file.
+	// The persistent single-writer lock marker is expected.
 	entries, err := os.ReadDir(dataDir)
-	if err != nil || len(entries) != 0 {
+	if err != nil || len(entries) != 1 || entries[0].Name() != ".write.lock" {
 		t.Fatalf("data dir entries after probe = %v err=%v", entries, err)
 	}
 	if _, err := os.Stat(auditFile); err != nil {
@@ -157,7 +158,10 @@ func TestReadyzDataDirFailure(t *testing.T) {
 	if err := os.WriteFile(fileAsDir, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s := newReadyServer(t, fileAsDir, "", nil)
+	s := newReadyServer(t, filepath.Join(root, "data"), "", nil)
+	// Simulate DATA_DIR becoming unusable after startup; startup itself fails
+	// closed if the single-writer lock cannot be created.
+	s.cfg.DataDir = fileAsDir
 	code, body := decodeReady(t, s)
 	if code != http.StatusServiceUnavailable || body.Status != "not_ready" {
 		t.Fatalf("code=%d body=%+v", code, body)

@@ -125,12 +125,14 @@ func (s *Server) handleInstrumentSave(w http.ResponseWriter, r *http.Request) {
 		s.writeInstrumentError(w, "instrument_save_failed", in.Symbol, err)
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "instrument_saved",
 		Subject: inst.Symbol,
 		Detail:  fmt.Sprintf("created=%t type=%s exchange=%s", created, inst.Type, inst.Exchange),
-	})
+	}) {
+		return
+	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
@@ -144,11 +146,13 @@ func (s *Server) handleInstrumentDelete(w http.ResponseWriter, r *http.Request) 
 		s.writeInstrumentError(w, "instrument_delete_failed", symbol, err)
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "instrument_deleted",
 		Subject: strings.ToUpper(strings.TrimSpace(symbol)),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": strings.ToUpper(strings.TrimSpace(symbol))})
 }
 

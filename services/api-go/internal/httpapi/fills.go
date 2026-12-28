@@ -38,13 +38,15 @@ func (s *Server) handleTradebookImport(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "tradebook_imported",
 		Subject: imp.ImportID,
 		Detail: fmt.Sprintf("rows=%d accepted=%d duplicates=%d symbols=%s source=%s",
 			imp.Rows, imp.Accepted, imp.Duplicates, strings.Join(imp.Symbols, ","), imp.Source),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, imp)
 }
 
@@ -148,12 +150,14 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to reconcile run with tradebook"})
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "fills_reconciled",
 		Subject: run.ID,
 		Detail: fmt.Sprintf("import=%s symbol=%s expected=%d actual=%d matched=%d gross_diff=%.2f charges=%t net_diff=%.2f",
 			imp.ImportID, rep.Symbol, rep.ExpectedTrades, rep.ActualTrades, rep.Matched, rep.TotalGrossDiff, rep.ChargesIncluded, rep.TotalNetDiff),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, rep)
 }

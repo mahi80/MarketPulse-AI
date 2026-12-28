@@ -172,12 +172,14 @@ func (s *Server) handleBacktestRun(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("run_persist_failed", "err", err)
 		run.ID = ""
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "backtest_run",
 		Subject: req.Strategy.Type,
 		Detail:  fmt.Sprintf("run=%s symbol=%s bars=%d trades=%d version=%s", run.ID, req.Symbol, len(req.Bars), len(rep.Trades), rep.Version),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"run_id":             run.ID,
 		"report":             rep,

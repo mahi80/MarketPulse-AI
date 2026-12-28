@@ -49,12 +49,14 @@ func (s *Server) handleJournalCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to save journal entry"})
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "journal_entry_created",
 		Subject: in.Symbol,
 		Detail:  fmt.Sprintf("id=%s side=%s status=%s", in.ID, in.Side, in.Status),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{"entry": in})
 }
 
@@ -101,12 +103,14 @@ func (s *Server) handleJournalUpdate(w http.ResponseWriter, r *http.Request) {
 	if in.RMultiple != nil {
 		rMult = fmt.Sprintf("%.2f", *in.RMultiple)
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "journal_entry_updated",
 		Subject: in.Symbol,
 		Detail:  fmt.Sprintf("id=%s status=%s realized=%s r=%s", in.ID, in.Status, realized, rMult),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"entry": in})
 }
 
@@ -116,12 +120,14 @@ func (s *Server) handleJournalDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeJournalError(w, "journal_delete_failed", id, err)
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "journal_entry_deleted",
 		Subject: "journal",
 		Detail:  fmt.Sprintf("id=%s", id),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 

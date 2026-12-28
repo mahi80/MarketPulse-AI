@@ -139,11 +139,52 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	})
 }
 
-func (s *Server) appendAudit(actor, action, detail string) {
+// appendAuditEvent is used by research handlers with an already-built event.
+func (s *Server) appendAuditEvent(w http.ResponseWriter, ev audit.Event) bool {
 	if s.audit == nil {
-		return
+		return true
 	}
-	_ = s.audit.Append(audit.Event{Actor: actor, Action: action, Detail: detail})
+	if err := s.audit.Append(ev); err != nil {
+		if s.log != nil {
+			s.log.Error("audit_append_failed", "action", ev.Action, "actor", ev.Actor, "err", err)
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"error": "audit logging failed; operation is not confirmed successful",
+			"code":  "audit_persist_failed",
+		})
+		return false
+	}
+	return true
+}
+
+// appendAudit records a required security/audit event. A nil logger is treated
+// as an unconfigured optional sink (tests, local runs); when a logger is
+// configured, a persistence failure is returned so the caller can refuse to
+// report the operation as fully successful.
+func (s *Server) appendAudit(actor, action, detail string) error {
+	if s.audit == nil {
+		return nil
+	}
+	if err := s.audit.Append(audit.Event{Actor: actor, Action: action, Detail: detail}); err != nil {
+		if s.log != nil {
+			s.log.Error("audit_append_failed", "action", action, "actor", actor, "err", err)
+		}
+		return err
+	}
+	return nil
+}
+
+// appendAuditOrFail writes a 500 response when the required audit event could
+// not be persisted, ensuring the caller does not report full success.
+func (s *Server) appendAuditOrFail(w http.ResponseWriter, actor, action, detail string) bool {
+	if err := s.appendAudit(actor, action, detail); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"error": "audit logging failed; operation is not confirmed successful",
+			"code":  "audit_persist_failed",
+		})
+		return false
+	}
+	return true
 }
 
 func (s *Server) writeAccountError(w http.ResponseWriter, err error) {
@@ -151,6 +192,8 @@ func (s *Server) writeAccountError(w http.ResponseWriter, err error) {
 	case errors.Is(err, accounts.ErrInvalid):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 	case errors.Is(err, accounts.ErrConflict):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+	case errors.Is(err, accounts.ErrSingleTenant):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 	case errors.Is(err, accounts.ErrInvalidCredentials), errors.Is(err, accounts.ErrUnauthenticated):
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error()})
@@ -201,6 +244,22 @@ func (s *Server) handleAccountRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if !s.cfg.AllowMultiTenant {
+		if inv, ok := s.accounts.(tenantInventory); ok {
+			count, err := inv.CountTenants(r.Context())
+			if err != nil {
+				if s.log != nil {
+					s.log.Error("tenant_policy_count_failed", "err", err)
+				}
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "workspace policy check failed"})
+				return
+			}
+			if count > 0 {
+				s.writeAccountError(w, accounts.ErrSingleTenant)
+				return
+			}
+		}
+	}
 	bundle, err := s.accounts.Register(r.Context(), accounts.RegisterInput{
 		Email:      req.Email,
 		Name:       req.Name,
@@ -211,8 +270,10 @@ func (s *Server) handleAccountRegister(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountError(w, err)
 		return
 	}
+	if !s.appendAuditOrFail(w, bundle.Account.User.Email, "account_registered", "tenant_id="+bundle.Account.Tenant.ID+" role=owner") {
+		return
+	}
 	s.setSessionCookie(w, bundle.Token, bundle.ExpiresAt)
-	s.appendAudit(bundle.Account.User.Email, "account_registered", "tenant_id="+bundle.Account.Tenant.ID+" role=owner")
 	writeJSON(w, http.StatusCreated, payloadForAccount(bundle.Account))
 }
 
@@ -231,7 +292,9 @@ func (s *Server) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, bundle.Token, bundle.ExpiresAt)
-	s.appendAudit(bundle.Account.User.Email, "account_login", "tenant_id="+bundle.Account.Tenant.ID)
+	if !s.appendAuditOrFail(w, bundle.Account.User.Email, "account_login", "tenant_id="+bundle.Account.Tenant.ID) {
+		return
+	}
 	writeJSON(w, http.StatusOK, payloadForAccount(bundle.Account))
 }
 
@@ -245,7 +308,9 @@ func (s *Server) handleAccountLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.clearSessionCookie(w)
-	s.appendAudit(ac.User.Email, "account_logout", "user_id="+ac.User.ID)
+	if !s.appendAuditOrFail(w, ac.User.Email, "account_logout", "user_id="+ac.User.ID) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"logged_out": true})
 }
 
@@ -260,6 +325,10 @@ func (s *Server) handleAccountMe(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTenantCreate(w http.ResponseWriter, r *http.Request) {
 	ac, token, ok := s.requireAccount(w, r)
 	if !ok {
+		return
+	}
+	if !s.cfg.AllowMultiTenant {
+		s.writeAccountError(w, accounts.ErrSingleTenant)
 		return
 	}
 	var req tenantCreateRequest
@@ -281,7 +350,9 @@ func (s *Server) handleTenantCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountError(w, err)
 		return
 	}
-	s.appendAudit(ac.User.Email, "tenant_created", "tenant_id="+tenant.ID+" name="+tenant.Name)
+	if !s.appendAuditOrFail(w, ac.User.Email, "tenant_created", "tenant_id="+tenant.ID+" name="+tenant.Name) {
+		return
+	}
 	writeJSON(w, http.StatusCreated, payloadForAccount(updated))
 }
 
@@ -304,7 +375,9 @@ func (s *Server) handleTenantSwitch(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountError(w, err)
 		return
 	}
-	s.appendAudit(ac.User.Email, "tenant_switched", "tenant_id="+updated.Tenant.ID)
+	if !s.appendAuditOrFail(w, ac.User.Email, "tenant_switched", "tenant_id="+updated.Tenant.ID) {
+		return
+	}
 	writeJSON(w, http.StatusOK, payloadForAccount(updated))
 }
 
@@ -336,7 +409,9 @@ func (s *Server) handleMemberAdd(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountError(w, err)
 		return
 	}
-	s.appendAudit(ac.User.Email, "member_added", "tenant_id="+ac.Tenant.ID+" user_id="+member.UserID+" role="+member.Role)
+	if !s.appendAuditOrFail(w, ac.User.Email, "member_added", "tenant_id="+ac.Tenant.ID+" user_id="+member.UserID+" role="+member.Role) {
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{"member": member})
 }
 
@@ -356,7 +431,9 @@ func (s *Server) handleMemberUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountError(w, err)
 		return
 	}
-	s.appendAudit(ac.User.Email, "member_updated", "tenant_id="+ac.Tenant.ID+" user_id="+member.UserID+" role="+member.Role)
+	if !s.appendAuditOrFail(w, ac.User.Email, "member_updated", "tenant_id="+ac.Tenant.ID+" user_id="+member.UserID+" role="+member.Role) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"member": member})
 }
 
@@ -370,6 +447,8 @@ func (s *Server) handleMemberDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountError(w, err)
 		return
 	}
-	s.appendAudit(ac.User.Email, "member_removed", "tenant_id="+ac.Tenant.ID+" user_id="+targetID)
+	if !s.appendAuditOrFail(w, ac.User.Email, "member_removed", "tenant_id="+ac.Tenant.ID+" user_id="+targetID) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"removed": targetID})
 }
