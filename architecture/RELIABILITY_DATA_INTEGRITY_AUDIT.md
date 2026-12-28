@@ -9,26 +9,26 @@
 
 The ingestion/dry-run/receipt path, backup archive handling and fill reconciliation had concrete defects that are fixed here and covered by regression tests. Two platform-level gaps remain open and are release blockers for onboarding mutually untrusted workspaces or running more than one writer:
 
-1. **P0 — Cross-workspace isolation is absent for all file-backed market data, imports and research records.** Only Postgres accounts/memberships/sessions and assistant data are tenant/user-scoped. Bars, runs, journal, reviews, tradebooks, watchlists, instruments, ingestion receipts and the audit log are global; any authenticated account (including a read-only viewer) or any global API key can list/read/mutate/delete them across workspaces.
-2. **P1 — Backup does not cover PostgreSQL accounts/assistant data**, is not a globally consistent snapshot under live writes, and archives are unsigned/unencrypted. `mp-backup` now handles the container default audit location and truncated archives correctly, but Postgres needs a separate tested `pg_dump`/restore procedure.
-3. **P1 — Authentication/API-key lifecycle is minimal:** static global keys with no key IDs, expiry, rotation, revocation endpoint, per-key usage audit or workspace scoping; no login rate limiting/lockout or failed-auth audit; PBKDF2-HMAC-SHA256 at 120,000 iterations and minimum 8-byte passwords; no reset/change/MFA; API-key auth fails open outside production when unset.
+1. **P0 - Cross-workspace isolation is absent for all file-backed market data, imports and research records.** Only Postgres accounts/memberships/sessions and assistant data are tenant/user-scoped. Bars, runs, journal, reviews, tradebooks, watchlists, instruments, ingestion receipts and the audit log are global; any authenticated account (including a read-only viewer) or any global API key can list/read/mutate/delete them across workspaces.
+2. **P1 - Backup does not cover PostgreSQL accounts/assistant data**, is not a globally consistent snapshot under live writes, and archives are unsigned/unencrypted. `mp-backup` now handles the container default audit location and truncated archives correctly, but Postgres needs a separate tested `pg_dump`/restore procedure.
+3. **P1 - Authentication/API-key lifecycle is minimal:** static global keys with no key IDs, expiry, rotation, revocation endpoint, per-key usage audit or workspace scoping; no login rate limiting/lockout or failed-auth audit; PBKDF2-HMAC-SHA256 at 120,000 iterations and minimum 8-byte passwords; no reset/change/MFA; API-key auth fails open outside production when unset.
 
 ## Findings overview
 
 | ID | Severity | Area | Finding | Status |
 | --- | --- | --- | --- | --- |
-| F1 | P0 | Isolation | File-backed stores, imports, ingestion receipts and audit log are not tenant-scoped | **Open** (documented) |
-| F2 | P1 | Backup/recovery | Archives exclude PostgreSQL; live multi-file backup is not globally consistent; unencrypted/unsigned | **Open** (documented) |
-| F3 | P1 | Auth | Static API keys lack lifecycle/revocation/per-key audit; no rate limiting/lockout; basic password policy | **Open** (documented) |
-| F4 | P1 | Ingestion | Process crash mid multi-symbol apply can leave partial bars/meta (no WAL/recovery); cross-process writes unguarded | **Open** (mitigated in-process) |
-| F5 | P1 | Audit | Audit append errors after committed mutations are ignored; audit logger is process-local | **Open** (documented) |
+| F1 | P0 | Isolation | File-backed stores, imports, ingestion receipts and audit log are not tenant-scoped | **Partially fixed / P0 open for multi-workspace** - fail-closed single-tenant guard, tenant attribution; stores remain unscoped |
+| F2 | P1 | Backup/recovery | Archives exclude PostgreSQL; live multi-file backup is not globally consistent; unencrypted/unsigned | **Partially fixed** - coordinated PostgreSQL dump/restore + optional encryption + concurrent-modification detection; global snapshot still requires quiescence |
+| F3 | P1 | Auth | Static API keys lack lifecycle/revocation/per-key audit; no rate limiting/lockout; basic password policy | **Partially fixed** - managed API-key lifecycle, rate limits, PBKDF2 600k/lazy rehash, failed-auth audit; static keys still global/process-local limits |
+| F4 | P1 | Ingestion | Process crash mid multi-symbol apply can leave partial bars/meta (no WAL/recovery); cross-process writes unguarded | **Fixed for ingestion** - durable journal + startup recovery + process termination tests; direct single-symbol import still has a narrow crash window |
+| F5 | P1 | Audit | Audit append errors after committed mutations are ignored; audit logger is process-local | **Fixed for API mutations** - failures roll back/fail closed and readiness stays failed; audit file remains process-local/unrotated |
 | F6 | P1 | Backup | `Verify`/`Restore` accepted archives truncated in the gzip trailer; audit log inside `DATA_DIR` archived twice | **Fixed** + tests |
 | F7 | P1 | Ingestion/fills | Receipts/imports could be partially written; embedded `receipt_id`/`import_id` not validated; suffix sort was lexical (`-10` before `-2`) | **Fixed** + tests |
 | F8 | P1 | Ingestion | Snapshot/apply/rollback raced direct bar imports; rollback failures hidden; bar CSV/meta writes not paired on metadata failure | **Fixed** + tests |
 | F9 | P1 | Financial | Fill reconciliation silently dropped valid sub-epsilon quantities; charge allocation/partial flip lacked an independent hand fixture | **Fixed** + fixture |
-| F10 | P2 | Deployment | Only one writer instance is safe (process-local mutexes, local disk, audit logger); no multi-instance/rolling-deploy support | **Open** (documented) |
-| F11 | P2 | Integrity | Corrupt receipt/import list aborts whole list; receipts/imports lack content checksum/signature on reread | **Open** (documented) |
-| F12 | P2 | Financial | Rust engine P&L/cost/indicator/payoff formulas not independently recomputed in this pass | **Open** (follow-up) |
+| F10 | P2 | Deployment | Only one writer instance is safe (process-local mutexes, local disk, audit logger); no multi-instance/rolling-deploy support | **Partially fixed** - OS `.write.lock` rejects concurrent processes; still single replica only (no HA/fencing) |
+| F11 | P2 | Integrity | Corrupt receipt/import list aborts whole list; receipts/imports lack content checksum/signature on reread | **Fixed (fail-closed)** - ID validation + structured corrupt listing errors; no signature/checksum envelope on reread |
+| F12 | P2 | Financial | Rust engine P&L/cost/indicator/payoff formulas not independently recomputed in this pass | **Fixed** - independent Python-generated golden vectors |
 
 ---
 
@@ -42,11 +42,11 @@ The ingestion/dry-run/receipt path, backup archive handling and fill reconciliat
 - **Serialized transactional ingestion.** `bars.Store.WithTransaction(func(tx *bars.Tx) error)` holds the store mutex for a whole operation. Ingest dry-run, snapshot, apply, rollback and receipt write run inside one transaction; `planSymbol`/`applySymbol` use `tx.Load`/`tx.Meta`/`tx.ImportCSVWithMeta`. Direct bar imports therefore cannot interleave between snapshot and apply, and dry-run plans against a stable snapshot.
 - **Rollback failures surfaced.** Apply and receipt-write rollback failures are wrapped into the returned error while preserving `errors.Is` (`fmt.Errorf("%w (rollback also failed: %v)", err, rbErr)`). Direct bar imports snapshot CSV+metadata first and restore both if metadata persistence fails.
 - **New regression tests:**
-  - `TestDryRunApplyParityForUpdateAndInsert` — dry-run updates/inserts leave bars and receipts unchanged; apply counts, range, rows and receipt presence match dry-run; a second apply is idempotent.
+  - `TestDryRunApplyParityForUpdateAndInsert` - dry-run updates/inserts leave bars and receipts unchanged; apply counts, range, rows and receipt presence match dry-run; a second apply is idempotent.
   - `TestDryRunMatchesApplyOnCorruptMeta` (existing, retained), `TestConcurrentIdenticalDeliveriesKeepEveryReceipt`.
   - `TestReceiptRejectsEmbeddedIDMismatch`, `TestReceiptSuffixesSortNumerically` (11 receipts at a fixed clock: `-11` down to base, no non-`.json` temp leftovers).
   - `TestImportRejectsIDMismatch`, `TestImportSuffixesSortNumerically` (tradebooks).
-  - `TestWithTransactionBlocksDirectImport` — a direct import blocks while a transaction is held, then completes against final state.
+  - `TestWithTransactionBlocksDirectImport` - a direct import blocks while a transaction is held, then completes against final state.
 
 ### Open residual risk
 
@@ -55,7 +55,7 @@ The ingestion/dry-run/receipt path, backup archive handling and fill reconciliat
 - Ingest audit append errors are ignored after a successful run (F5).
 - One corrupt receipt/import file makes the whole listing return a store error (F11); stored receipts/imports carry no checksum/signature for reread integrity.
 
-## 2. Cross-workspace isolation (P0 — open)
+## 2. Cross-workspace isolation (P0 - open)
 
 **Verified gap:** Postgres-backed accounts, memberships, sessions and assistant conversations/messages/feedback/memory are filtered by `tenant_id` (assistant additionally by `user_id`; cross-workspace access returns `404`). However, every legacy file-backed store is deployment-global and its API handlers do not take a tenant/workspace scope from the session: bars/market-data provenance, backtest runs, journal, reviews, tradebooks/fills imports, watchlists, instruments, ingestion receipts and the audit JSONL log. This matches the existing note in `services/README.md` (security section), now expanded to list imports/receipts/audit and the read exposure.
 
@@ -65,7 +65,7 @@ The ingestion/dry-run/receipt path, backup archive handling and fill reconciliat
 
 **Remediation:** Either (a) enforce a documented single-tenant deployment until stores move to Postgres, or (b) tenant-scope every store (tenant ID in paths/rows and query filters), pass the session's active tenant into handlers, scope global API keys to one tenant (or explicitly admin-only), add cross-tenant 404/403 tests, and migrate existing data to an owner workspace. Do this before allowing mutually untrusted workspaces.
 
-## 3. Authentication, authorization and API-key lifecycle (P1 — open)
+## 3. Authentication, authorization and API-key lifecycle (P1 - open)
 
 **Implemented and verified:** API keys parse as `actor:read|write:secret`, require ≥ minimum secret length, store only SHA-256 hashes and compare in constant time; production startup fails closed without `API_KEYS`; read keys get `403` on mutations; `Authorization` takes precedence over `X-API-Key`; logs/audit/errors do not echo secrets. Sessions use random opaque tokens stored as SHA-256 hashes, `mp_session` is HttpOnly/SameSite=Lax/`Secure` in production, logout revokes, TTL is configurable. Viewer read-only guard is endpoint-allowlisted; public unauthenticated paths are only exact register/login; `/healthz`/`/readyz` are public. Account/assistant writes emit audit events with session email actor.
 
@@ -88,7 +88,7 @@ The ingestion/dry-run/receipt path, backup archive handling and fill reconciliat
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0 | long 15 | 103.33333333333333 | 118.93333333333334 | 234 | 30 | 204 | 2 / 2 |
 | 1 | short 2 | 118 | 112 | 12 | 4 | 8 | 1 / 1 |
-| Remainder | open long 3 | — | — | — | 3 unallocated | — | warning |
+| Remainder | open long 3 | - | - | - | 3 unallocated | - | warning |
 
 Totals asserted independently: input fill charges 37, allocated 34, open-position charges 3; reconciliation expected gross/costs/net 252/23/229 versus actual gross/allocated charges/net 246/34/212; gross diff −6, net diff −17, raw charge diff +14; expected/actual weighted average basis-points values; per-trade pair diffs; charge breakdown `Brokerage 15 / STT 5 / GST 3`. All assertions pass. A companion test confirms a `1e-12` buy/sell pair is retained with gross `1e-12` and charges `2e-12`.
 
@@ -112,7 +112,7 @@ Totals asserted independently: input fill charges 37, allocated 34, open-positio
 **Verified:** Docker image runs as non-root uid/gid 10001 on 8080 with `APP_ENV=production`, `DATA_DIR=/data`, `AUDIT_FILE=/data/audit.jsonl`, `/data` volume mount, required `API_KEYS`, optional `DATABASE_URL` for accounts/assistant, `HEALTHCHECK` on `/healthz` and detailed `/readyz` probes. Container defaults are now reflected in backup dedupe and docs.
 
 **Limits (F10):**
-- All concurrency protection is process-local (`sync.Mutex` in bars/runs/journal/reviews/instruments/ingest/audit; ingest transaction and audit logger are per-process). There is no file locking or distributed lock. Two replicas against the same volume — including shared EFS — or rolling deploys with overlapping writers can race, overwrite or corrupt files; audit lines are only serialized within a process.
+- All concurrency protection is process-local (`sync.Mutex` in bars/runs/journal/reviews/instruments/ingest/audit; ingest transaction and audit logger are per-process). There is no file locking or distributed lock. Two replicas against the same volume - including shared EFS - or rolling deploys with overlapping writers can race, overwrite or corrupt files; audit lines are only serialized within a process.
 - File stores are local-disk single-writer; scaling out requires moving runs/research/imports to Postgres or adding a single-writer service/queue with fencing.
 - Session/API-key configuration is per-process env; global static keys and workspace isolation gaps (F1) are deployment-level constraints. Container CI smoke covers SPA/auth/engine payoff only; no multi-replica or failure-recovery test exists.
 
@@ -141,3 +141,69 @@ All packages passed (`go test ./...` and `go test -race ./...`), including the n
 4. Make audit appends durable/transactional or fail the operation with an explicit recovery path; add log rotation/monitoring.
 5. Add crash-recovery (WAL/recovery journal or transactional DB) for multi-symbol ingestion and remove the single-writer assumption only with fencing.
 6. Add independent golden-vector tests for Rust engine P&L/costs/indicators/payoff, and harden corrupt-file listing (skip/quarantine with error surface) plus stored checksums for receipts/imports.
+
+
+---
+
+# Remediation status (2026-12-29)
+
+Branch `remediation/reliability-integrity-hardening` (base `main` `f8475a7`). No merge was performed; all required suites were executed locally except where explicitly noted below.
+
+## Findings status and evidence
+
+| Finding | Status | Implementation / evidence | Tests |
+| --- | --- | --- | --- |
+| Tenant isolation (P0) | **Partially fixed; P0 open for mutually untrusted workspaces** | `ALLOW_MULTI_TENANT` defaults false. Single-tenant mode verifies the sole workspace and rejects mismatched/unverifiable identities; when multiple workspaces exist, all unscoped file-backed research/import/ingest endpoints fail closed with `503 file_stores_single_tenant_only`. Audit/ingest records carry server-derived `tenant_id`, `resource`, `tx_id`; client-supplied tenant fields are rejected or ignored. File stores themselves still have no tenant column/path and are shared within the sole workspace. | `TestTenantPolicySingleTenantFailClosed`, `TestTenantPolicyMultiTenantDisablesUnscopedFileStores`, `TestAuditAttribution*`, `TestRunPersistsTrustedTenantAttribution`, PostgreSQL account/API-key integration tests |
+| PostgreSQL backup (P1) | **Fixed with operational limits** | `mp-backup` includes an atomic `pg_dump` when PostgreSQL backup is requested and fails closed if unavailable; restore applies `pg_restore --single-transaction --exit-on-error`, redacts credentials from errors, preserves the dump on failure. Optional archive encryption uses a key supplied outside the repository. | `TestBackupIncludesPostgresDumpExcludesTransientAndEncrypts`, `TestBackupMissingPostgresDumpFailsClosed`, `TestIntegrationPostgresDumpRestoreRoundTrip`, `TestIntegrationPostgresRestoreFailureIsAtomic`, `TestDumpAndRestorePostgresNoSecretsInArgs` |
+| Global backup consistency (P1) | **Partially fixed; requires quiescence** | Backup excludes `.write.lock`/marker and all temp artifacts (dot and legacy store naming), detects files changing during backup and fails without publishing a valid archive, verifies gzip trailer/trailing bytes, stages restore atomically. Cross-store consistency still requires stopping the writer (or volume snapshot); no MVCC across filesystem + PostgreSQL. | `TestBackupDetectsConcurrentModificationAndLeavesPartialOutputInvalid`, `TestRestoreCleansStagingOnTruncatedArchive`, `TestCreateAuditInsideDataDirArchivedOnce`, archive hardening tests |
+| Authentication controls (P1) | **Partially fixed** | Login/register progressive rate limiting with `429` + `Retry-After` + secret-free audit; failed auth audited without raw secrets/emails; PBKDF2-HMAC-SHA256 raised to 600,000 iterations with lazy rehash on login; managed PostgreSQL API keys support create/list/rotate (grace)/revoke, hashed secrets, scope checks, legacy static-key precedence/import, per-key tenant binding. Remaining: process-local rate limiter, static env keys authoritative, no MFA/password reset/email verification. | `TestLoginRateLimitProgressivePerAccountAndAudit`, `TestRegisterRateLimitedPerSource`, `TestManagedAPIKey*`, `TestStaticAPIKeys*`, `accounts/apikeys_integration_test.go` |
+| Crash recovery / WAL (P1) | **Fixed for ingestion; direct import residual window documented** | Durable `ingest-journal` states `PREPARED -> APPLYING -> COMMITTED` with `ROLLING_BACK/ROLLED_BACK/RECOVERY_REQUIRED`; startup `Recover()` restores exact pre-images, removes incomplete receipts (including crash after receipt write before commit), is idempotent, and fails closed on corrupt journals/symlinks/unknown states. Bars temp writes fsync before rename. Direct single-symbol CSV import has no WAL between CSV rename and metadata failure rollback (rollback is attempted and failure is explicit). | `TestRecoverRollsBackIncompleteApplyIdempotently`, `TestRecoverCorruptAndInvalidJournalsFailClosed`, `TestSubprocessTerminationDuringMultiSymbolIngestionRecovers`, `TestSubprocessTerminationDuringMetadataPublicationRecovers`, `TestRunRollbackFailureLeavesRecoveryRequiredJournal`, `TestImport*Rollback*` |
+| Audit append failures (P1) | **Fixed for API mutations** | Required audit events in account, API-key, assistant and research/ingest mutation paths fail the operation (`500 audit_persist_failed` / rollback); audit logger records sticky failure and `/readyz` fails until repaired/restarted. Events include trusted tenant/resource/tx attribution and never secret material. Audit storage remains a local JSONL file without rotation and is only serialized per process. | `TestAuditPersistFailureIsReportedAndReadinessFails`, `TestRunRollsBackWhenRequiredAuditFails`, `TestReadyzAuditFailure`, `TestInvalidAPIKeyAndSessionAreAuditedWithoutSecrets`, attribution tests |
+| Multi-process writes (P2) | **Partially fixed (single replica enforced)** | Server startup acquires an OS advisory lock `<DATA_DIR>/.write.lock`; a second process fails closed `single-writer lock unavailable`; kernel releases lock on process exit/crash. No HA, fencing, or shared-filesystem distributed lock. | `TestSingleWriterLockAcrossIndependentProcesses`, `TestSingleWriterLockRejectsConcurrentProcessAndReleasesOnClose` |
+| Sub-epsilon partial flips (P2) | **Fixed** | Fill round-trip consumption uses `qty > 0` and snaps residue; independent hand fixture verifies partial short flip and charges. | `TestRoundTripsProcessesSubEpsilonQuantity`, `TestIndependentPartialFlipAndChargeFixture`, `TestRoundTripsTinyPartialFlip*` |
+| ID validation / listing (P2) | **Fixed** | Canonical receipt/import ID regex + numeric suffix bounds and timestamp validation; exclusive atomic publication; numeric suffix ordering; embedded ID consistency. | `TestReceiptListing*`, `TestImportListing*`, ID mismatch/suffix tests |
+| Atomic temp cleanup (P2) | **Fixed** | Shared `atomicfile.IsTempName` recognizes dot-prefixed and legacy store temp names; startup cleanup removes stale temps for all store directories; backup excludes them; temp writes fsync before publish across bars/meta/snapshots/instruments/journal/reviews/runs/watchlists. | `TestIsTempNameCoversStoreTempPatterns`, `TestCleanupStaleTempsRemovesLegacyStoreTemps`, `TestCleanupStaleTempsAgeOwnershipAndRegularOnly` |
+| Corrupt listing (P2) | **Fixed (fail closed)** | Corrupt receipt/import/bar/run stores return structured store errors and explicit HTTP `store_corrupt` instead of skipping or partial listings. | `TestCorruptStoresReturnStoreCorrupt`, `TestReceiptListingValidatesEntriesAndReportsCorruption`, `TestImportListingValidatesEntriesAndReportsCorruption`, `TestListAndLoadRejectCorruptAndSymlinkStores` |
+| Rust golden vectors (P2) | **Fixed** | Independent Python-generated golden vectors for engine calculations, payoff and indicators validated against engine output. | `engine_golden.rs`, `indicators_golden.rs` |
+
+## Failure-injection and concurrency suite
+
+| # | Scenario | Test / evidence | Persistent-state assertion |
+| --- | --- | --- | --- |
+| 1 | Concurrent receipt writers with same generated ID | `TestConcurrentIdenticalDeliveriesKeepEveryReceipt` | Every receipt file persisted with unique suffix; list count/order complete |
+| 2 | Concurrent tradebook import writers | `TestConcurrentTradebookImportsPersistDistinctRecords` | Both import JSON files persisted, unique IDs, reloadable, no temp leftovers |
+| 3 | Independent API processes sharing DATA_DIR | `TestSingleWriterLockAcrossIndependentProcesses` | `.write.lock` marker exists, second process rejected, lock acquirable after owner exits |
+| 4 | Concurrent direct bar import and ingestion | `TestConcurrentDirectBarImportAndIngestionStayConsistent` | Both bar rows preserved, committing journal, one receipt, no temp files |
+| 5 | Process termination during multi-symbol ingestion | `TestSubprocessTerminationDuringMultiSymbolIngestionRecovers` | Post-crash partial CSV + APPLYING journal; fresh recovery restores exact CSV/meta pre-images and rolls journal back |
+| 6 | Process termination during metadata publication | `TestSubprocessTerminationDuringMetadataPublicationRecovers` | Torn metadata/replaced CSV/partial receipt cleaned/restored; journal ROLLED_BACK |
+| 7 | Receipt publication failure | `TestRollbackWhenReceiptCannotBeWritten` | Bars restored, journal ROLLED_BACK, no receipt persisted |
+| 8 | Disk-full simulation | `TestImportDiskFullDuringMetadataSyncRollsBackCSV`, `TestRunJournalWriteFailureAbortsBeforeBarsAndRecovers`, audit failing writers | Pre-image files unchanged, no temp files, journal PREPARED/rolled back |
+| 9 | Rollback failure | `TestRunRollbackFailureLeavesRecoveryRequiredJournal`, `TestImportRollbackFailureReportsAndPreservesOperatorVisibleState` | Journal RECOVERY_REQUIRED with diagnostic / explicit error; sabotage remains operator-visible; recovery completes after repair |
+| 10 | Corrupt receipt listing | `TestReceiptListingValidatesEntriesAndReportsCorruption`, `TestReceiptRejectsEmbeddedIDMismatch` | Listing fails with store error; corrupt file remains untouched for diagnosis |
+| 11 | Corrupt import listing | `TestImportListingValidatesEntriesAndReportsCorruption`, `TestImportRejectsIDMismatch` | Listing fails closed with structured error |
+| 12 | Backup while data is modified | `TestBackupDetectsConcurrentModificationAndLeavesPartialOutputInvalid` | No published archive; incomplete output fails verify; source retains mutation; no artifacts in DATA_DIR |
+| 13 | PostgreSQL restore failure | `TestIntegrationPostgresRestoreFailureIsAtomic` | `--single-transaction` leaves original row/view intact; secret redacted; dump unchanged; no leftovers |
+| 14 | Audit append failure | `TestAuditPersistFailureIsReportedAndReadinessFails`, `TestRunRollsBackWhenRequiredAuditFails` | Mutation rolled back or 500 without cookie; sticky readiness failure; no partial state |
+| 15 | Login brute-force attempts | `TestLoginRateLimitProgressivePerAccountAndAudit`, `TestRegisterRateLimitedPerSource` | `429` with `Retry-After`; audit records rate-limit events without secrets |
+| 16 | API-key revocation | `TestManagedAPIKeyManagementEndpoints`, `apikeys_integration_test.go` | Revoked key no longer authenticates; status/revoked_at persisted; audit event recorded |
+| 17 | Cross-tenant reads/writes | `TestTenantPolicySingleTenantFailClosed`, `TestTenantPolicyMultiTenantDisablesUnscopedFileStores`, accounts/API-key integration tests | Mismatched/unverifiable tenants rejected; unscoped file stores unavailable with >1 workspace; cross-tenant account/API-key operations forbidden/not found |
+| 18 | Sub-epsilon partial flips | `TestRoundTripsProcessesSubEpsilonQuantity`, `TestIndependentPartialFlipAndChargeFixture` | Round trips and charge allocation retain tiny quantities; residuals zeroed |
+
+## Verification executed
+
+- Go: `go vet ./...`, `go test ./...`, `go test -race ./...` - all packages passed.
+- Go + PostgreSQL 16.16 disposable cluster: `TEST_DATABASE_URL='postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable' go test ./...` - all packages passed, including opt-in account/API-key/PostgreSQL backup restore tests. Test clusters/databases/schemas were isolated per test and cleaned up.
+- Rust (`services/engine-rs`): `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, `cargo build --release` - passed (85 lib + 17 bin + 3 integration tests).
+- Web (`services/web`): `npx tsc --noEmit`, `npm test`, `npm run build` - passed (13 files / 81 tests).
+- End-to-end: `scripts/smoke-backtest-v2.sh` - 199 passed, 0 failed (run with CRLF stripped to a temp copy because the Windows working copy has CRLF line endings).
+- Container: `docker build --build-arg APP_VERSION=ci -t marketpulse-ai:ci .` and CI smoke checks (health, SPA, 401 auth, meta, payoff) - container smoke OK.
+
+## Remaining risks (open)
+
+1. **P0 - File-backed stores remain unscoped single-tenant state.** Loading with multiple workspaces disables file-backed endpoints (`503 file_stores_single_tenant_only`), and single-tenant mode rejects mismatched tenants, but data has no `tenant_id` column/path. Deploy one workspace per data directory/instance. Next action: migrate bars/runs/journal/reviews/watchlists/instruments/fills/receipts/audit to tenant-scoped storage with cross-tenant tests.
+2. **P1 - Backup snapshot requires quiescence.** Backup detects concurrent file changes per file but is not an atomic cross-store/PG snapshot; encryption/signing is optional and key management is operator-supplied. Stop the writer or snapshot volume + consistent `pg_dump` for point-in-time recovery. Next action: coordinated quiesce/checkpoint or database-backed state.
+3. **P1 - Authentication/process controls remain single-process.** Rate-limit state is in-memory (reset on restart), static env keys remain authoritative and cannot be revoked per-key without restart, managed keys require PostgreSQL, no MFA/reset/email verification. Next action: distributed limiter/identity provider features.
+4. **P1 - Crash window on direct single-symbol bar import.** CSV rename precedes metadata rename; on metadata failure rollback restores both, but a process kill between them can leave new CSV with old metadata (no journal). Next action: apply same WAL/journal to direct imports or write CSV+meta as one durable record.
+5. **P1/P2 - Audit durability semantics.** Audit is a local append-only JSONL; an append success followed by a crash before COMMITTED journal write can leave a success-looking audit line for a delivery that recovery rolls back. Audit file is not rotated/signed. Next action: recovery audit reconciliation and rotation/shipping.
+6. **P2 - Single replica only / no HA.** `.write.lock` is advisory and node-local or requires lock semantics supported by the volume; no fencing for rolling deploys or shared filesystems. Next action: fenced single-writer service or move mutable state to PostgreSQL.
+7. **P2 - Stored record tampering.** Receipt/import IDs and structure are validated and listing fails closed, but records have no content checksum/signature envelope. Next action: add hash chain/signature if adversarial storage tampering is in scope.

@@ -445,7 +445,18 @@ Supporting architecture, planning and research documents:
 - [Updated Execution Plan](planning/UPDATED_EXECUTION_PLAN_2026-12-27.md)
 - [India Market Landscape](research/INDIA_MARKET_LANDSCAPE_2026-12-27.md) and [Gap Analysis](research/INDIA_MARKET_GAP_ANALYSIS_2026-12-27.md)
 
-## 16. Guiding principle
+## 16. Reliability and data-integrity operations
+
+See [Reliability and Data-Integrity Audit](architecture/RELIABILITY_DATA_INTEGRITY_AUDIT.md) for the full findings, remediation status, failure-injection matrix and remaining limitations.
+
+- **Single writer per data directory.** The API acquires an OS-level lock on `DATA_DIR/.write.lock`; a second API process using the same `DATA_DIR` fails startup with `single-writer lock unavailable`. Do not run multiple API replicas against shared file-backed research stores. Abandoned atomic-write temp files older than 24 hours are cleaned at startup.
+- **Tenant policy is fail-closed.** `ALLOW_MULTI_TENANT` defaults to `false` (single workspace). When enabled, PostgreSQL account/assistant endpoints remain tenant-scoped, but file-backed research endpoints return `503 file_stores_single_tenant_only` unless the deployment has exactly one workspace. Fully tenant-scoped file-backed stores are not implemented yet. Audit and ingestion records derive `tenant_id` from the authenticated session or managed API key; static API keys have no tenant attribution.
+- **Ingestion recovery.** The ingestion journal uses `APPLYING`, `COMMITTED`, `ROLLED_BACK` and `RECOVERY_REQUIRED` states. Startup recovery rolls back incomplete ingestions and restores bar-file pre-images. Inspect journals in `RECOVERY_REQUIRED` and run recovery again after resolving the underlying I/O error; receipts are linked to the journal while still `APPLYING` so recovery removes orphaned receipts.
+- **Audit failures fail closed.** Required API mutations return `500 audit_persist_failed` when the audit append fails, and `/readyz` reports the audit failure. `AUDIT_FILE` defaults to `audit.jsonl`; log rotation and external archival are not built in.
+- **Authentication controls.** Login and registration are rate-limited per account/client (5 failures per 15 minutes, bounded exponential lockout). Passwords use PBKDF2-HMAC-SHA256 with per-password salts and upgrade on login when iteration counts are raised. Managed API keys are created/revoked through the account API and stored as hashes; static API keys configured by environment remain supported for compatibility and have no tenant attribution.
+- **Backups and restores.** `backup create -data DATA_DIR -out ARCHIVE [-audit AUDIT_FILE] [-include-postgres] [-pg-url-env NAME] [-key-file KEYFILE]` produces an archive that omits temp/lock files and detects concurrent modification. `-key-file` supplies a 32-byte raw/hex/base64 key stored outside the backup; unencrypted archives are unsigned. Stop the API (releasing `.write.lock`) before creating a backup so file stores and PostgreSQL share one recovery point. PostgreSQL restore runs in a single transaction with `--exit-on-error`; `backup verify` validates archive integrity before restore. A live multi-replica deployment, scheduled backup cadence and restore drills remain operational follow-ups.
+
+## 17. Guiding principle
 
 **Help traders and investors understand what is happening in the market, examine the evidence, test their own thinking and see risk more clearly. Build the intelligence behind those experiences carefully—and let real customer value, not hype, prove its worth.**
 
