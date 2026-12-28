@@ -129,11 +129,6 @@ func TestLoginAuditFailureRevokesSessionAndSetsNoCookie(t *testing.T) {
 		}
 		return accounts.SessionBundle{}, accounts.ErrInvalidCredentials
 	}
-	store.registerFn = func(ctx context.Context, in accounts.RegisterInput) (accounts.SessionBundle, error) {
-		return accounts.SessionBundle{
-			Account: owner, Token: "tok-register-audit-fail-0123456789", ExpiresAt: time.Now().Add(time.Hour),
-		}, nil
-	}
 	store.countTenantsFn = func(context.Context) (int, error) { return 0, nil }
 	store.logoutFn = func(ctx context.Context, token string) error {
 		revoked = append(revoked, token)
@@ -154,8 +149,28 @@ func TestLoginAuditFailureRevokesSessionAndSetsNoCookie(t *testing.T) {
 	if len(revoked) != 1 || revoked[0] != "tok-login-audit-fail-0123456789" {
 		t.Fatalf("revoked tokens after login audit failure = %v", revoked)
 	}
+}
 
-	rec = jsonRequest(t, h, http.MethodPost, "/api/v1/account/register",
+func TestRegisterAuditFailureRevokesSessionAndSetsNoCookie(t *testing.T) {
+	s, _, _ := authTestServer(t, config.Config{Env: "test", Version: "test", DataDir: t.TempDir()})
+	owner := testAccountContext("owner")
+	var revoked []string
+	store := &fakeAccountStore{}
+	store.registerFn = func(ctx context.Context, in accounts.RegisterInput) (accounts.SessionBundle, error) {
+		return accounts.SessionBundle{
+			Account: owner, Token: "tok-register-audit-fail-0123456789", ExpiresAt: time.Now().Add(time.Hour),
+		}, nil
+	}
+	store.countTenantsFn = func(context.Context) (int, error) { return 0, nil }
+	store.logoutFn = func(ctx context.Context, token string) error {
+		revoked = append(revoked, token)
+		return nil
+	}
+	s.accounts = store
+	s.audit = audit.New(failingWriter{})
+	h := s.Handler()
+
+	rec := jsonRequest(t, h, http.MethodPost, "/api/v1/account/register",
 		`{"email":"owner@example.com","name":"Owner","password":"password123"}`, "", "", "")
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "audit_persist_failed") {
 		t.Fatalf("register with audit failure status=%d body=%s", rec.Code, rec.Body.String())
@@ -163,7 +178,7 @@ func TestLoginAuditFailureRevokesSessionAndSetsNoCookie(t *testing.T) {
 	if len(rec.Result().Cookies()) != 0 {
 		t.Fatalf("session cookie must not be issued when register audit failed: %v", rec.Result().Cookies())
 	}
-	if len(revoked) != 2 || revoked[1] != "tok-register-audit-fail-0123456789" {
+	if len(revoked) != 1 || revoked[0] != "tok-register-audit-fail-0123456789" {
 		t.Fatalf("revoked tokens after register audit failure = %v", revoked)
 	}
 }
