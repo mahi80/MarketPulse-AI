@@ -127,6 +127,20 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			if present {
 				principal, ok := s.auth.Authenticate(token)
 				if !ok {
+					kp, managed, err := s.authenticateManagedKey(r.Context(), token)
+					if err != nil {
+						writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "API key verification temporarily unavailable", "code": "api_key_store_unavailable"})
+						return
+					}
+					if managed {
+						if !s.enforceManagedKeyTenant(w, r, kp) {
+							return
+						}
+						principal = principalFromManagedKey(kp)
+						ok = true
+					}
+				}
+				if !ok {
 					_ = s.appendAudit("anonymous", "api_key_auth_failed", "source="+clientSource(r)+" method="+r.Method+" path="+r.URL.Path)
 					w.Header().Set("WWW-Authenticate", `Bearer realm="marketpulse"`)
 					writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid API key"})
@@ -155,6 +169,33 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="marketpulse"`)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "missing API key"})
 			return
+		}
+		// API_KEYS is not configured (static auth disabled), but managed database
+		// API keys still authenticate if the caller presents a credential.
+		if token, present := credentialToken(r); present {
+			if _, hasStore := s.apiKeyService(); hasStore {
+				kp, managed, err := s.authenticateManagedKey(r.Context(), token)
+				if err != nil {
+					writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "API key verification temporarily unavailable", "code": "api_key_store_unavailable"})
+					return
+				}
+				if managed {
+					if !s.enforceManagedKeyTenant(w, r, kp) {
+						return
+					}
+					principal := principalFromManagedKey(kp)
+					if !safeMethod(r.Method) && !principal.CanWrite() {
+						writeJSON(w, http.StatusForbidden, map[string]any{"error": "API key is read-only"})
+						return
+					}
+					next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authContextKey{}, principal)))
+					return
+				}
+				_ = s.appendAudit("anonymous", "api_key_auth_failed", "source="+clientSource(r)+" method="+r.Method+" path="+r.URL.Path)
+				w.Header().Set("WWW-Authenticate", `Bearer realm="marketpulse"`)
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid API key"})
+				return
+			}
 		}
 		if ac, raw, ok := s.resolveSession(r); ok {
 			if !safeMethod(r.Method) && !sessionCanMutate(ac.Role, r.URL.Path) {

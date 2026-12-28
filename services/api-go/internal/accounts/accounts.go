@@ -194,6 +194,24 @@ var schemaStatements = []string{
 		revoked_at TIMESTAMPTZ
 	)`,
 	`CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id)`,
+	`CREATE TABLE IF NOT EXISTS api_keys (
+		id TEXT PRIMARY KEY,
+		tenant_id TEXT REFERENCES tenants(id) ON DELETE CASCADE,
+		owner_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+		name TEXT NOT NULL,
+		actor TEXT NOT NULL,
+		scope TEXT NOT NULL CHECK (scope IN ('read','write')),
+		secret_hash TEXT NOT NULL UNIQUE,
+		created_at TIMESTAMPTZ NOT NULL,
+		expires_at TIMESTAMPTZ,
+		revoked_at TIMESTAMPTZ,
+		revoke_reason TEXT NOT NULL DEFAULT '',
+		rotated_from_id TEXT,
+		grace_until TIMESTAMPTZ,
+		last_used_at TIMESTAMPTZ,
+		source TEXT NOT NULL DEFAULT 'managed'
+	)`,
+	`CREATE INDEX IF NOT EXISTS api_keys_tenant_idx ON api_keys(tenant_id)`,
 }
 
 // New builds a Store with production defaults and applies the schema.

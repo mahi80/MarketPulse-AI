@@ -211,6 +211,17 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 			}
 			return nil, errors.New("accounts schema migration failed")
 		}
+		legacyKeys := make([]accounts.LegacyAPIKey, 0, len(authn.Descriptors()))
+		for _, d := range authn.Descriptors() {
+			legacyKeys = append(legacyKeys, accounts.LegacyAPIKey{Actor: d.Actor, Scope: string(d.Scope), SecretHash: d.HashHex})
+		}
+		if err := accStore.ImportLegacyServiceKeys(context.Background(), legacyKeys); err != nil {
+			_ = db.Close()
+			if log != nil {
+				log.Error("legacy_api_key_migration_failed", "err", err)
+			}
+			return nil, errors.New("legacy API_KEYS migration into accounts database failed")
+		}
 		if !cfg.AllowMultiTenant {
 			count, err := accStore.CountTenants(context.Background())
 			if err != nil {
@@ -338,6 +349,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/account/members", s.handleMemberAdd)
 	s.mux.HandleFunc("PUT /api/v1/account/members/{userId}", s.handleMemberUpdate)
 	s.mux.HandleFunc("DELETE /api/v1/account/members/{userId}", s.handleMemberDelete)
+	s.mux.HandleFunc("GET /api/v1/account/api-keys", s.handleAPIKeyList)
+	s.mux.HandleFunc("POST /api/v1/account/api-keys", s.handleAPIKeyCreate)
+	s.mux.HandleFunc("POST /api/v1/account/api-keys/{id}/revoke", s.handleAPIKeyRevoke)
+	s.mux.HandleFunc("POST /api/v1/account/api-keys/{id}/rotate", s.handleAPIKeyRotate)
 
 	s.mux.HandleFunc("GET /api/v1/assistant/conversations", s.handleAssistantConversationList)
 	s.mux.HandleFunc("POST /api/v1/assistant/conversations", s.handleAssistantConversationCreate)
