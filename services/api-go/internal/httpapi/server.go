@@ -94,6 +94,11 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 	if strings.EqualFold(strings.TrimSpace(cfg.Env), "production") && !authn.Enabled() {
 		return nil, errors.New("API_KEYS is required when APP_ENV=production")
 	}
+	if cfg.WebDir != "" {
+		if st, err := os.Stat(filepath.Join(cfg.WebDir, "index.html")); err != nil || st.IsDir() {
+			return nil, errors.New("WEB_DIR must contain index.html")
+		}
+	}
 	dataDir := cfg.DataDir
 	if dataDir == "" {
 		dataDir = "data"
@@ -286,6 +291,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/assistant/memory/{id}", s.handleAssistantMemoryUpdate)
 	s.mux.HandleFunc("DELETE /api/v1/assistant/memory/{id}", s.handleAssistantMemoryDelete)
 	s.mux.HandleFunc("POST /api/v1/assistant/transcribe", s.handleAssistantTranscribe)
+
+	if s.cfg.WebDir != "" {
+		s.mux.HandleFunc("GET /", s.handleSPA)
+	}
 }
 
 // Handler returns the root handler with middleware applied.

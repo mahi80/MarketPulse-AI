@@ -46,6 +46,10 @@ type Config struct {
 	LLMTimeout time.Duration
 	// STTTimeout bounds one speech-to-text call (env: STT_TIMEOUT, Go duration, default 120s).
 	STTTimeout time.Duration
+	// WebDir is the optional directory containing the built web SPA (index.html
+	// + assets). When set, non-/api GET requests are served from it with SPA
+	// fallback to index.html (env: WEB_DIR). Empty disables static hosting.
+	WebDir string
 }
 
 func Load() Config {
@@ -65,6 +69,7 @@ func Load() Config {
 		AccountSessionTTL: getenvDuration("ACCOUNT_SESSION_TTL", 30*24*time.Hour),
 		LLMTimeout:        getenvDuration("LLM_TIMEOUT", 60*time.Second),
 		STTTimeout:        getenvDuration("STT_TIMEOUT", 120*time.Second),
+		WebDir:            getenv("WEB_DIR", ""),
 	}
 }
 
