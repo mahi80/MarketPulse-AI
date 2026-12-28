@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -412,5 +413,71 @@ exit 1
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 || entries[0].Name() != "postgres.dump" {
 		t.Fatalf("failed restore left artifacts: %v", entries)
+	}
+}
+
+func splitEncryptedFrames(t *testing.T, encrypted []byte) (header []byte, frames [][]byte) {
+	t.Helper()
+	headerLen := len(EncryptedMagic) + archiveIDSize
+	if len(encrypted) < headerLen {
+		t.Fatalf("encrypted stream too short: %d", len(encrypted))
+	}
+	header = append([]byte(nil), encrypted[:headerLen]...)
+	rest := encrypted[headerLen:]
+	for len(rest) > 0 {
+		if len(rest) < 4 {
+			t.Fatalf("truncated frame header")
+		}
+		n := int(binary.BigEndian.Uint32(rest[:4]))
+		if n <= 0 || 4+n > len(rest) {
+			t.Fatalf("invalid frame length %d remaining=%d", n, len(rest))
+		}
+		frames = append(frames, append([]byte(nil), rest[:4+n]...))
+		rest = rest[4+n:]
+	}
+	return header, frames
+}
+
+func TestSealStreamGivesUniqueArchiveIDsAndBindsChunksToArchive(t *testing.T) {
+	key, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainA := bytes.Repeat([]byte("A"), chunkSize+123)
+	plainB := bytes.Repeat([]byte("B"), chunkSize+123)
+
+	var encA, encB bytes.Buffer
+	if err := SealStream(&encA, bytes.NewReader(plainA), key); err != nil {
+		t.Fatal(err)
+	}
+	if err := SealStream(&encB, bytes.NewReader(plainB), key); err != nil {
+		t.Fatal(err)
+	}
+	headerA, framesA := splitEncryptedFrames(t, encA.Bytes())
+	headerB, framesB := splitEncryptedFrames(t, encB.Bytes())
+	if bytes.Equal(headerA, headerB) {
+		t.Fatal("two encrypted archives reused the same archive ID header")
+	}
+	if len(framesA) != 2 || len(framesB) != 2 {
+		t.Fatalf("expected 2 chunks per archive, got %d and %d", len(framesA), len(framesB))
+	}
+	if len(framesA[0]) != len(framesB[0]) {
+		t.Fatalf("test fixture frame lengths differ: %d vs %d", len(framesA[0]), len(framesB[0]))
+	}
+
+	// Splice a valid chunk from archive B into archive A at the same index.
+	// Even with the same key, index and final marker, AAD archive binding must
+	// reject it.
+	spliced := make([]byte, 0, len(encA.Bytes()))
+	spliced = append(spliced, headerA...)
+	spliced = append(spliced, framesB[0]...)
+	spliced = append(spliced, framesA[1]...)
+
+	var out bytes.Buffer
+	if err := DecryptStream(&out, bytes.NewReader(spliced), key); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("cross-archive chunk swap err = %v, want ErrDecrypt", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("cross-archive swap wrote %d plaintext bytes before failing", out.Len())
 	}
 }

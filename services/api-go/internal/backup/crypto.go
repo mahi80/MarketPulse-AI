@@ -12,12 +12,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
 const (
 	// EncryptedMagic identifies an authenticated encrypted backup stream.
-	EncryptedMagic = "MPBAE1\n"
+	// The header is EncryptedMagic followed by a random archiveIDSize-byte ID.
+	EncryptedMagic = "MPBAE2\n"
+	archiveIDSize  = 16
 	chunkSize      = 1 << 20
 	keySize        = 32
 )
@@ -76,20 +79,27 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-func chunkAAD(index int, final bool) []byte {
+func chunkAAD(archiveID []byte, index int, final bool) []byte {
 	fin := byte('0')
 	if final {
 		fin = '1'
 	}
-	return []byte(fmt.Sprintf("MPBAE1:%d:%c", index, fin))
+	aad := make([]byte, 0, len("MPBAE2:")+len(archiveID)+1+20+2)
+	aad = append(aad, "MPBAE2:"...)
+	aad = append(aad, archiveID...)
+	aad = append(aad, ':')
+	aad = strconv.AppendInt(aad, int64(index), 10)
+	aad = append(aad, ':')
+	aad = append(aad, fin)
+	return aad
 }
 
-func sealChunk(gcm cipher.AEAD, w io.Writer, index int, plain []byte, final bool) error {
+func sealChunk(gcm cipher.AEAD, w io.Writer, archiveID []byte, index int, plain []byte, final bool) error {
 	nonce := make([]byte, gcm.NonceSize())
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return err
 	}
-	ct := gcm.Seal(nil, nonce, plain, chunkAAD(index, final))
+	ct := gcm.Seal(nil, nonce, plain, chunkAAD(archiveID, index, final))
 	frame := make([]byte, 4+len(nonce)+len(ct))
 	binary.BigEndian.PutUint32(frame[:4], uint32(len(nonce)+len(ct)))
 	copy(frame[4:], nonce)
@@ -99,14 +109,23 @@ func sealChunk(gcm cipher.AEAD, w io.Writer, index int, plain []byte, final bool
 }
 
 // SealStream encrypts and authenticates r into w using AES-256-GCM in 1 MiB
-// chunks. Chunk index and final-chunk marker are authenticated so reordering,
-// truncation and appended frames are rejected. The key is never written.
+// chunks. A random per-archive ID is written in the header and bound into every
+// chunk's AAD along with the chunk index and final-chunk marker, so reordering,
+// truncation, appended frames and chunks swapped between archives are rejected.
+// The key is never written.
 func SealStream(w io.Writer, r io.Reader, key []byte) error {
 	gcm, err := newGCM(key)
 	if err != nil {
 		return err
 	}
+	archiveID := make([]byte, archiveIDSize)
+	if _, err := io.ReadFull(rand.Reader, archiveID); err != nil {
+		return err
+	}
 	if _, err := io.WriteString(w, EncryptedMagic); err != nil {
+		return err
+	}
+	if _, err := w.Write(archiveID); err != nil {
 		return err
 	}
 	br := bufio.NewReaderSize(r, chunkSize)
@@ -129,7 +148,7 @@ func SealStream(w io.Writer, r io.Reader, key []byte) error {
 		}
 		peek, perr := br.Peek(1)
 		if len(peek) > 0 {
-			if err := sealChunk(gcm, w, index, buf[:n], false); err != nil {
+			if err := sealChunk(gcm, w, archiveID, index, buf[:n], false); err != nil {
 				return err
 			}
 			index++
@@ -138,7 +157,7 @@ func SealStream(w io.Writer, r io.Reader, key []byte) error {
 		if perr != nil && perr != io.EOF {
 			return perr
 		}
-		return sealChunk(gcm, w, index, buf[:n], true)
+		return sealChunk(gcm, w, archiveID, index, buf[:n], true)
 	}
 }
 
@@ -151,6 +170,10 @@ func DecryptStream(w io.Writer, r io.Reader, key []byte) error {
 	br := bufio.NewReaderSize(r, chunkSize+64)
 	magic := make([]byte, len(EncryptedMagic))
 	if _, err := io.ReadFull(br, magic); err != nil || string(magic) != EncryptedMagic {
+		return ErrDecrypt
+	}
+	archiveID := make([]byte, archiveIDSize)
+	if _, err := io.ReadFull(br, archiveID); err != nil {
 		return ErrDecrypt
 	}
 	index := 0
@@ -179,7 +202,7 @@ func DecryptStream(w io.Writer, r io.Reader, key []byte) error {
 		}
 		nonce := frame[:gcm.NonceSize()]
 		ct := frame[gcm.NonceSize():]
-		plain, oerr := gcm.Open(nil, nonce, ct, chunkAAD(index, final))
+		plain, oerr := gcm.Open(nil, nonce, ct, chunkAAD(archiveID, index, final))
 		if oerr != nil {
 			return ErrDecrypt
 		}
