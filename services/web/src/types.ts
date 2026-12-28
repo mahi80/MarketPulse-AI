@@ -882,3 +882,102 @@ export interface ReconcileReport {
   warnings: string[];
   assumptions: string[];
 }
+
+// ---- Regime attribution and review ----
+
+export interface AttributionStates {
+  trend: string;
+  volatility: string;
+  participation: string;
+  event: string;
+}
+
+export interface AttributionInterval {
+  low: number;
+  high: number;
+  confidence: number;
+  /** "wilson" for win rates, "normal" for mean net P&L. */
+  method: string;
+}
+
+export interface AttributionBucket {
+  state: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  breakeven: number;
+  win_rate: number;
+  win_rate_ci?: AttributionInterval;
+  gross_pnl: number;
+  net_pnl: number;
+  costs: number;
+  avg_net_pnl: number;
+  net_pnl_ci?: AttributionInterval;
+  /** Bucket trades / attributed trades. */
+  share: number;
+  /** "insufficient" (<10 trades), "small" (10-29) or "adequate" (>=30). */
+  sample_tier: string;
+}
+
+export interface AttributionDimension {
+  name: string;
+  buckets: AttributionBucket[];
+}
+
+export interface TradeAttribution {
+  index: number;
+  entry_ts: number;
+  exit_ts: number;
+  qty: number;
+  gross_pnl: number;
+  costs: number;
+  net_pnl: number;
+  win: boolean;
+  attributed: boolean;
+  /** Timeline point used (0 when unattributed). */
+  regime_ts: number;
+  trend: string;
+  volatility: string;
+  participation: string;
+  event: string;
+}
+
+export interface AttributionThresholds {
+  insufficient_below: number;
+  small_below: number;
+  confidence_level: number;
+}
+
+export interface AttributionReport {
+  version: string;
+  run_id: string;
+  run_created_at?: string;
+  symbol: string;
+  strategy: string;
+  inputs_fingerprint?: string;
+  trades: number;
+  attributed: number;
+  wins: number;
+  losses: number;
+  breakeven: number;
+  win_rate: number;
+  win_rate_ci?: AttributionInterval;
+  gross_pnl: number;
+  net_pnl: number;
+  costs: number;
+  avg_net_pnl: number;
+  net_pnl_ci?: AttributionInterval;
+  bars: number;
+  bars_first_ts: number;
+  bars_last_ts: number;
+  dataset?: DatasetMeta;
+  regime_version: string;
+  regime_as_of_ts: number;
+  current_states: AttributionStates;
+  dimensions: AttributionDimension[];
+  trade_attribution: TradeAttribution[];
+  thresholds: AttributionThresholds;
+  warnings: string[];
+  assumptions: string[];
+  limitations: string[];
+}

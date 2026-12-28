@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
+import { AttributionPanel } from "./components/AttributionPanel";
 import { BarsPanel } from "./components/BarsPanel";
 import { BacktestForm } from "./components/BacktestForm";
 import { IndicatorsPanel } from "./components/IndicatorsPanel";
@@ -26,6 +27,7 @@ type Tab =
   | "data"
   | "ingestion"
   | "reconcile"
+  | "attribution"
   | "quality"
   | "instruments"
   | "runs";
@@ -40,6 +42,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "data", label: "Data" },
   { id: "ingestion", label: "Ingestion" },
   { id: "reconcile", label: "Reconcile" },
+  { id: "attribution", label: "Attribution" },
   { id: "quality", label: "Quality" },
   { id: "instruments", label: "Instruments" },
   { id: "runs", label: "Runs" },
@@ -195,6 +198,8 @@ export default function App() {
         ) : null}
 
         {tab === "reconcile" ? <ReconcilePanel /> : null}
+
+        {tab === "attribution" ? <AttributionPanel /> : null}
 
         {tab === "quality" ? <QualityPanel version={dataVersion} /> : null}
 
