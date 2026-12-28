@@ -1,4 +1,7 @@
 import type {
+  AccountMember,
+  AccountPayload,
+  AssistantConversation,
   AttributionReport,
   BacktestConfig,
   CalendarDay,
@@ -7,6 +10,7 @@ import type {
   ImportResult,
   IngestReceipt,
   IngestReceiptSummary,
+  ConversationDetail,
   IngestReport,
   IndicatorSpec,
   IndicatorsResponse,
@@ -31,10 +35,12 @@ import type {
   ReviewSummary,
   Run,
   RunSummary,
+  SendResult,
   StrategySpec,
   SymbolInfo,
   TradebookImport,
   TradebookImportSummary,
+  Transcript,
   WalkForwardResponse,
   WalkForwardSpec,
   Watchlist,
@@ -43,10 +49,17 @@ import type {
 } from "./types";
 import { authHeaders, readApiKey } from "./lib/apiKey";
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  opts?: { sessionOnly?: boolean },
+): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, { ...init, headers: authHeaders(init?.headers) });
+    // sessionOnly requests rely on the HttpOnly account cookie so a stale
+    // localStorage API key cannot shadow a signed-in account session.
+    const headers = authHeaders(init?.headers, opts?.sessionOnly ? "" : undefined);
+    res = await fetch(path, { ...init, headers });
   } catch {
     throw new Error("API unreachable — is the Go API running?");
   }
@@ -321,6 +334,161 @@ export const api = {
     request<{ deleted: string }>(`/api/v1/watchlists/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
+
+  // ---- Multi-tenant accounts (session cookie) ----
+
+  accountRegister: (input: {
+    email: string;
+    name: string;
+    password: string;
+    tenant_name?: string;
+  }) =>
+    request<AccountPayload>(
+      "/api/v1/account/register",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+      { sessionOnly: true },
+    ),
+
+  accountLogin: (input: { email: string; password: string }) =>
+    request<AccountPayload>(
+      "/api/v1/account/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+      { sessionOnly: true },
+    ),
+
+  accountLogout: () =>
+    request<{ logged_out: boolean }>(
+      "/api/v1/account/logout",
+      { method: "POST" },
+      { sessionOnly: true },
+    ),
+
+  accountMe: () => request<AccountPayload>("/api/v1/account/me", undefined, { sessionOnly: true }),
+
+  createTenant: (name: string) =>
+    request<AccountPayload>(
+      "/api/v1/account/tenants",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      },
+      { sessionOnly: true },
+    ),
+
+  switchTenant: (tenantId: string) =>
+    request<AccountPayload>(
+      "/api/v1/account/switch-tenant",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant_id: tenantId }),
+      },
+      { sessionOnly: true },
+    ),
+
+  listMembers: () =>
+    request<{ members: AccountMember[]; count: number; tenant_id: string }>(
+      "/api/v1/account/members",
+      undefined,
+      { sessionOnly: true },
+    ).then((r) => r.members ?? []),
+
+  addMember: (email: string, role: string) =>
+    request<{ member: AccountMember }>(
+      "/api/v1/account/members",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, role }),
+      },
+      { sessionOnly: true },
+    ).then((r) => r.member),
+
+  updateMemberRole: (userId: string, role: string) =>
+    request<{ member: AccountMember }>(
+      `/api/v1/account/members/${encodeURIComponent(userId)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role }),
+      },
+      { sessionOnly: true },
+    ).then((r) => r.member),
+
+  removeMember: (userId: string) =>
+    request<{ removed: string }>(
+      `/api/v1/account/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+      { sessionOnly: true },
+    ),
+
+  // ---- Assistant chat + speech-to-text (session cookie) ----
+
+  listConversations: () =>
+    request<{ conversations: AssistantConversation[]; count: number }>(
+      "/api/v1/assistant/conversations",
+      undefined,
+      { sessionOnly: true },
+    ).then((r) => r.conversations ?? []),
+
+  createConversation: (title?: string) =>
+    request<{ conversation: AssistantConversation }>(
+      "/api/v1/assistant/conversations",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: title ?? "" }),
+      },
+      { sessionOnly: true },
+    ).then((r) => r.conversation),
+
+  getConversation: (id: string) =>
+    request<ConversationDetail>(
+      `/api/v1/assistant/conversations/${encodeURIComponent(id)}`,
+      undefined,
+      { sessionOnly: true },
+    ),
+
+  deleteConversation: (id: string) =>
+    request<{ deleted: string }>(
+      `/api/v1/assistant/conversations/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+      { sessionOnly: true },
+    ),
+
+  sendMessage: (conversationId: string, content: string) =>
+    request<SendResult>(
+      "/api/v1/assistant/messages",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation_id: conversationId, content }),
+      },
+      { sessionOnly: true },
+    ),
+
+  /** Upload recorded audio to the STT sidecar through the API (multipart field "audio"). */
+  transcribeAudio: (file: File) => {
+    const form = new FormData();
+    form.append("audio", file, file.name);
+    return request<Transcript>(
+      "/api/v1/assistant/transcribe",
+      {
+        method: "POST",
+        body: form,
+      },
+      { sessionOnly: true },
+    );
+  },
 };
 
 export function errorMessage(e: unknown): string {

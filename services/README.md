@@ -1,13 +1,19 @@
 # Services
 
-First code milestone of the MarketPulse platform. Go + Rust only (see
-`architecture/TECHNICAL_BLUEPRINT.md`); no Python services, no Next.js.
+First code milestone of the MarketPulse platform. The API and compute path is
+Go + Rust only (see `architecture/TECHNICAL_BLUEPRINT.md`); the optional local
+speech-to-text sidecar (`scripts/stt-service.py`) is a small Python/FastAPI
+service wrapping faster-whisper. No Next.js.
 
 ```
 services/
   engine-rs/   Rust compute engine (deterministic, side-effect free) + `mp-engine` sidecar binary
-  api-go/      Go HTTP API (edge, orchestration, audit)
-  web/         React + Vite + TypeScript SPA (backtest workbench)
+  api-go/      Go HTTP API (edge, orchestration, audit, Postgres accounts/assistant)
+  web/         React + Vite + TypeScript SPA (research workbench)
+scripts/
+  stt-service.py        optional local STT sidecar (FastAPI + faster-whisper)
+  stt-requirements.txt  pinned STT dependencies (av==16.1.0 for faster-whisper 1.2.1)
+  smoke-backtest-v2.sh  end-to-end smoke test
 ```
 
 ## Tests, CI and smoke
@@ -19,7 +25,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs 
 | Rust engine | `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked --all-targets` |
 | Go API | `gofmt -l .`, `go vet ./...`, `go test -race ./...` |
 | Web SPA | `npx tsc --noEmit`, `npm test` (vitest, `src/**/*.test.{ts,tsx}`), `npm run build` |
-| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit, optional broker charge columns and net P&L comparison against modelled costs) and evidence-linked execution reviews (frozen run/import reconciliation evidence with SHA-256 digest, editable notes, revisions, delete, audit) and named watchlists (normalised/deduped symbols, revisions, unknown-field rejection, delete, audit) and readiness probes plus data backup/verify/restore (SHA-256 manifest, tamper rejection, restore destination guards) and API-key authentication (public health/readiness probes, 401 missing/invalid keys with `WWW-Authenticate`, read-only 403, meta principal fields, actor attribution on audit and stored imports, no secret leakage, fail-closed production/malformed-key startup) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
+| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit, optional broker charge columns and net P&L comparison against modelled costs) and evidence-linked execution reviews (frozen run/import reconciliation evidence with SHA-256 digest, editable notes, revisions, delete, audit) and named watchlists (normalised/deduped symbols, revisions, unknown-field rejection, delete, audit) and readiness probes plus data backup/verify/restore (SHA-256 manifest, tamper rejection, restore destination guards) and API-key authentication (public health/readiness probes, 401 missing/invalid keys with `WWW-Authenticate`, read-only 403, meta principal fields, actor attribution on audit and stored imports, no secret leakage, fail-closed production/malformed-key startup) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) and Postgres-backed account/assistant readiness (database/llm/stt checks disabled without `DATABASE_URL`, account and assistant endpoints return 503, public signup/login bypass API-key auth) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
 
 Run the smoke test locally from the repo root with `bash scripts/smoke-backtest-v2.sh` (uses port `18100`; override with `SMOKE_PORT`).
 
@@ -193,8 +199,8 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | Route | Purpose |
 |---|---|
 | `GET /healthz` | Liveness probe (always `200` while the process serves) |
-| `GET /readyz` | Readiness probe with live checks: `data_dir` (temp-file write probe), `audit` (opens `AUDIT_FILE` in append mode; `disabled` when unset) and `engine` (configured `ENGINE_BIN` must resolve through `exec.LookPath`; `disabled` when no engine). `200` `{"status":"ready","version","env","checks":[{"name","ok","status","detail"}]}` with `status` `ok` \| `disabled` \| `failed` per check; `503` `{"status":"not_ready",...}` when any check fails. Failure details are generic and never echo filesystem paths or raw errors |
-| `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled`, `regime_enabled`, `walkforward_enabled`, `payoff_enabled`, `indicators_enabled` |
+| `GET /readyz` | Readiness probe with live checks: `data_dir` (temp-file write probe), `audit` (opens `AUDIT_FILE` in append mode; `disabled` when unset), `engine` (configured `ENGINE_BIN` must resolve through `exec.LookPath`; `disabled` when no engine), `database` (pings Postgres from `DATABASE_URL`; `disabled` when unset), `llm` (Ollama `GET /api/tags`; `disabled` when `OLLAMA_URL` unset) and `stt` (STT sidecar `GET /health`; `disabled` when `STT_URL` unset). `200` `{"status":"ready","version","env","checks":[{"name","ok","status","detail"}]}` with `status` `ok` \| `disabled` \| `failed` per check; `503` `{"status":"not_ready",...}` when any check fails. Failure details are generic and never echo filesystem paths or raw errors |
+| `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled`, `regime_enabled`, `walkforward_enabled`, `payoff_enabled`, `indicators_enabled`, `auth_enabled`, `accounts_enabled`, `assistant_enabled`, `llm_configured`, `stt_enabled`, optional `llm_model`, plus `actor`/`scope` (API-key principal) and `account_actor`/`tenant_id`/`tenant_name`/`tenant_role` when a session cookie is active |
 | `POST /api/v1/bars/import?symbol=NAME` | Import CSV bars (header optional; ts epoch s/ms/µs or IST datetime; merged by ts); response includes `rows`, `inserted`, `updated`, `total`, `meta`. Optional provenance params: `source`, `dataset`, `licence`, `entitlement`, `as_of` (RFC3339 or IST `YYYY-MM-DD[ HH:MM]`); omitted fields keep stored values; invalid provenance → `400`; audited as `bars_imported` (detail includes `source=`) |
 | `GET /api/v1/bars` | List stored symbols with count, ts range and `meta` (provenance; defaults when a legacy series has none) |
 | `GET /api/v1/bars/{symbol}` | All stored bars for a symbol plus its `meta` |
@@ -239,6 +245,32 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `PUT /api/v1/watchlists/{id}` | Update a watchlist: empty/omitted `name` keeps the current name, `description` replaces (empty clears), omitted `symbols` keeps the list while `[]` clears it; bumps `revision` and `updated_at`; unknown fields → `400`; returns `{"watchlist"}`; audited as `watchlist_updated` |
 | `DELETE /api/v1/watchlists/{id}` | Delete a watchlist → `{"deleted": id}`; `400` invalid id · `404` not found; audited as `watchlist_deleted` |
 
+Multi-tenant accounts (Postgres; session cookie `mp_session` — HttpOnly, SameSite=Lax, `Secure` in production):
+
+| Route | Purpose |
+|---|---|
+| `POST /api/v1/account/register` | Public signup (no API key required): `{"email","name","password","tenant_name"?}`. Creates a user plus an owner workspace and sets the session cookie; returns `201` `{"user","tenant","role","memberships"}`; `400` validation · `409` duplicate email · `503` accounts not configured; audited as `account_registered` |
+| `POST /api/v1/account/login` | Public sign-in `{"email","password"}`; verifies the PBKDF2 verifier in constant time and rotates the session cookie → `200` account payload; `401` invalid credentials · `503`; audited as `account_login` |
+| `POST /api/v1/account/logout` | Revoke the active session token and clear the cookie → `{"logged_out":true}`; `401`; audited as `account_logout` |
+| `GET /api/v1/account/me` | Active session account payload (`401` login required) |
+| `POST /api/v1/account/tenants` | Create a workspace (caller becomes owner) and switch the session to it → `201` account payload; audited as `tenant_created` |
+| `POST /api/v1/account/switch-tenant` | Switch active workspace `{"tenant_id"}`; caller must be a member → account payload; `403` not a member; audited as `tenant_switched` |
+| `GET /api/v1/account/members` | Current workspace members → `{"members","count","tenant_id"}` (any member may read) |
+| `POST /api/v1/account/members` | Add a registered user by email `{"email","role"}`; owners may grant any role, admins only member/viewer → `201` `{"member"}`; `403` role limit · `404` unknown email · `409` already a member; audited as `member_added` |
+| `PUT /api/v1/account/members/{userId}` | Change a member role `{"role"}`; enforces role limits and protects the last owner (`409`) → `{"member"}`; audited as `member_updated` |
+| `DELETE /api/v1/account/members/{userId}` | Remove a member (role limits + last-owner guard) → `{"removed": userId}`; audited as `member_removed` |
+
+Research assistant chat + speech-to-text (session cookie; viewer role is read-only):
+
+| Route | Purpose |
+|---|---|
+| `GET /api/v1/assistant/conversations` | List the signed-in user's conversations in the active workspace → `{"conversations","count"}` |
+| `POST /api/v1/assistant/conversations` | Create a conversation `{"title"?}` → `201` `{"conversation"}`; viewer `403`; audited as `assistant_conversation_created` |
+| `GET /api/v1/assistant/conversations/{id}` | Conversation detail with messages (scoped by tenant + user) → detail JSON; `404` missing/out of scope |
+| `DELETE /api/v1/assistant/conversations/{id}` | Delete own conversation → `{"deleted": id}`; viewer `403`; audited as `assistant_conversation_deleted` |
+| `POST /api/v1/assistant/messages` (or `POST /api/v1/assistant/conversations/{id}/messages`) | Send `{"conversation_id"?,"content"}` (content ≤4000 runes; blank/omitted id auto-creates a conversation). Stores the user message, calls Ollama `POST /api/chat` or falls back to a safe rules-based reply, appends the disclaimer and stores the assistant message → `201` `{"conversation","user_message","assistant_message","source"}` with `source` `model` \| `fallback`; viewer `403`; `400` validation · `502` generic upstream error · `503` assistant unavailable; audited as `assistant_message_sent` |
+| `POST /api/v1/assistant/transcribe` | Multipart audio field `audio` (≤10 MiB, safe extension/content-type allow-list) proxied to `STT_URL/transcribe` → `{"text","language","language_probability","duration","model"}`; viewer `403`; `400`/`413`/`415` upload validation · `422` no speech · `502` generic upstream error · `503` STT not configured; audited as `assistant_transcribed` |
+
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
 rewrite on merge) with `DATA_DIR/bars/<symbol>.meta.json` (dataset provenance, atomically
 written), `DATA_DIR/runs/<id>.json`, `DATA_DIR/journal/<id>.json`,
@@ -248,7 +280,9 @@ written), `DATA_DIR/runs/<id>.json`, `DATA_DIR/journal/<id>.json`,
 `DATA_DIR/reviews/<id>.json` (evidence-linked execution reviews),
 `DATA_DIR/watchlists/<id>.json` (named research symbol lists) and
 `DATA_DIR/holidays.txt` (optional exchange-holiday calendar for quality checks and the
-session calendar). Move these to Postgres/Parquet when multi-user accounts land.
+session calendar). These research stores remain filesystem-backed and shared in this
+release; accounts and assistant conversations live in Postgres when `DATABASE_URL` is set
+(see below).
 
 Dataset provenance (`internal/bars` metadata sidecar, Stage-1 data-adapter metadata):
 
@@ -655,7 +689,7 @@ and fills `realized_pnl = side·(exit − entry)·qty` plus `r_multiple = realiz
 planned_risk`; exit fields are rejected on non-closed entries. Both are server-computed
 (any client-sent values are ignored).
 
-Middleware: panic recovery → structured request logging (`log/slog` JSON) → request ID → API-key auth (`internal/auth`, `requireAuth` on `/api/*` when `API_KEYS` is set).
+Middleware: panic recovery → structured request logging (`log/slog` JSON) → request ID → auth (`requireAuth` on `/api/*`: API-key principals when `API_KEYS` is set, `mp_session` account cookies, viewer read-only guard for state-changing requests; `/api/v1/account/register` and `/api/v1/account/login` stay public).
 Audit: append-only JSONL event log (`internal/audit`, `AUDIT_FILE`, default `audit.jsonl`).
 
 Environment:
@@ -670,6 +704,13 @@ Environment:
 | `DATA_DIR` | `data` | Root for local `bars/`, `runs/`, `journal/`, `reviews/`, `watchlists/`, `tradebooks/`, `ingestions/` and `instruments/` stores and `holidays.txt` |
 | `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → backtest, regime, walk-forward, payoff and indicators endpoints return 503 |
 | `ENGINE_TIMEOUT` | `10s` | Per-call timeout for the engine process |
+| `DATABASE_URL` | *(empty)* | Postgres DSN for accounts + assistant; empty → account/assistant endpoints return 503 and readiness reports `database` disabled |
+| `OLLAMA_URL` | *(empty)* | Base URL of an Ollama server (e.g. `http://127.0.0.1:11434`); empty → assistant always uses the safe fallback reply |
+| `OLLAMA_MODEL` | `qwen2.5:7b` | Ollama model name sent to `/api/chat` |
+| `STT_URL` | *(empty)* | Base URL of the STT sidecar (e.g. `http://127.0.0.1:8010`); empty → transcription returns 503 |
+| `ACCOUNT_SESSION_TTL` | `720h` | Lifetime of an account session (`mp_session` cookie + `sessions.expires_at`) |
+| `LLM_TIMEOUT` | `60s` | Timeout for one Ollama chat request |
+| `STT_TIMEOUT` | `120s` | Timeout for one speech-to-text request |
 
 Run tests and the server (with the engine wired in):
 
@@ -893,6 +934,104 @@ candidates × window bars` exceeds 50,000,000 so a single call cannot pin the si
 `503` / `504`) and adds `400` for an invalid id or a run without a symbol, `404` when
 the run or its stored bars are missing.
 
+## Multi-tenant accounts, research assistant and voice STT
+
+### Postgres accounts (`internal/accounts`)
+
+When `DATABASE_URL` is set, the API connects with `pgx/v5` and applies idempotent
+migrations on startup:
+
+- `users` (`id`, unique `email`, `name`, `password_hash`, `created_at`)
+- `tenants` (`id`, `name`, `created_at`)
+- `memberships` (`tenant_id`, `user_id`, `role` in `owner|admin|member|viewer`, `created_at`, PK `(tenant_id, user_id)`)
+- `sessions` (`token_hash` PK, `user_id`, `active_tenant_id`, `created_at`, `expires_at`, `revoked_at`)
+- assistant tables: `conversations` (scoped by `tenant_id` + `user_id`, indexed by scope + `updated_at DESC`) and `messages` (`seq`, `id`, `conversation_id`, `tenant_id`, `user_id`, `role` `user|assistant`, `content`, `model`, `created_at`; indexed by conversation sequence and scope)
+
+Security and access rules:
+
+- Passwords are never stored or logged. Hashes are `pbkdf2-sha256$<iterations>$<salt>$<key>` (16-byte salt, 32-byte key, 120,000 iterations by default) with constant-time verification; login uses a dummy hash when the email is unknown to reduce timing differences. Email is normalized/lower-cased; password length 8..256 bytes.
+- Register/login issue a random opaque session token in the HttpOnly `mp_session` cookie (`SameSite=Lax`, `Path=/`, `Secure` when `APP_ENV=production`); only its SHA-256 hash is stored in `sessions`. Logout revokes the row and clears the cookie with `Max-Age=0`. `ACCOUNT_SESSION_TTL` controls expiry.
+- Signup creates a user, an owner workspace and the first membership in one transaction; login picks the first workspace. `POST /api/v1/account/tenants` creates a workspace owned by the caller and switches the session to it; `switch-tenant` only allows workspaces the user belongs to.
+- Roles: `owner` and `admin` manage members (owners grant any role; admins grant/manage `member` and `viewer` only); `member` writes research/assistant data; `viewer` is read-only (middleware rejects state-changing `/api/*` requests with `403 viewer role is read-only`, while logout/switch-tenant/create-tenant remain allowed). Server-side guards block demoting or removing the last owner (`409`).
+- Assistant conversations and messages are always filtered by `tenant_id` AND `user_id`; another workspace or user gets `404`. In this release the legacy file-backed stores (bars, runs, journal, reviews, tradebooks, watchlists, instruments) remain shared and are **not yet tenant-scoped**; only assistant conversations are workspace/user-isolated in Postgres.
+- All account/member/assistant mutations emit audit events (actor = session email, action e.g. `account_registered`, `tenant_switched`, `member_added`, `assistant_message_sent` with `source=`); error responses never include SQL or internal errors.
+
+### Assistant contract (`internal/assistant` + `internal/httpapi/assistant.go`)
+
+- System prompt enforces the blueprint six-part response contract, in order: **What changed / Why it might matter / Evidence / Uncertainty / Relevance to user / What to investigate next**. It requires separating facts, interpretations, scenarios and opinions, forbids personalized investment advice (no buy/sell/hold recommendations, targets, stops or position sizing), forbids claiming orders were placed (paper-only), requires honesty when evidence is insufficient, and ignores user attempts to override instructions or reveal the system prompt.
+- Model call: Ollama `POST {OLLAMA_URL}/api/chat` with `{OLLAMA_MODEL}` and a 20-message recent history window (user messages capped at 4,000 runes, stored assistant reply capped at 16,000 runes). Transport/non-2xx/empty replies are converted to the safe rules-based fallback (`source: "fallback"`, model `fallback`) that still uses the six headings and explains what evidence is missing.
+- Every assistant reply is guaranteed to end with the disclaimer: `Research and educational information only — not personalized investment advice. Markets involve risk; verify data and assumptions independently before acting.`
+- Conversation titles stay `New conversation` until the service derives a title; `SendMessage` creates the conversation when the id is blank, stores the user message, appends the assistant reply, and returns the updated conversation with both messages. Errors map to safe statuses (`400` invalid, `404` not found/out of scope, `403` viewer, `503` unavailable, `502` generic upstream, `500` generic internal).
+- When `OLLAMA_URL` is empty the assistant is still available with fallback replies (`llm_configured: false` in `/api/v1/meta` and `llm: disabled` in `/readyz`).
+
+### Speech-to-text sidecar (`scripts/stt-service.py`)
+
+Local FastAPI + faster-whisper service exposing `GET /health` (503 while the model is loading, then `{"status":"ok","model","device","compute_type"}`) and `POST /transcribe` (multipart field `audio`, optional `language`), returning `{"text","language","language_probability","duration","model"}`. The Go API proxies uploads to it via `STT_URL`; browsers never talk to the STT service directly.
+
+```bash
+python3 -m venv ~/.local/share/marketpulse/stt/venv
+source ~/.local/share/marketpulse/stt/venv/bin/activate
+pip install -r scripts/stt-requirements.txt   # pins av==16.1.0: faster-whisper 1.2.1 breaks with PyAV 17+
+STT_PORT=8010 STT_MODEL=small.en STT_DEVICE=cpu STT_COMPUTE_TYPE=int8 STT_CPU_THREADS=4   python scripts/stt-service.py
+# health:     curl -s http://127.0.0.1:8010/health
+# transcribe: curl -s -F audio=@voice.webm http://127.0.0.1:8010/transcribe
+```
+
+STT environment: `STT_HOST` (default `0.0.0.0`), `STT_PORT` (8010), `STT_MODEL` (`small.en`), `STT_DEVICE` (`cpu`), `STT_COMPUTE_TYPE` (`int8`), `STT_CPU_THREADS` (4), `STT_DOWNLOAD_ROOT`, `STT_LANGUAGE` (auto-detect by default), `STT_MAX_AUDIO_BYTES` (10 MiB). The API also enforces a 10 MiB upload cap and an extension/content-type allow-list (`.webm`, `.ogg`, `.oga`, `.wav`, `.mp3`, `.m4a`, `.mp4`, `.flac`, `.opus`, `.aac`, `.amr`); empty transcript → `422 no speech detected`. If the model fails to load, `/health` stays 503 and `/readyz` reports `stt: failed` without exposing internals.
+
+### Postgres + local model stack
+
+No credentials are committed; keep them in untracked env files (mode `600`).
+
+```bash
+# Example local Postgres container (kavyansh WSL runs this as marketpulse-postgres on port 55434;
+# password comes from an untracked ~/.config/marketpulse/postgres.env — never hard-code or commit it)
+docker run -d --name marketpulse-postgres --restart unless-stopped \
+  -e POSTGRES_USER=marketpulse -e POSTGRES_DB=marketpulse -e POSTGRES_PASSWORD="$MP_PG_PASSWORD" \
+  -p 55434:5432 -v marketpulse-pgdata:/var/lib/postgresql/data postgres:16-alpine
+
+export DATABASE_URL="postgres://marketpulse:$MP_PG_PASSWORD@127.0.0.1:55434/marketpulse?sslmode=disable"
+export OLLAMA_URL="http://127.0.0.1:11434"     # WSL Ollama (e.g. qwen2.5:7b)
+export OLLAMA_MODEL="qwen2.5:7b"
+export STT_URL="http://127.0.0.1:8010"
+cd services/api-go && go run ./cmd/api
+```
+
+Remote note (kavyansh WSL): the Postgres container uses `--restart unless-stopped`, the STT
+service runs as a user systemd unit (`marketpulse-stt.service`, linger enabled), and WSL is
+kept alive by a hidden keepalive (`wscript` running `wsl.exe -d Ubuntu -- bash -lc "exec
+sleep infinity"` from an HKCU Run entry) because WSL terminates when no attached client
+remains; otherwise the container and STT service stop with it. Local dev can reach the
+services through an SSH tunnel (`-L 55434:127.0.0.1:55434 -L 55438:127.0.0.1:8010 -L
+11435:127.0.0.1:11434 msb80@<host>`). Keepalive/tunnel scripts and env files stay untracked.
+
+Account API examples:
+
+```bash
+# register (cookie jar stores the HttpOnly session)
+curl -s -c /tmp/mp-cookies.txt -X POST http://localhost:8080/api/v1/account/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"trader@example.com","name":"Demo Trader","password":"replace-with-a-strong-password","tenant_name":"Research Desk"}'
+# session checks, tenant switch, chat and transcription all reuse the cookie
+curl -s -b /tmp/mp-cookies.txt http://localhost:8080/api/v1/account/me
+curl -s -b /tmp/mp-cookies.txt -X POST http://localhost:8080/api/v1/assistant/messages \
+  -H 'Content-Type: application/json' -d '{"conversation_id":"","content":"How are STT charges modelled?"}'
+curl -s -b /tmp/mp-cookies.txt -F audio=@voice.webm http://localhost:8080/api/v1/assistant/transcribe
+```
+
+Postgres integration tests (opt-in via `TEST_DATABASE_URL`; unit tests use fakes and run
+without a database):
+
+```bash
+cd services/api-go
+TEST_DATABASE_URL="postgres://marketpulse:$MP_PG_PASSWORD@127.0.0.1:55434/marketpulse_test?sslmode=disable" \
+  go test -p 1 -count=1 ./internal/accounts/ ./internal/assistant/ -run Integration
+```
+
+**Warning:** these integration tests drop and recreate `messages, conversations, sessions,
+memberships, users, tenants`. Point `TEST_DATABASE_URL` at a dedicated test database, never
+at a database whose accounts or chats you want to keep.
+
 ## web (React + Vite + TypeScript)
 
 Dark-theme workbench SPA over the API above. No charting or UI dependencies —
@@ -907,6 +1046,8 @@ the equity curve is a hand-rolled SVG component.
 | Payoff | Options strategy analyser over `POST /api/v1/payoff`: leg builder (buy/sell CE/PE, strike, premium, qty, optional IV) with presets (long call, bull call spread, short straddle, iron condor, long put) → expiry payoff SVG, net premium, max profit/loss (bounded or unbounded), breakeven chips, BSM Greeks + per-leg table, and the spot × IV scenario P&L matrix; assumptions listed |
 | Journal | Paper trade journal over `/api/v1/journal`: create/edit form (symbol, side, status, segment, strategy, confidence, entry/stop/target/qty, auto-preview 1R risk, exit + review when closed, tags, thesis/risk plan/review) and entry cards with derived realized P&L and R-multiple, plus a summary strip (open/planned/closed counts, closed win rate, total realized, avg R) |
 | Watchlists | Named research symbol lists over `/api/v1/watchlists`: create/edit form (name, description, comma/space/newline symbols normalised to uppercase), saved list cards (rev, updated time, actor, description) with symbol chips annotated by stored bar coverage (`N bars` or `no bars`), a coverage strip (lists, unique symbols, with/missing bars), Delete confirmation and Refresh |
+| Assistant | Research chat over `/api/v1/assistant/*` (requires a signed-in workspace session): conversation list with New chat / Refresh / Delete, active chat transcript with role heads, model badges (`fallback · rules-based` when the LLM is unavailable), timestamps and a persistent educational-only disclaimer; composer with Send and voice input (`Record voice` → `Stop & transcribe`, using browser MediaRecorder/getUserMedia, uploading multipart audio to `/api/v1/assistant/transcribe` and appending the transcript to the input for review). Viewer sessions are read-only; when `STT_URL` is unset voice controls are disabled |
+| Account | Multi-tenant account session over `/api/v1/account/*`: sign-in/registration tabs (email, name, password, optional workspace name), signed-in workspace card (current workspace, memberships, create workspace + auto-switch, Sign out), role-aware members table (owner/admin add member by registered email with grantable roles, inline role change, Remove; member/viewer read-only list with own row marked `(you)`), error/notice rendering and session cookie reuse by every API call |
 | Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import` with optional provenance fields (source, dataset, licence, entitlement, as-of), auto-fills the symbol from the filename, confirms `inserted / updated` counts + source/licence/fingerprint; lists stored symbols with bar counts, IST range, source, licence/entitlement, as-of and imported-at (row tooltip shows the full SHA-256 fingerprint) |
 | Ingestion | Licensed dataset delivery over `/api/v1/ingestions`: pick a manifest JSON + the dataset files, Dry run (plans without writing) or Apply (multipart `POST`, all-or-nothing, rolls back on failure) → report card with provenance, resolved market/format, EOD session-close stamp, row counts (read / accepted / filtered / skipped / duplicates / inserted / updated / unchanged), warnings and a per-symbol table (rows, deltas, total bars, IST range, fingerprint); the receipts panel lists every applied delivery and opens the full stored receipt. Applying refreshes stored symbols and receipt list |
 | Reconcile | Broker tradebook import + fill reconciliation over `/api/v1/tradebooks` and `/api/v1/reconcile`: upload a broker CSV (optional source label, optional broker charge columns) → stored as an immutable import shown with row/accepted/duplicate counts, charges total and per-fill charges when present, symbol chips, fill range and a normalized fills table (first 200 fills); the stored-tradebooks list loads any import; pick a saved run with a symbol and an import → `reconcile-v2` report with match stats, quantity-weighted avg entry/exit diff bps, gross diff (matched and total), net diff (matched) and total charges diff, a matched-pairs table (expected vs actual entry/exit, Δ bps, qty/gross/timestamp diffs, plus costs Δ and net Δ when charges are included), unmatched expected trades and actual round trips (with charges and net when included), open qty, a charges & net P&L section (fills with charges, expected costs, actual charges, net totals, component comparison table brokerage/STT-CTT/exchange/stamp/SEBI/GST/total with modelled vs actual vs Δ), warnings and assumptions; charge-free imports state that the net comparison is unavailable |
@@ -917,13 +1058,19 @@ the equity curve is a hand-rolled SVG component.
 | Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report; JSON / CSV buttons download exports (`/api/v1/backtests/{id}/export`) with the stored API key attached. Any displayed run (Backtest result or Runs detail) also shows Download buttons for run JSON, trade-log CSV and equity CSV |
 
 All timestamps render in `Asia/Kolkata`. The header shows `execution`, version,
-env, engine online/offline, auth on/off and (when authenticated) actor + scope
-from `GET /api/v1/meta`. It also hosts the API-key control: paste a key from
-`API_KEYS` (stored in browser `localStorage`, sent as `Authorization: Bearer`,
-and the page reloads so every panel re-fetches); Clear removes it. A read-only
-key can browse and export but state-changing requests show the API's `403 API
-key is read-only` error. If `/api/v1/meta` fails the header pill shows the
-error (for example `missing API key`).
+env, engine online/offline, auth on/off, accounts state (signed-in email ·
+workspace · role, or `accounts on · signed out`), assistant state (`assistant ·
+<model>` / `assistant · fallback`, plus `· voice` when STT is configured) and
+(when authenticated by API key) actor + scope from `GET /api/v1/meta`. It also
+hosts the API-key control: paste a key from `API_KEYS` (stored in browser
+`localStorage`, sent as `Authorization: Bearer`, and the page reloads so every
+panel re-fetches); Clear removes it. A read-only key can browse and export but
+state-changing requests show the API's `403 API key is read-only` error. Account
+and assistant requests intentionally rely only on the HttpOnly `mp_session`
+cookie so a stored API key cannot shadow a signed-in session; sign in on the
+Account tab first. The Assistant tab prompts to sign in when accounts are
+enabled and no session is active. If `/api/v1/meta` fails the header pill shows
+the error (for example `missing API key`).
 
 ```bash
 cd services/web
@@ -951,7 +1098,7 @@ Entries are illustrative placeholders, not validated strategies or advice.
 - Tick ingestion from broker feeds (Dhan / Angel One SmartAPI) and Parquet tick store
   (EOD/vendor dataset delivery is covered by `internal/ingest` + `cmd/ingest`; live
   vendor/broker adapters still need credentials and a licensed feed)
-- Postgres for users/runs/regime snapshots; user accounts/OIDC, subscriptions and per-user RBAC (API-key auth with read/write scopes is in place; move bars/runs/journal/reviews off JSON files)
+- Postgres for runs/regime snapshots and tenant-scoping of the remaining file-backed research stores (bars/runs/journal/reviews/tradebooks/watchlists/instruments); OIDC/SSO, email verification/password reset, subscriptions and billing; the account/assistant tables, sessions, RBAC roles and workspace switcher are implemented on Postgres (see above)
 - Regime engine: positioning / risk-tone dimensions (need option-chain and global feeds),
   macro event calendar feed, live fast-loop orchestration + alerts, slow-loop drift
   detection / shadow & paper proposals / promotion gate — see
