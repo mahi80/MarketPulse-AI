@@ -24,6 +24,7 @@ var (
 	idRe         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 	ErrNotFound  = errors.New("runs: not found")
 	ErrInvalidID = errors.New("runs: invalid run id")
+	ErrCorrupt   = errors.New("runs: corrupt run")
 )
 
 // Run is one persisted backtest execution.
@@ -126,6 +127,16 @@ func (s *Store) Get(id string) (*Run, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	fi, lerr := os.Lstat(s.path(id))
+	if lerr != nil {
+		if os.IsNotExist(lerr) {
+			return nil, fmt.Errorf("%w: %q", ErrNotFound, id)
+		}
+		return nil, fmt.Errorf("runs: inspect %s: %w", id, lerr)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrCorrupt, id)
+	}
 	data, err := os.ReadFile(s.path(id))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -135,7 +146,10 @@ func (s *Store) Get(id string) (*Run, error) {
 	}
 	var run Run
 	if err := json.Unmarshal(data, &run); err != nil {
-		return nil, fmt.Errorf("runs: corrupt run %s: %w", id, err)
+		return nil, fmt.Errorf("%w: %s: %v", ErrCorrupt, id, err)
+	}
+	if run.ID != id {
+		return nil, fmt.Errorf("%w: %s: embedded id %q does not match filename", ErrCorrupt, id, run.ID)
 	}
 	return &run, nil
 }
@@ -160,13 +174,19 @@ func (s *Store) List() ([]Summary, error) {
 		if !idRe.MatchString(id) {
 			continue
 		}
+		if e.Type()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: %s is a symlink", ErrCorrupt, e.Name())
+		}
 		data, err := os.ReadFile(filepath.Join(s.dir, e.Name()))
 		if err != nil {
 			return nil, fmt.Errorf("runs: read %s: %w", id, err)
 		}
 		var run Run
 		if err := json.Unmarshal(data, &run); err != nil {
-			return nil, fmt.Errorf("runs: corrupt run %s: %w", id, err)
+			return nil, fmt.Errorf("%w: %s: %v", ErrCorrupt, id, err)
+		}
+		if run.ID != id {
+			return nil, fmt.Errorf("%w: %s: embedded id %q does not match filename", ErrCorrupt, id, run.ID)
 		}
 		out = append(out, summarize(&run))
 	}

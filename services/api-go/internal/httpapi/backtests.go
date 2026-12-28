@@ -191,7 +191,11 @@ func (s *Server) handleBacktestList(w http.ResponseWriter, r *http.Request) {
 	list, err := s.runs.List()
 	if err != nil {
 		s.log.Error("runs_list_failed", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to list runs"})
+		body := map[string]any{"error": "failed to list runs"}
+		if errors.Is(err, runs.ErrCorrupt) {
+			body["code"] = "store_corrupt"
+		}
+		writeJSON(w, http.StatusInternalServerError, body)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runs": list})
@@ -206,6 +210,9 @@ func (s *Server) handleBacktestGet(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		case errors.Is(err, runs.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": fmt.Sprintf("run %q not found", id)})
+		case errors.Is(err, runs.ErrCorrupt):
+			s.log.Error("run_get_corrupt", "id", id, "err", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "stored run is corrupt", "code": "store_corrupt"})
 		default:
 			s.log.Error("run_get_failed", "id", id, "err", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to load run"})

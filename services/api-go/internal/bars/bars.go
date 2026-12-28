@@ -29,6 +29,7 @@ var (
 	symbolRe         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
 	ErrInvalidSymbol = errors.New("bars: invalid symbol")
 	ErrNotFound      = errors.New("bars: symbol not found")
+	ErrCorrupt       = errors.New("bars: corrupt store")
 )
 
 // IST is India Standard Time. India observes no DST, so a fixed +05:30 zone is exact
@@ -272,6 +273,9 @@ func (s *Store) List() ([]SymbolInfo, error) {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".csv") {
 				continue
 			}
+			if e.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%w: symlink store file %q", ErrCorrupt, e.Name())
+			}
 			symbol := strings.TrimSuffix(e.Name(), ".csv")
 			if !ValidSymbol(symbol) {
 				continue
@@ -317,10 +321,10 @@ func (s *Store) readUnlocked(symbol string) ([]engine.Bar, error) {
 	defer f.Close()
 	all, _, err := ParseCSV(f)
 	if err != nil {
-		return nil, fmt.Errorf("bars: corrupt store file for %s: %w", symbol, err)
+		return nil, fmt.Errorf("%w: store file for %s: %v", ErrCorrupt, symbol, err)
 	}
 	if len(all) == 0 {
-		return nil, fmt.Errorf("bars: empty store file for %s", symbol)
+		return nil, fmt.Errorf("%w: empty store file for %s", ErrCorrupt, symbol)
 	}
 	return all, nil
 }
