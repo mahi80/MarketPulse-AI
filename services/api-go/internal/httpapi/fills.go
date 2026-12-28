@@ -135,7 +135,10 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rep, err := fills.Reconcile(run.ID, run.Symbol, run.Report.Trades, imp)
+	rep, err := fills.Reconcile(run.ID, run.Symbol, fills.Expected{
+		Trades:        run.Report.Trades,
+		CostBreakdown: run.Report.CostBreakdown,
+	}, imp)
 	if err != nil {
 		if errors.Is(err, fills.ErrInvalid) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -149,8 +152,8 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		Actor:   "api",
 		Action:  "fills_reconciled",
 		Subject: run.ID,
-		Detail: fmt.Sprintf("import=%s symbol=%s expected=%d actual=%d matched=%d gross_diff=%.2f",
-			imp.ImportID, rep.Symbol, rep.ExpectedTrades, rep.ActualTrades, rep.Matched, rep.TotalGrossDiff),
+		Detail: fmt.Sprintf("import=%s symbol=%s expected=%d actual=%d matched=%d gross_diff=%.2f charges=%t net_diff=%.2f",
+			imp.ImportID, rep.Symbol, rep.ExpectedTrades, rep.ActualTrades, rep.Matched, rep.TotalGrossDiff, rep.ChargesIncluded, rep.TotalNetDiff),
 	})
 	writeJSON(w, http.StatusOK, rep)
 }

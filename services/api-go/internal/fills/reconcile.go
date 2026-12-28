@@ -10,7 +10,10 @@ import (
 
 // RoundTrip is one flat-to-flat position built from actual fills. Entry and
 // exit prices are quantity-weighted averages of the fills that built and
-// closed the position.
+// closed the position. Charges are the fill charges allocated to the round
+// trip (pro-rata by quantity when a fill is split); NetPnl is GrossPnl minus
+// Charges. When the import carries no charge columns, Charges is zero and
+// NetPnl equals GrossPnl.
 type RoundTrip struct {
 	Symbol     string  `json:"symbol"`
 	Side       string  `json:"side"` // long | short
@@ -20,6 +23,8 @@ type RoundTrip struct {
 	EntryPrice float64 `json:"entry_price"`
 	ExitPrice  float64 `json:"exit_price"`
 	GrossPnl   float64 `json:"gross_pnl"`
+	Charges    float64 `json:"charges"`
+	NetPnl     float64 `json:"net_pnl"`
 	EntryFills int     `json:"entry_fills"`
 	ExitFills  int     `json:"exit_fills"`
 }
@@ -29,14 +34,16 @@ type cycle struct {
 	entryTs       int64
 	entryQty      float64
 	entryNotional float64
+	entryCharges  float64
 	entryFills    int
 	exitTs        int64
 	exitQty       float64
 	exitNotional  float64
+	exitCharges   float64
 	exitFills     int
 }
 
-func newCycle(f Fill, qty float64) *cycle {
+func newCycle(f Fill, qty, charge float64) *cycle {
 	side := "long"
 	if f.Side == "sell" {
 		side = "short"
@@ -46,6 +53,7 @@ func newCycle(f Fill, qty float64) *cycle {
 		entryTs:       f.Ts,
 		entryQty:      qty,
 		entryNotional: qty * f.Price,
+		entryCharges:  charge,
 		entryFills:    1,
 		exitTs:        f.Ts,
 	}
@@ -58,6 +66,7 @@ func (c *cycle) finish(symbol string) RoundTrip {
 	if c.side == "short" {
 		gross = (entryPrice - exitPrice) * c.entryQty
 	}
+	charges := c.entryCharges + c.exitCharges
 	return RoundTrip{
 		Symbol:     symbol,
 		Side:       c.side,
@@ -67,16 +76,28 @@ func (c *cycle) finish(symbol string) RoundTrip {
 		EntryPrice: entryPrice,
 		ExitPrice:  exitPrice,
 		GrossPnl:   gross,
+		Charges:    charges,
+		NetPnl:     gross - charges,
 		EntryFills: c.entryFills,
 		ExitFills:  c.exitFills,
 	}
+}
+
+// fillChargeUnit returns the charge per unit quantity of one fill (0 when the
+// fill carries no charges).
+func fillChargeUnit(f Fill) float64 {
+	if f.Charges == nil || f.Qty <= 0 {
+		return 0
+	}
+	return f.Charges.Total / f.Qty
 }
 
 // RoundTrips nets fills into flat-to-flat round trips per symbol in timestamp
 // order. Any position left open at the end of the fills is reported through
 // openQty and warnings rather than as a round trip. An opposite-side fill that
 // exceeds the open quantity closes the position and flips the remainder into a
-// new one at the same timestamp and price.
+// new one at the same timestamp and price. Fill charges are allocated to the
+// round trips pro-rata by quantity.
 func RoundTrips(fills []Fill) (trips []RoundTrip, openQty float64, warnings []string) {
 	trips = []RoundTrip{}
 	warnings = []string{}
@@ -97,10 +118,11 @@ func RoundTrips(fills []Fill) (trips []RoundTrip, openQty float64, warnings []st
 		sort.SliceStable(fs, func(i, j int) bool { return fs[i].Ts < fs[j].Ts })
 		var cur *cycle
 		for _, f := range fs {
+			unitCharge := fillChargeUnit(f)
 			qty := f.Qty
 			for qty > eps {
 				if cur == nil {
-					cur = newCycle(f, qty)
+					cur = newCycle(f, qty, unitCharge*qty)
 					break
 				}
 				sameSide := (cur.side == "long" && f.Side == "buy") ||
@@ -108,6 +130,7 @@ func RoundTrips(fills []Fill) (trips []RoundTrip, openQty float64, warnings []st
 				if sameSide {
 					cur.entryQty += qty
 					cur.entryNotional += qty * f.Price
+					cur.entryCharges += unitCharge * qty
 					cur.entryFills++
 					break
 				}
@@ -118,6 +141,7 @@ func RoundTrips(fills []Fill) (trips []RoundTrip, openQty float64, warnings []st
 				}
 				cur.exitQty += take
 				cur.exitNotional += take * f.Price
+				cur.exitCharges += unitCharge * take
 				cur.exitFills++
 				cur.exitTs = f.Ts
 				qty -= take
@@ -159,8 +183,24 @@ type Pair struct {
 	ExitDiffBps  float64      `json:"exit_diff_bps"`
 	QtyDiff      float64      `json:"qty_diff"`
 	GrossDiff    float64      `json:"gross_diff"`
-	EntryTsDiff  int64        `json:"entry_ts_diff"`
-	ExitTsDiff   int64        `json:"exit_ts_diff"`
+	// ActualCharges is the round trip's allocated fill charges; ActualNetPnl
+	// is its gross P&L minus those charges. CostsDiff and NetDiff compare the
+	// actual side against the expected trade's modelled costs and net P&L.
+	// Charges are zero when the import has no charge columns (see
+	// Report.ChargesIncluded).
+	ActualCharges float64 `json:"actual_charges"`
+	ActualNetPnl  float64 `json:"actual_net_pnl"`
+	CostsDiff     float64 `json:"costs_diff"`
+	NetDiff       float64 `json:"net_diff"`
+	EntryTsDiff   int64   `json:"entry_ts_diff"`
+	ExitTsDiff    int64   `json:"exit_ts_diff"`
+}
+
+// Expected is the backtest side of a reconciliation: the run's trades and the
+// modelled cost breakdown from the run report.
+type Expected struct {
+	Trades        []engine.Trade
+	CostBreakdown engine.CostBreakdown
 }
 
 // Report is the deterministic outcome of reconciling a saved backtest run
@@ -192,23 +232,49 @@ type Report struct {
 	AvgEntryDiffBps      float64 `json:"avg_entry_diff_bps"`
 	AvgExitDiffBps       float64 `json:"avg_exit_diff_bps"`
 
+	// ChargesIncluded reports whether any fill of the reconciled symbol
+	// carried actual charges. When false, actual charges are zero everywhere
+	// and the net/cost comparisons equal the gross comparison minus modelled
+	// costs; read them as unavailable, not as a zero-charge result.
+	ChargesIncluded       bool                  `json:"charges_included"`
+	FillsWithCharges      int                   `json:"fills_with_charges"`
+	ActualFillCharges     float64               `json:"actual_fill_charges"`
+	ActualChargeBreakdown *ChargeBreakdown      `json:"actual_charge_breakdown,omitempty"`
+	TotalExpectedCosts    float64               `json:"total_expected_costs"`
+	TotalChargesDiff      float64               `json:"total_charges_diff"`
+	RunCostBreakdown      *engine.CostBreakdown `json:"run_cost_breakdown,omitempty"`
+	TotalExpectedNet      float64               `json:"total_expected_net"`
+	TotalActualCharges    float64               `json:"total_actual_charges"`
+	TotalActualNet        float64               `json:"total_actual_net"`
+	TotalNetDiff          float64               `json:"total_net_diff"`
+	MatchedExpectedCosts  float64               `json:"matched_expected_costs"`
+	MatchedExpectedNet    float64               `json:"matched_expected_net"`
+	MatchedActualCharges  float64               `json:"matched_actual_charges"`
+	MatchedActualNet      float64               `json:"matched_actual_net"`
+	MatchedCostsDiff      float64               `json:"matched_costs_diff"`
+	MatchedNetDiff        float64               `json:"matched_net_diff"`
+
 	Warnings    []string `json:"warnings"`
 	Assumptions []string `json:"assumptions"`
 }
 
-const ReconcileVersion = "reconcile-v1"
+const ReconcileVersion = "reconcile-v2"
 
 var reconcileAssumptions = []string{
 	"Actual fills for the symbol are netted flat-to-flat in timestamp order; entry and exit prices are quantity-weighted averages of the fills that built and closed each position.",
 	"Actual round trips are paired with backtest trades in chronological order by index.",
 	"Differences are actual minus expected: a positive entry diff means a higher buy price, a positive exit diff means a higher sell price.",
-	"P&L comparison is gross (exit - entry) x qty; broker charges are not part of the actual side, so net_pnl is not compared.",
+	"Gross P&L comparison is (exit - entry) x qty; net P&L comparison uses actual fill charges when the import carries charge columns (see charges_included).",
+	"Actual fill charges: a total charges column is authoritative when present; otherwise the total is the sum of the brokerage, STT/CTT, exchange transaction, stamp duty, SEBI fee and GST components.",
+	"Round-trip charges allocate each fill's charges pro-rata by quantity when a fill is split across round trips; charges on fills left in an open position are excluded from round trips.",
+	"Actual net P&L = gross P&L - allocated charges; costs diff = actual charges - expected costs; net diff = actual net P&L - expected net P&L. Without charge columns actual charges are treated as zero, so net comparison is unavailable.",
+	"total_charges_diff = actual fill charges (all fills of the symbol) - total expected costs (all run trades); component comparison measures actual fill charges against the run's modelled cost breakdown and is only meaningful when the compared fill and trade sets match.",
 	"bps = diff / expected price x 10,000; averages are quantity-weighted over matched pairs.",
 }
 
-// Reconcile compares the expected trades of a backtest run for symbol with the
-// actual fills in imp.
-func Reconcile(runID, symbol string, expected []engine.Trade, imp Import) (Report, error) {
+// Reconcile compares the expected trades and modelled costs of a backtest run
+// for symbol with the actual fills in imp.
+func Reconcile(runID, symbol string, exp Expected, imp Import) (Report, error) {
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
 		return Report{}, fmt.Errorf("%w: run_id is required", ErrInvalid)
@@ -217,6 +283,7 @@ func Reconcile(runID, symbol string, expected []engine.Trade, imp Import) (Repor
 	if symbol == "" {
 		return Report{}, fmt.Errorf("%w: run has no symbol to reconcile against", ErrInvalid)
 	}
+	expected := exp.Trades
 
 	var (
 		filtered   []Fill
@@ -237,6 +304,26 @@ func Reconcile(runID, symbol string, expected []engine.Trade, imp Import) (Repor
 	}
 	sort.Strings(otherSymbols)
 
+	var (
+		fillsWithCharges  int
+		actualFillCharges float64
+		actualBreakdown   ChargeBreakdown
+	)
+	for _, f := range filtered {
+		if f.Charges == nil {
+			continue
+		}
+		fillsWithCharges++
+		actualFillCharges += f.Charges.Total
+		actualBreakdown.Brokerage += f.Charges.Brokerage
+		actualBreakdown.STT += f.Charges.STT
+		actualBreakdown.ExchangeTxn += f.Charges.ExchangeTxn
+		actualBreakdown.StampDuty += f.Charges.StampDuty
+		actualBreakdown.SEBIFee += f.Charges.SEBIFee
+		actualBreakdown.GST += f.Charges.GST
+	}
+	chargesIncluded := fillsWithCharges > 0
+
 	trips, openQty, warnings := RoundTrips(filtered)
 	if warnings == nil {
 		warnings = []string{}
@@ -249,6 +336,12 @@ func Reconcile(runID, symbol string, expected []engine.Trade, imp Import) (Repor
 	}
 	if len(expected) == 0 {
 		warnings = append(warnings, "backtest run has no trades to reconcile")
+	}
+	switch {
+	case !chargesIncluded:
+		warnings = append(warnings, fmt.Sprintf("no charges on %s fills in import %s; actual charges and net P&L comparison are unavailable", symbol, imp.ImportID))
+	case fillsWithCharges < len(filtered):
+		warnings = append(warnings, fmt.Sprintf("%d of %d %s fill(s) have no charges; missing charges are treated as zero", len(filtered)-fillsWithCharges, len(filtered), symbol))
 	}
 
 	n := len(expected)
@@ -272,6 +365,8 @@ func Reconcile(runID, symbol string, expected []engine.Trade, imp Import) (Repor
 		Pairs:                   make([]Pair, 0, n),
 		UnmatchedExpectedTrades: []engine.Trade{},
 		UnmatchedActualTrips:    []RoundTrip{},
+		ChargesIncluded:         chargesIncluded,
+		FillsWithCharges:        fillsWithCharges,
 		Warnings:                warnings,
 		Assumptions:             append([]string(nil), reconcileAssumptions...),
 	}
@@ -283,15 +378,19 @@ func Reconcile(runID, symbol string, expected []engine.Trade, imp Import) (Repor
 		e := expected[i]
 		a := trips[i]
 		p := Pair{
-			Index:       i,
-			Expected:    e,
-			Actual:      a,
-			EntryDiff:   a.EntryPrice - e.EntryPrice,
-			ExitDiff:    a.ExitPrice - e.ExitPrice,
-			QtyDiff:     a.Qty - e.Qty,
-			GrossDiff:   a.GrossPnl - e.GrossPnl,
-			EntryTsDiff: a.EntryTs - e.EntryTs,
-			ExitTsDiff:  a.ExitTs - e.ExitTs,
+			Index:         i,
+			Expected:      e,
+			Actual:        a,
+			EntryDiff:     a.EntryPrice - e.EntryPrice,
+			ExitDiff:      a.ExitPrice - e.ExitPrice,
+			QtyDiff:       a.Qty - e.Qty,
+			GrossDiff:     a.GrossPnl - e.GrossPnl,
+			ActualCharges: a.Charges,
+			ActualNetPnl:  a.NetPnl,
+			CostsDiff:     a.Charges - e.Costs,
+			NetDiff:       a.NetPnl - e.NetPnl,
+			EntryTsDiff:   a.EntryTs - e.EntryTs,
+			ExitTsDiff:    a.ExitTs - e.ExitTs,
 		}
 		if e.EntryPrice > 0 {
 			p.EntryDiffBps = p.EntryDiff / e.EntryPrice * 10000
@@ -302,6 +401,10 @@ func Reconcile(runID, symbol string, expected []engine.Trade, imp Import) (Repor
 		rep.Pairs = append(rep.Pairs, p)
 		rep.MatchedExpectedGross += e.GrossPnl
 		rep.MatchedActualGross += a.GrossPnl
+		rep.MatchedExpectedCosts += e.Costs
+		rep.MatchedExpectedNet += e.NetPnl
+		rep.MatchedActualCharges += a.Charges
+		rep.MatchedActualNet += a.NetPnl
 		w := e.Qty
 		if w <= 0 {
 			w = a.Qty
@@ -313,28 +416,49 @@ func Reconcile(runID, symbol string, expected []engine.Trade, imp Import) (Repor
 		}
 	}
 	rep.MatchedGrossDiff = rep.MatchedActualGross - rep.MatchedExpectedGross
+	rep.MatchedCostsDiff = rep.MatchedActualCharges - rep.MatchedExpectedCosts
+	rep.MatchedNetDiff = rep.MatchedActualNet - rep.MatchedExpectedNet
 	if bpsWeight > 0 {
 		rep.AvgEntryDiffBps = entryBpsSum / bpsWeight
 		rep.AvgExitDiffBps = exitBpsSum / bpsWeight
 	}
 
 	for _, e := range expected[n:] {
-		rep.TotalExpectedGross += e.GrossPnl
 		rep.UnmatchedExpectedTrades = append(rep.UnmatchedExpectedTrades, e)
 	}
 	for _, a := range trips[n:] {
-		rep.TotalActualGross += a.GrossPnl
 		rep.UnmatchedActualTrips = append(rep.UnmatchedActualTrips, a)
 	}
-	rep.TotalExpectedGross += rep.MatchedExpectedGross
-	rep.TotalActualGross += rep.MatchedActualGross
+	for _, e := range expected {
+		rep.TotalExpectedGross += e.GrossPnl
+		rep.TotalExpectedCosts += e.Costs
+		rep.TotalExpectedNet += e.NetPnl
+	}
+	for _, a := range trips {
+		rep.TotalActualGross += a.GrossPnl
+		rep.TotalActualCharges += a.Charges
+		rep.TotalActualNet += a.NetPnl
+	}
 	rep.TotalGrossDiff = rep.TotalActualGross - rep.TotalExpectedGross
+	rep.TotalNetDiff = rep.TotalActualNet - rep.TotalExpectedNet
+
+	if chargesIncluded {
+		rep.ActualFillCharges = actualFillCharges
+		actualBreakdown.Total = actualFillCharges
+		rep.ActualChargeBreakdown = &actualBreakdown
+		rb := exp.CostBreakdown
+		rep.RunCostBreakdown = &rb
+		rep.TotalChargesDiff = rep.ActualFillCharges - rep.TotalExpectedCosts
+	}
 
 	if rep.UnmatchedExpected > 0 {
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d expected trade(s) have no actual round trip", rep.UnmatchedExpected))
 	}
 	if rep.UnmatchedActual > 0 {
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d actual round trip(s) have no expected backtest trade", rep.UnmatchedActual))
+	}
+	if chargesIncluded && (rep.UnmatchedExpected > 0 || rep.UnmatchedActual > 0 || rep.OpenQty > 0) {
+		rep.Warnings = append(rep.Warnings, "charge comparison covers all fills and trades, not only matched pairs (unmatched trades or open positions present)")
 	}
 	return rep, nil
 }

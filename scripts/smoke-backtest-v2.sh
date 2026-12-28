@@ -282,6 +282,29 @@ json.dump({"run_id": sys.argv[2], "import_id": sys.argv[3]}, open(sys.argv[1], "
 PY
 post /api/v1/reconcile req_reconcile.json res_reconcile.json
 
+# 6b2) broker tradebook carrying charges + net P&L reconciliation against run 1
+python3 - "$DATA/run1_persisted.json" "$DATA/tradebook_charges.csv" <<'PY'
+import json, sys
+run = json.load(open(sys.argv[1]))
+t = run["report"]["trades"][0]
+lines = ["symbol,trade_type,quantity,price,trade_id,order_id,order_execution_time,brokerage,stt,exchange_charges,stamp_duty,sebi_fee,gst,total_charges"]
+lines.append(f"SIMNIFTY,buy,{t['qty']},{t['entry_price'] + 1},T1,O1,{t['entry_ts']},5,0,2,1,0.1,1.26,9.36")
+lines.append(f"SIMNIFTY,sell,{t['qty']},{t['exit_price'] - 0.25},T2,O2,{t['exit_ts']},5,7,2,0,0.1,1.26,15.36")
+lines.append(f"SIMNIFTY,buy,{t['qty']},{t['entry_price'] + 1},T1,O1,{t['entry_ts']},5,0,2,1,0.1,1.26,9.36")
+lines.append("TCS,buy,1,3800,T3,O3,1777261500,,,,,,,")
+open(sys.argv[2], "w").write("\n".join(lines) + "\n")
+PY
+curl -sS -o "$DATA/tb_import_charges.json" -w '%{http_code}' -X POST \
+  "$BASE/api/v1/tradebooks?source=smoke-broker&file_name=tradebook_charges.csv" \
+  -H 'Content-Type: text/csv' --data-binary @"$DATA/tradebook_charges.csv" > "$DATA/tb_import_charges.json.status"
+TB2_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["import_id"])' "$DATA/tb_import_charges.json")
+get "/api/v1/tradebooks/$TB2_ID" tb_get_charges.json
+python3 - "$DATA/req_reconcile_charges.json" "$RUN1" "$TB2_ID" <<'PY'
+import json, sys
+json.dump({"run_id": sys.argv[2], "import_id": sys.argv[3]}, open(sys.argv[1], "w"))
+PY
+post /api/v1/reconcile req_reconcile_charges.json res_reconcile_charges.json
+
 # 6c) regime attribution for run 1 (re-runs the regime classifier on the stored bars)
 get "/api/v1/backtests/$RUN1/attribution" run1_attribution.json
 get "/api/v1/backtests/does-not-exist/attribution" attr_missing.json
@@ -549,12 +572,12 @@ tb_run = load("run1_persisted.json"); tb_t0 = tb_run["report"]["trades"][0]
 tbrep = load("res_reconcile.json")
 tb_exp_gross = sum(t["gross_pnl"] for t in tb_run["report"]["trades"])
 tb_act_gross = ((tb_t0["exit_price"] - 0.25) - (tb_t0["entry_price"] + 1)) * tb_t0["qty"]
-check("tb.reconcile_status", status("res_reconcile.json") == 200 and tbrep.get("version") == "reconcile-v1"
+check("tb.reconcile_status", status("res_reconcile.json") == 200 and tbrep.get("version") == "reconcile-v2"
       and tbrep.get("symbol") == "SIMNIFTY" and tbrep.get("matched") == 1
       and tbrep.get("expected_trades") == len(tb_run["report"]["trades"])
       and tbrep.get("actual_trades") == 1 and tbrep.get("actual_fills") == 2
       and tbrep.get("other_symbol_fills") == 1 and tbrep.get("other_symbols") == ["TCS"]
-      and tbrep.get("open_qty") == 0 and len(tbrep.get("assumptions", [])) >= 4, str(tbrep)[:400])
+      and tbrep.get("open_qty") == 0 and len(tbrep.get("assumptions", [])) >= 9, str(tbrep)[:400])
 tbp0 = tbrep["pairs"][0]
 check("tb.reconcile_pair", close(tbp0["entry_diff"], 1.0) and close(tbp0["exit_diff"], -0.25)
       and close(tbp0["entry_diff_bps"], 10000.0 / tb_t0["entry_price"])
@@ -565,9 +588,66 @@ check("tb.reconcile_totals", close(tbrep["total_expected_gross"], tb_exp_gross)
       and close(tbrep["total_gross_diff"], tb_act_gross - tb_exp_gross)
       and tbrep.get("unmatched_expected") == len(tb_run["report"]["trades"]) - 1
       and tbrep.get("unmatched_actual") == 0, str(tbrep)[:300])
+check("tb.reconcile_no_charges", tbrep.get("charges_included") is False
+      and tbrep.get("fills_with_charges") == 0 and close(tbrep.get("actual_fill_charges", -1), 0)
+      and close(tbrep.get("total_expected_costs", -1), sum(t["costs"] for t in tb_run["report"]["trades"]))
+      and close(tbrep.get("total_actual_charges", -1), 0)
+      and close(tbrep.get("total_actual_net", 999), tb_act_gross)
+      and "actual_charge_breakdown" not in tbrep
+      and any("no charges on" in w for w in tbrep.get("warnings", [])), str(tbrep)[:400])
 audit_tb = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
 check("tb.audit", '"action":"tradebook_imported"' in audit_tb and tbimp["import_id"] in audit_tb
       and '"action":"fills_reconciled"' in audit_tb and tb_run["id"] in audit_tb)
+
+# broker tradebook import carrying charges + net P&L reconciliation
+tb2 = load("tb_import_charges.json")
+check("tb2.import_charges", status("tb_import_charges.json") == 200
+      and tb2.get("charges_included") is True and close(tb2.get("total_charges", -1), 24.72)
+      and tb2.get("rows") == 4 and tb2.get("accepted") == 3 and tb2.get("duplicates") == 1
+      and len(tb2.get("fills", [])) == 3
+      and close(tb2["fills"][0].get("charges", {}).get("total", -1), 9.36)
+      and close(tb2["fills"][0].get("charges", {}).get("brokerage", -1), 5)
+      and tb2["fills"][2].get("charges") is None, str(tb2)[:400])
+tb2get = load("tb_get_charges.json")
+check("tb2.get_charges", status("tb_get_charges.json") == 200 and tb2get.get("charges_included") is True
+      and close(tb2get.get("total_charges", -1), 24.72)
+      and close(tb2get["fills"][1].get("charges", {}).get("stt", -1), 7)
+      and close(tb2get["fills"][1].get("charges", {}).get("total", -1), 15.36), str(tb2get)[:300])
+tb2rep = load("res_reconcile_charges.json")
+tb_cb = tb_run["report"]["cost_breakdown"]
+tb_costs = sum(t["costs"] for t in tb_run["report"]["trades"])
+tb_exp_net = sum(t["net_pnl"] for t in tb_run["report"]["trades"])
+tb2_act_net = tb_act_gross - 24.72
+check("tb2.reconcile_status", status("res_reconcile_charges.json") == 200 and tb2rep.get("version") == "reconcile-v2"
+      and tb2rep.get("charges_included") is True and tb2rep.get("fills_with_charges") == 2
+      and close(tb2rep.get("actual_fill_charges", -1), 24.72)
+      and close(tb2rep.get("total_actual_charges", -1), 24.72)
+      and close(tb2rep.get("total_expected_costs", -1), tb_costs)
+      and close(tb2rep.get("total_charges_diff", 999), 24.72 - tb_costs)
+      and close(tb2rep.get("total_expected_net", 999), tb_exp_net)
+      and close(tb2rep.get("total_actual_net", 999), tb2_act_net)
+      and close(tb2rep.get("total_net_diff", 999), tb2_act_net - tb_exp_net)
+      and tb2rep.get("matched") == 1, str(tb2rep)[:400])
+tb2p0 = tb2rep["pairs"][0]
+check("tb2.reconcile_pair_net", close(tb2p0.get("actual_charges", -1), 24.72)
+      and close(tb2p0.get("actual_net_pnl", 999), tb_act_gross - 24.72)
+      and close(tb2p0.get("costs_diff", 999), 24.72 - tb_t0["costs"])
+      and close(tb2p0.get("net_diff", 999), (tb_act_gross - 24.72) - tb_t0["net_pnl"])
+      and close(tb2p0["actual"].get("charges", -1), 24.72)
+      and close(tb2rep.get("matched_actual_charges", -1), 24.72)
+      and close(tb2rep.get("matched_costs_diff", 999), 24.72 - tb_t0["costs"])
+      and close(tb2rep.get("matched_net_diff", 999), (tb_act_gross - 24.72) - tb_t0["net_pnl"]), str(tb2p0)[:300])
+tb2ab = tb2rep.get("actual_charge_breakdown", {})
+tb2rb = tb2rep.get("run_cost_breakdown", {})
+check("tb2.reconcile_breakdown", close(tb2ab.get("brokerage", -1), 10) and close(tb2ab.get("stt", -1), 7)
+      and close(tb2ab.get("exchange_txn", -1), 4) and close(tb2ab.get("stamp_duty", -1), 1)
+      and close(tb2ab.get("sebi_fee", -1), 0.2) and close(tb2ab.get("gst", -1), 2.52)
+      and close(tb2ab.get("total", -1), 24.72)
+      and all(close(tb2rb.get(k, -1), tb_cb[k]) for k in ("brokerage", "stt", "exchange_txn", "stamp_duty", "sebi_fee", "gst")), str(tb2ab)[:300])
+check("tb2.reconcile_warnings", not any("no charges on" in w for w in tb2rep.get("warnings", []))
+      and not any("have no charges" in w for w in tb2rep.get("warnings", [])), str(tb2rep.get("warnings"))[:300])
+audit_tb2 = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
+check("tb2.audit", '"action":"fills_reconciled"' in audit_tb2 and "charges=true" in audit_tb2)
 
 # regime attribution for run 1
 att = load("run1_attribution.json")

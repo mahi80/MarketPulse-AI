@@ -7,8 +7,9 @@ import {
   type ReactNode,
 } from "react";
 import { api, errorMessage } from "../api";
-import { fmtDateTime, fmtNum, fmtSigned, fmtTs } from "../format";
+import { fmtDateTime, fmtNum, fmtSigned, fmtTs, inr } from "../format";
 import type {
+  ChargeBreakdown,
   ReconcilePair,
   ReconcileReport,
   RunSummary,
@@ -18,6 +19,18 @@ import type {
 
 /** Fills shown in the import viewer; larger tradebooks still reconcile in full. */
 const MAX_FILL_ROWS = 200;
+
+function chargeTitle(c: ChargeBreakdown): string {
+  return [
+    `brokerage ${fmtNum(c.brokerage)}`,
+    `STT/CTT ${fmtNum(c.stt)}`,
+    `exchange ${fmtNum(c.exchange_txn)}`,
+    `stamp ${fmtNum(c.stamp_duty)}`,
+    `SEBI ${fmtNum(c.sebi_fee)}`,
+    `GST ${fmtNum(c.gst)}`,
+    `total ${fmtNum(c.total)}`,
+  ].join(" · ");
+}
 
 function Stat({
   label,
@@ -78,6 +91,13 @@ export function TradebookImportView({ imp }: { imp: TradebookImport }) {
         />
         <Stat label="First fill" value={fmtTs(imp.first_ts)} sub="IST" />
         <Stat label="Last fill" value={fmtTs(imp.last_ts)} sub="IST" />
+        {imp.charges_included ? (
+          <Stat
+            label="Charges"
+            value={inr(imp.total_charges)}
+            sub={`${imp.fills.filter((f) => f.charges).length} of ${imp.fills.length} fills carry charges`}
+          />
+        ) : null}
       </div>
 
       {imp.symbols.length > 0 ? (
@@ -105,6 +125,7 @@ export function TradebookImportView({ imp }: { imp: TradebookImport }) {
                   <th>Side</th>
                   <th className="num">Qty</th>
                   <th className="num">Price</th>
+                  {imp.charges_included ? <th className="num">Charges</th> : null}
                   <th>Order id</th>
                   <th>Trade id</th>
                   <th>Exchange</th>
@@ -123,6 +144,14 @@ export function TradebookImportView({ imp }: { imp: TradebookImport }) {
                     </td>
                     <td className="num">{fmtNum(f.qty, 0)}</td>
                     <td className="num">{fmtNum(f.price)}</td>
+                    {imp.charges_included ? (
+                      <td
+                        className="num"
+                        title={f.charges ? chargeTitle(f.charges) : "no charges on this fill"}
+                      >
+                        {f.charges ? fmtNum(f.charges.total) : "—"}
+                      </td>
+                    ) : null}
                     <td className="mono">{f.order_id || "—"}</td>
                     <td className="mono">{f.trade_id || "—"}</td>
                     <td>{f.exchange || "—"}</td>
@@ -136,6 +165,7 @@ export function TradebookImportView({ imp }: { imp: TradebookImport }) {
                 ? ` · showing first ${shown.length}`
                 : ""}{" "}
               · timestamps in IST
+              {imp.charges_included ? ` · charges total ${fmtNum(imp.total_charges)}` : ""}
             </div>
           </div>
         )}
@@ -144,7 +174,7 @@ export function TradebookImportView({ imp }: { imp: TradebookImport }) {
   );
 }
 
-function PairRow({ p }: { p: ReconcilePair }) {
+function PairRow({ p, chargesIncluded }: { p: ReconcilePair; chargesIncluded: boolean }) {
   return (
     <tr>
       <td className="muted">{p.index + 1}</td>
@@ -177,6 +207,22 @@ function PairRow({ p }: { p: ReconcilePair }) {
       <td className={`num ${p.gross_diff >= 0 ? "pos" : "neg"}`}>
         {fmtSigned(p.gross_diff)}
       </td>
+      {chargesIncluded ? (
+        <>
+          <td
+            className={`num ${p.costs_diff <= 0 ? "pos" : "neg"}`}
+            title={`actual charges ${fmtNum(p.actual_charges)} − expected costs ${fmtNum(p.expected.costs)}`}
+          >
+            {fmtSigned(p.costs_diff)}
+          </td>
+          <td
+            className={`num ${p.net_diff >= 0 ? "pos" : "neg"}`}
+            title={`actual net ${fmtSigned(p.actual_net_pnl)} − expected net ${fmtSigned(p.expected.net_pnl)}`}
+          >
+            {fmtSigned(p.net_diff)}
+          </td>
+        </>
+      ) : null}
       <td className="num muted">
         {fmtSigned(p.entry_ts_diff, 0)} / {fmtSigned(p.exit_ts_diff, 0)}
       </td>
@@ -197,6 +243,19 @@ export function ReconcileReportView({ report }: { report: ReconcileReport }) {
         ? { cls: "up", label: "fully matched" }
         : { cls: "warn", label: "partial match" };
   const unmatched = report.unmatched_expected + report.unmatched_actual;
+  const ab = report.charges_included ? report.actual_charge_breakdown : undefined;
+  const rb = report.charges_included ? report.run_cost_breakdown : undefined;
+  const chargeRows =
+    ab && rb
+      ? [
+          { label: "Brokerage", expected: rb.brokerage, actual: ab.brokerage },
+          { label: "STT / CTT", expected: rb.stt, actual: ab.stt },
+          { label: "Exchange txn", expected: rb.exchange_txn, actual: ab.exchange_txn },
+          { label: "Stamp duty", expected: rb.stamp_duty, actual: ab.stamp_duty },
+          { label: "SEBI fee", expected: rb.sebi_fee, actual: ab.sebi_fee },
+          { label: "GST", expected: rb.gst, actual: ab.gst },
+        ]
+      : null;
 
   return (
     <section className="panel">
@@ -244,6 +303,21 @@ export function ReconcileReportView({ report }: { report: ReconcileReport }) {
           sub={`${fmtSigned(report.total_actual_gross)} vs ${fmtSigned(report.total_expected_gross)}`}
           tone={report.total_gross_diff >= 0 ? "up" : "down"}
         />
+        {report.charges_included ? (
+          <>
+            <Stat
+              label="Net diff (matched)"
+              value={fmtSigned(report.matched_net_diff)}
+              sub={`${fmtSigned(report.matched_actual_net)} vs ${fmtSigned(report.matched_expected_net)}`}
+              tone={report.matched_net_diff >= 0 ? "up" : "down"}
+            />
+            <Stat
+              label="Total charges diff"
+              value={fmtSigned(report.total_charges_diff)}
+              sub={`${fmtNum(report.total_actual_charges)} actual vs ${fmtNum(report.total_expected_costs)} modelled`}
+            />
+          </>
+        ) : null}
         <Stat
           label="Open qty"
           value={fmtNum(report.open_qty, 2)}
@@ -292,6 +366,22 @@ export function ReconcileReportView({ report }: { report: ReconcileReport }) {
                   <th className="num" title="actual gross P&L − expected gross P&L">
                     Gross Δ
                   </th>
+                  {report.charges_included ? (
+                    <>
+                      <th
+                        className="num"
+                        title="actual allocated fill charges − expected modelled costs"
+                      >
+                        Costs Δ
+                      </th>
+                      <th
+                        className="num"
+                        title="actual net P&L (gross − charges) − expected net P&L"
+                      >
+                        Net Δ
+                      </th>
+                    </>
+                  ) : null}
                   <th className="num" title="actual minus expected, seconds">
                     Entry / exit Δ (s)
                   </th>
@@ -299,15 +389,15 @@ export function ReconcileReportView({ report }: { report: ReconcileReport }) {
               </thead>
               <tbody>
                 {report.pairs.map((p) => (
-                  <PairRow key={p.index} p={p} />
+                  <PairRow key={p.index} p={p} chargesIncluded={report.charges_included} />
                 ))}
               </tbody>
             </table>
             <div className="table-foot muted">
-              Differences are actual − expected. Expected gross{" "}
-              {fmtSigned(report.matched_expected_gross)} · Actual gross{" "}
-              {fmtSigned(report.matched_actual_gross)} · Δ{" "}
-              {fmtSigned(report.matched_gross_diff)} (matched pairs only)
+              {`Differences are actual − expected. Expected gross ${fmtSigned(report.matched_expected_gross)} · Actual gross ${fmtSigned(report.matched_actual_gross)} · Δ ${fmtSigned(report.matched_gross_diff)} (matched pairs only)`}
+              {report.charges_included
+                ? ` · Net: expected ${fmtSigned(report.matched_expected_net)} · actual ${fmtSigned(report.matched_actual_net)} · Δ ${fmtSigned(report.matched_net_diff)}`
+                : ""}
             </div>
           </div>
         )}
@@ -368,6 +458,12 @@ export function ReconcileReportView({ report }: { report: ReconcileReport }) {
                   <th className="num">Exit px</th>
                   <th className="num">Qty</th>
                   <th className="num">Gross</th>
+                  {report.charges_included ? (
+                    <>
+                      <th className="num">Charges</th>
+                      <th className="num">Net</th>
+                    </>
+                  ) : null}
                   <th className="num">Fills (in/out)</th>
                 </tr>
               </thead>
@@ -388,6 +484,14 @@ export function ReconcileReportView({ report }: { report: ReconcileReport }) {
                     <td className={`num ${t.gross_pnl >= 0 ? "pos" : "neg"}`}>
                       {fmtSigned(t.gross_pnl)}
                     </td>
+                    {report.charges_included ? (
+                      <>
+                        <td className="num">{fmtNum(t.charges)}</td>
+                        <td className={`num ${t.net_pnl >= 0 ? "pos" : "neg"}`}>
+                          {fmtSigned(t.net_pnl)}
+                        </td>
+                      </>
+                    ) : null}
                     <td className="num muted">
                       {t.entry_fills} / {t.exit_fills}
                     </td>
@@ -415,8 +519,83 @@ export function ReconcileReportView({ report }: { report: ReconcileReport }) {
               : ""}
           </Metric>
           <Metric k="Open qty">{fmtNum(report.open_qty, 2)}</Metric>
+          {report.charges_included ? (
+            <>
+              <Metric k="Expected costs">{fmtNum(report.total_expected_costs)}</Metric>
+              <Metric k="Actual charges">{fmtNum(report.total_actual_charges)}</Metric>
+              <Metric k="Total charges diff">{fmtSigned(report.total_charges_diff)}</Metric>
+              <Metric k="Expected net">{fmtSigned(report.total_expected_net)}</Metric>
+              <Metric k="Actual net">{fmtSigned(report.total_actual_net)}</Metric>
+              <Metric k="Total net diff">{fmtSigned(report.total_net_diff)}</Metric>
+              <Metric k="Matched net diff">{fmtSigned(report.matched_net_diff)}</Metric>
+            </>
+          ) : null}
         </div>
+        {!report.charges_included ? (
+          <p className="hint">
+            {`No charge columns on ${report.symbol} fills in this import: actual charges are treated as zero and net P&L comparison is unavailable.`}
+          </p>
+        ) : null}
       </div>
+
+      {report.charges_included && ab && rb && chargeRows ? (
+        <div className="quality-section">
+          <h3 className="quality-h">Charges &amp; net P&amp;L</h3>
+          <div className="report-kv">
+            <Metric k="Fills with charges">
+              {`${report.fills_with_charges} of ${report.actual_fills}`}
+            </Metric>
+            <Metric k="Actual fill charges">{fmtNum(report.actual_fill_charges)}</Metric>
+            <Metric k="Expected costs">{fmtNum(report.total_expected_costs)}</Metric>
+            <Metric k="Total charges diff">{fmtSigned(report.total_charges_diff)}</Metric>
+            <Metric k="Expected net">{fmtSigned(report.total_expected_net)}</Metric>
+            <Metric k="Actual net">{fmtSigned(report.total_actual_net)}</Metric>
+            <Metric k="Total net diff">{fmtSigned(report.total_net_diff)}</Metric>
+            <Metric k="Matched costs diff">{fmtSigned(report.matched_costs_diff)}</Metric>
+            <Metric k="Matched net diff">{fmtSigned(report.matched_net_diff)}</Metric>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Charge component</th>
+                  <th className="num">Modelled (run)</th>
+                  <th className="num">Actual (fills)</th>
+                  <th className="num">Δ</th>
+                </tr>
+              </thead>
+              <tbody>
+                {chargeRows.map((row) => {
+                  const diff = row.actual - row.expected;
+                  return (
+                    <tr key={row.label}>
+                      <td>{row.label}</td>
+                      <td className="num">{fmtNum(row.expected)}</td>
+                      <td className="num">{fmtNum(row.actual)}</td>
+                      <td className={`num ${diff <= 0 ? "pos" : "neg"}`}>
+                        {fmtSigned(diff)}
+                      </td>
+                    </tr>
+                  );
+                })}
+                <tr>
+                  <td className="strong">Total</td>
+                  <td className="num">{fmtNum(report.total_expected_costs)}</td>
+                  <td className="num">{fmtNum(ab.total)}</td>
+                  <td
+                    className={`num ${report.total_charges_diff <= 0 ? "pos" : "neg"}`}
+                  >
+                    {fmtSigned(report.total_charges_diff)}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div className="table-foot muted">
+              {`Actual charges sum every fill of ${report.symbol} in this import; modelled costs come from the run report over all run trades. Component deltas are actual − modelled and are only comparable when the fill and trade sets match.`}
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {report.assumptions.length > 0 ? (
         <div className="quality-section">
@@ -608,8 +787,11 @@ export function ReconcilePanel() {
             </div>
             <p className="hint">
               Required columns: symbol, side (buy/sell), quantity, price, timestamp.
-              Optional: trade_id, order_id, exchange. Timestamps accept epoch,
-              RFC3339 and naive IST forms. Imports are stored as immutable JSON under{" "}
+              Optional: trade_id, order_id, exchange, and charge columns (brokerage, STT/CTT,
+              exchange charges, stamp duty, SEBI fee, GST, total charges) under common Indian
+              broker header names. When a total charges column is present it wins; otherwise
+              the total is the sum of the components. Timestamps accept epoch, RFC3339 and
+              naive IST forms. Imports are stored as immutable JSON under{" "}
               <code>DATA_DIR/tradebooks/</code>.
             </p>
           </form>
@@ -752,8 +934,10 @@ export function ReconcilePanel() {
               Fills for the run's symbol are netted flat-to-flat in timestamp order
               (quantity-weighted entry/exit, flip and open-position handling) and paired
               positionally with the run's trades. Diffs are actual − expected; bps = diff
-              / expected price × 10,000. P&amp;L comparison is gross; broker charges are
-              not on the actual side.
+              / expected price × 10,000. When the import carries charge columns, fill
+              charges are allocated pro-rata to each round trip and actual costs and net
+              P&amp;L are compared with the run's modelled costs; otherwise the report
+              states that the net comparison is unavailable.
             </p>
           </form>
         </section>

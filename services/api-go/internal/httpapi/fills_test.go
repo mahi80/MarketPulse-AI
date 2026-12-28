@@ -182,3 +182,91 @@ func TestTradebookImportTooLarge(t *testing.T) {
 		t.Fatalf("oversized body status = %d", rec.Code)
 	}
 }
+
+func TestReconcileWithChargeColumns(t *testing.T) {
+	s, _ := serverWithBacktester(t, nil)
+	h := s.Handler()
+	ist := time.FixedZone("IST", 19800)
+	entryTs := time.Date(2026, 4, 27, 9, 20, 5, 0, ist).Unix()
+	exitTs := time.Date(2026, 4, 27, 15, 20, 5, 0, ist).Unix()
+
+	csv := "symbol,trade_type,quantity,price,trade_id,order_execution_time,brokerage,stt,exchange_charges,stamp_duty,sebi_fee,gst,total_charges\n" +
+		"RELIANCE,buy,10,101,T1,2026-04-27 09:20:05,5,0,2,1,0.1,1.26,9.36\n" +
+		"RELIANCE,sell,10,105.5,T2,2026-04-27 15:20:05,5,7,2,0,0.1,1.26,15.36\n"
+	rec := postCSV(t, h, "/api/v1/tradebooks?source=zerodha", csv)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import status = %d body %s", rec.Code, rec.Body.String())
+	}
+	var imp fills.Import
+	if err := json.Unmarshal(rec.Body.Bytes(), &imp); err != nil {
+		t.Fatalf("decode import: %v", err)
+	}
+	if !imp.ChargesIncluded || imp.TotalCharges != 24.72 || imp.Fills[0].Charges == nil || imp.Fills[0].Charges.Total != 9.36 {
+		t.Fatalf("import charges = %+v", imp)
+	}
+
+	if err := s.runs.Save(&runs.Run{
+		ID:       "run-rec-charges",
+		Symbol:   "RELIANCE",
+		Bars:     8,
+		Strategy: engine.StrategySpec{Type: "buy_and_hold"},
+		Report: &engine.Report{
+			TotalCosts:    20,
+			CostBreakdown: engine.CostBreakdown{Brokerage: 10, STT: 5, ExchangeTxn: 4, StampDuty: 1, SEBIFee: 0.2, GST: 2.8},
+			Trades: []engine.Trade{{
+				EntryTs: entryTs, EntryPrice: 100, ExitTs: exitTs, ExitPrice: 105,
+				Qty: 10, GrossPnl: 50, Costs: 20, EntryCost: 9, ExitCost: 11, NetPnl: 30,
+			}},
+		},
+	}); err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+
+	rec = sendJSON(t, h, http.MethodPost, "/api/v1/reconcile", map[string]any{
+		"run_id": "run-rec-charges", "import_id": imp.ImportID,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reconcile status = %d body %s", rec.Code, rec.Body.String())
+	}
+	// Check the JSON wire shape, not just the Go struct.
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode raw: %v", err)
+	}
+	if raw["version"] != "reconcile-v2" || raw["charges_included"] != true {
+		t.Fatalf("raw header = %v / %v", raw["version"], raw["charges_included"])
+	}
+	var rep fills.Report
+	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	p := rep.Pairs[0]
+	closeTo := func(got, want float64) bool {
+		d := got - want
+		return d < 1e-9 && d > -1e-9
+	}
+	if !closeTo(p.ActualCharges, 24.72) || !closeTo(p.ActualNetPnl, 20.28) || !closeTo(p.CostsDiff, 4.72) || !closeTo(p.NetDiff, -9.72) {
+		t.Fatalf("pair charges = %+v", p)
+	}
+	if !closeTo(rep.TotalExpectedCosts, 20) || !closeTo(rep.TotalExpectedNet, 30) || !closeTo(rep.TotalActualCharges, 24.72) || !closeTo(rep.TotalActualNet, 20.28) ||
+		!closeTo(rep.TotalNetDiff, -9.72) || !closeTo(rep.MatchedCostsDiff, 4.72) || !closeTo(rep.MatchedNetDiff, -9.72) || !closeTo(rep.TotalChargesDiff, 4.72) {
+		t.Fatalf("charge totals = %+v", rep)
+	}
+	if rep.FillsWithCharges != 2 || !closeTo(rep.ActualFillCharges, 24.72) || rep.ActualChargeBreakdown == nil || rep.RunCostBreakdown == nil {
+		t.Fatalf("charge breakdowns = %+v", rep)
+	}
+	if !closeTo(rep.ActualChargeBreakdown.Brokerage, 10) || !closeTo(rep.ActualChargeBreakdown.STT, 7) || !closeTo(rep.ActualChargeBreakdown.Total, 24.72) {
+		t.Fatalf("actual breakdown = %+v", rep.ActualChargeBreakdown)
+	}
+	if !closeTo(rep.RunCostBreakdown.Brokerage, 10) || !closeTo(rep.RunCostBreakdown.STT, 5) {
+		t.Fatalf("run breakdown = %+v", rep.RunCostBreakdown)
+	}
+	for _, key := range []string{"actual_charge_breakdown", "run_cost_breakdown", "matched_net_diff", "total_charges_diff"} {
+		if _, ok := raw[key]; !ok {
+			t.Fatalf("response JSON missing %q", key)
+		}
+	}
+	if _, ok := raw["pairs"].([]any)[0].(map[string]any)["actual_net_pnl"]; !ok {
+		t.Fatalf("pair JSON missing actual_net_pnl")
+	}
+}

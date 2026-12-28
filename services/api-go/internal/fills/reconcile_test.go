@@ -126,7 +126,7 @@ func TestReconcilePairsTradesAndComputesDiffs(t *testing.T) {
 		fill(800, "RELIANCE", "sell", 2, 55),
 	}
 	imp := Import{ImportID: "tb-20260427T160000Z-11223344", Fills: fills}
-	rep, err := Reconcile("run-1", "reliance", expected, imp)
+	rep, err := Reconcile("run-1", "reliance", Expected{Trades: expected}, imp)
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestReconcileNoFillsForSymbolAndOpenPosition(t *testing.T) {
 	expected := []engine.Trade{{EntryTs: 100, EntryPrice: 100, ExitTs: 200, ExitPrice: 105, Qty: 10, GrossPnl: 50}}
 
 	// Import has only another symbol: no actual trades, one unmatched expected.
-	rep, err := Reconcile("run-2", "RELIANCE", expected, Import{
+	rep, err := Reconcile("run-2", "RELIANCE", Expected{Trades: expected}, Import{
 		ImportID: "tb-20260427T160000Z-11223344",
 		Fills:    []Fill{fill(1, "TCS", "buy", 1, 10), fill(2, "TCS", "sell", 1, 11)},
 	})
@@ -218,7 +218,7 @@ func TestReconcileNoFillsForSymbolAndOpenPosition(t *testing.T) {
 	}
 
 	// Open actual position is reported, never treated as a completed trade.
-	rep, err = Reconcile("run-3", "RELIANCE", expected, Import{
+	rep, err = Reconcile("run-3", "RELIANCE", Expected{Trades: expected}, Import{
 		ImportID: "tb-20260427T160000Z-11223344",
 		Fills:    []Fill{fill(1, "RELIANCE", "buy", 10, 100)},
 	})
@@ -234,7 +234,7 @@ func TestReconcileNoFillsForSymbolAndOpenPosition(t *testing.T) {
 }
 
 func TestReconcileNoExpectedTrades(t *testing.T) {
-	rep, err := Reconcile("run-4", "RELIANCE", nil, Import{
+	rep, err := Reconcile("run-4", "RELIANCE", Expected{}, Import{
 		ImportID: "tb-20260427T160000Z-11223344",
 		Fills:    []Fill{fill(1, "RELIANCE", "buy", 1, 100), fill(2, "RELIANCE", "sell", 1, 101)},
 	})
@@ -251,10 +251,186 @@ func TestReconcileNoExpectedTrades(t *testing.T) {
 }
 
 func TestReconcileValidation(t *testing.T) {
-	if _, err := Reconcile("", "RELIANCE", nil, Import{}); !errors.Is(err, ErrInvalid) {
+	if _, err := Reconcile("", "RELIANCE", Expected{}, Import{}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("empty run id error = %v", err)
 	}
-	if _, err := Reconcile("run-1", " ", nil, Import{}); !errors.Is(err, ErrInvalid) {
+	if _, err := Reconcile("run-1", " ", Expected{}, Import{}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("empty symbol error = %v", err)
 	}
+}
+
+func charged(ts int64, sym, side string, qty, price, charge float64) Fill {
+	f := fill(ts, sym, side, qty, price)
+	f.Charges = &ChargeBreakdown{Total: charge}
+	return f
+}
+
+func TestRoundTripsAllocateChargesProRata(t *testing.T) {
+	// Flip: the sell charge splits pro-rata by quantity across the closed long
+	// (10/15) and the new short (5/15).
+	trips, openQty, warnings := RoundTrips([]Fill{
+		charged(10, "TCS", "buy", 10, 100, 30),
+		charged(20, "TCS", "sell", 15, 110, 60),
+		charged(30, "TCS", "buy", 5, 105, 15),
+	})
+	if openQty != 0 || len(warnings) != 0 || len(trips) != 2 {
+		t.Fatalf("trips=%d openQty=%v warnings=%v", len(trips), openQty, warnings)
+	}
+	approx(t, "trip0 charges", trips[0].Charges, 70, 1e-9)
+	approx(t, "trip0 net", trips[0].NetPnl, 30, 1e-9)
+	approx(t, "trip1 charges", trips[1].Charges, 35, 1e-9)
+	approx(t, "trip1 net", trips[1].NetPnl, -10, 1e-9)
+
+	// Partial exit across two fills stays one round trip and sums all charges.
+	trips, _, _ = RoundTrips([]Fill{
+		charged(10, "INFY", "buy", 10, 100, 10),
+		charged(20, "INFY", "sell", 4, 105, 4),
+		charged(30, "INFY", "sell", 6, 110, 6),
+	})
+	if len(trips) != 1 {
+		t.Fatalf("trips = %d, want 1", len(trips))
+	}
+	approx(t, "split trip charges", trips[0].Charges, 20, 1e-9)
+	approx(t, "split trip gross", trips[0].GrossPnl, 80, 1e-9)
+	approx(t, "split trip net", trips[0].NetPnl, 60, 1e-9)
+
+	// Open position: charges stay out of round trips (there are none).
+	trips, openQty, _ = RoundTrips([]Fill{
+		charged(10, "NIFTY", "buy", 10, 100, 20),
+		charged(20, "NIFTY", "sell", 4, 105, 8),
+	})
+	if len(trips) != 0 || openQty != 6 {
+		t.Fatalf("trips=%d openQty=%v", len(trips), openQty)
+	}
+
+	// No charges: zero charges and net equals gross.
+	trips, _, _ = RoundTrips([]Fill{fill(10, "X", "buy", 2, 10), fill(20, "X", "sell", 2, 12)})
+	if trips[0].Charges != 0 || trips[0].NetPnl != trips[0].GrossPnl {
+		t.Fatalf("unCharged trip = %+v", trips[0])
+	}
+}
+
+func TestReconcileComparesChargesAndNet(t *testing.T) {
+	expected := []engine.Trade{
+		{EntryTs: 100, EntryPrice: 100, ExitTs: 200, ExitPrice: 105, Qty: 10, GrossPnl: 50, Costs: 20, NetPnl: 30},
+		{EntryTs: 300, EntryPrice: 200, ExitTs: 400, ExitPrice: 190, Qty: 5, GrossPnl: -50, Costs: 12, NetPnl: -62},
+	}
+	chg := func(b, s, e, st, se, g float64) *ChargeBreakdown {
+		return &ChargeBreakdown{Brokerage: b, STT: s, ExchangeTxn: e, StampDuty: st, SEBIFee: se, GST: g, Total: b + s + e + st + se + g}
+	}
+	fills := []Fill{
+		{Ts: 110, Symbol: "RELIANCE", Side: "buy", Qty: 10, Price: 101, Charges: chg(5, 0, 2, 1, 0.1, 1.26)},
+		{Ts: 205, Symbol: "RELIANCE", Side: "sell", Qty: 10, Price: 105.5, Charges: chg(5, 7, 2, 0, 0.1, 1.26)},
+		{Ts: 310, Symbol: "RELIANCE", Side: "buy", Qty: 5, Price: 200, Charges: chg(5, 0, 1, 0.5, 0.05, 0.63)},
+		{Ts: 410, Symbol: "RELIANCE", Side: "sell", Qty: 5, Price: 188, Charges: chg(5, 3, 1, 0, 0.05, 0.63)},
+		// Another symbol's charges must not leak into the comparison.
+		{Ts: 500, Symbol: "TCS", Side: "buy", Qty: 1, Price: 50, Charges: chg(9, 9, 9, 9, 9, 9)},
+	}
+	imp := Import{ImportID: "tb-20260427T160000Z-11223344", Fills: fills, ChargesIncluded: true}
+	runBreakdown := engine.CostBreakdown{Brokerage: 10, STT: 10, ExchangeTxn: 6, StampDuty: 1.5, SEBIFee: 0.3, GST: 3.78}
+	rep, err := Reconcile("run-1", "RELIANCE", Expected{Trades: expected, CostBreakdown: runBreakdown}, imp)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if !rep.ChargesIncluded || rep.FillsWithCharges != 4 {
+		t.Fatalf("charges flags = included %t fills %d", rep.ChargesIncluded, rep.FillsWithCharges)
+	}
+
+	// Trip 0: charges 9.36 + 15.36 = 24.72, gross 45, net 20.28.
+	// Trip 1: charges 7.18 + 9.68 = 16.86, gross -60, net -76.86.
+	p0, p1 := rep.Pairs[0], rep.Pairs[1]
+	approx(t, "p0 actual charges", p0.ActualCharges, 24.72, 1e-9)
+	approx(t, "p0 actual net", p0.ActualNetPnl, 20.28, 1e-9)
+	approx(t, "p0 costs diff", p0.CostsDiff, 4.72, 1e-9)
+	approx(t, "p0 net diff", p0.NetDiff, -9.72, 1e-9)
+	approx(t, "p0 trip net", p0.Actual.NetPnl, 20.28, 1e-9)
+	approx(t, "p1 actual charges", p1.ActualCharges, 16.86, 1e-9)
+	approx(t, "p1 actual net", p1.ActualNetPnl, -76.86, 1e-9)
+	approx(t, "p1 costs diff", p1.CostsDiff, 4.86, 1e-9)
+	approx(t, "p1 net diff", p1.NetDiff, -14.86, 1e-9)
+
+	approx(t, "total expected costs", rep.TotalExpectedCosts, 32, 1e-9)
+	approx(t, "total expected net", rep.TotalExpectedNet, -32, 1e-9)
+	approx(t, "total actual charges", rep.TotalActualCharges, 41.58, 1e-9)
+	approx(t, "total actual net", rep.TotalActualNet, -56.58, 1e-9)
+	approx(t, "total net diff", rep.TotalNetDiff, -24.58, 1e-9)
+	approx(t, "matched expected costs", rep.MatchedExpectedCosts, 32, 1e-9)
+	approx(t, "matched expected net", rep.MatchedExpectedNet, -32, 1e-9)
+	approx(t, "matched actual charges", rep.MatchedActualCharges, 41.58, 1e-9)
+	approx(t, "matched actual net", rep.MatchedActualNet, -56.58, 1e-9)
+	approx(t, "matched costs diff", rep.MatchedCostsDiff, 9.58, 1e-9)
+	approx(t, "matched net diff", rep.MatchedNetDiff, -24.58, 1e-9)
+
+	approx(t, "actual fill charges", rep.ActualFillCharges, 41.58, 1e-9)
+	approx(t, "total charges diff", rep.TotalChargesDiff, 9.58, 1e-9)
+	if rep.ActualChargeBreakdown == nil {
+		t.Fatal("actual charge breakdown missing")
+	}
+	ab := *rep.ActualChargeBreakdown
+	approx(t, "actual brokerage", ab.Brokerage, 20, 1e-9)
+	approx(t, "actual stt", ab.STT, 10, 1e-9)
+	approx(t, "actual exchange", ab.ExchangeTxn, 6, 1e-9)
+	approx(t, "actual stamp", ab.StampDuty, 1.5, 1e-9)
+	approx(t, "actual sebi", ab.SEBIFee, 0.3, 1e-9)
+	approx(t, "actual gst", ab.GST, 3.78, 1e-9)
+	approx(t, "actual total", ab.Total, 41.58, 1e-9)
+	if rep.RunCostBreakdown == nil || *rep.RunCostBreakdown != runBreakdown {
+		t.Fatalf("run cost breakdown = %+v", rep.RunCostBreakdown)
+	}
+
+	joined := strings.Join(rep.Warnings, "\n")
+	if strings.Contains(joined, "no charges on") || strings.Contains(joined, "have no charges") || strings.Contains(joined, "charge comparison covers all") {
+		t.Fatalf("unexpected charge warnings: %v", rep.Warnings)
+	}
+	if !strings.Contains(joined, "ignored 1 fill(s) for other symbols") {
+		t.Fatalf("warnings = %v", rep.Warnings)
+	}
+
+	// Partial charges: missing fill charges are treated as zero and warned about.
+	partial := imp
+	partial.Fills = append([]Fill(nil), imp.Fills...)
+	partial.Fills[3].Charges = nil
+	rep, err = Reconcile("run-1", "RELIANCE", Expected{Trades: expected, CostBreakdown: runBreakdown}, partial)
+	if err != nil {
+		t.Fatalf("reconcile partial: %v", err)
+	}
+	if rep.FillsWithCharges != 3 {
+		t.Fatalf("fills with charges = %d, want 3", rep.FillsWithCharges)
+	}
+	if !strings.Contains(strings.Join(rep.Warnings, "\n"), "1 of 4 RELIANCE fill(s) have no charges; missing charges are treated as zero") {
+		t.Fatalf("warnings = %v", rep.Warnings)
+	}
+	approx(t, "partial actual charges", rep.TotalActualCharges, 9.36+15.36+7.18, 1e-9)
+
+	// Unmatched trades warn that the charge comparison scopes differ.
+	rep, err = Reconcile("run-1", "RELIANCE", Expected{Trades: expected[:1], CostBreakdown: runBreakdown}, imp)
+	if err != nil {
+		t.Fatalf("reconcile unmatched: %v", err)
+	}
+	if !strings.Contains(strings.Join(rep.Warnings, "\n"), "charge comparison covers all fills and trades, not only matched pairs") {
+		t.Fatalf("warnings = %v", rep.Warnings)
+	}
+}
+
+func TestReconcileWithoutChargesWarns(t *testing.T) {
+	expected := []engine.Trade{{EntryTs: 100, EntryPrice: 100, ExitTs: 200, ExitPrice: 105, Qty: 10, GrossPnl: 50, Costs: 20, NetPnl: 30}}
+	imp := Import{ImportID: "tb-20260427T160000Z-11223344", Fills: []Fill{
+		fill(110, "RELIANCE", "buy", 10, 101),
+		fill(205, "RELIANCE", "sell", 10, 105.5),
+	}}
+	rep, err := Reconcile("run-1", "RELIANCE", Expected{Trades: expected, CostBreakdown: engine.CostBreakdown{Brokerage: 10, STT: 5, GST: 5}}, imp)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if rep.ChargesIncluded || rep.FillsWithCharges != 0 || rep.ActualChargeBreakdown != nil || rep.RunCostBreakdown != nil {
+		t.Fatalf("charges state = %+v", rep)
+	}
+	if !strings.Contains(strings.Join(rep.Warnings, "\n"), "no charges on RELIANCE fills in import tb-20260427T160000Z-11223344; actual charges and net P&L comparison are unavailable") {
+		t.Fatalf("warnings = %v", rep.Warnings)
+	}
+	// Without charges, actual net equals gross and charge totals stay zero.
+	if rep.TotalActualCharges != 0 || rep.TotalActualNet != rep.TotalActualGross || rep.TotalChargesDiff != 0 {
+		t.Fatalf("charges totals = %+v", rep)
+	}
+	approx(t, "p0 net diff", rep.Pairs[0].NetDiff, 45-30, 1e-9)
 }

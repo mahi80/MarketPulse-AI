@@ -9,6 +9,12 @@
 // price and execution timestamp. Optional columns: trade id, order id and
 // exchange.
 //
+// Optional charge columns carry actual broker charges per fill (brokerage,
+// STT/CTT, exchange transaction, stamp duty, SEBI fee, GST and total charges).
+// When a total charges column is present it is authoritative; otherwise the
+// total is the sum of the component columns. An import with any charge values
+// records charges_included and total_charges.
+//
 // Parsing is all-or-nothing: any invalid row rejects the whole file with its
 // 1-based line number. Rows sharing a trade id are de-duplicated when
 // identical and rejected when they conflict; rows without a trade id are never
@@ -28,6 +34,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -51,62 +58,83 @@ var (
 
 var ist = time.FixedZone("IST", 5*3600+30*60)
 
+// ChargeBreakdown is the actual broker/exchange charge detail for one fill.
+// Components mirror the backtester's cost model so they can be compared line
+// by line. Total is the broker's total charges figure when the export has one,
+// otherwise the sum of the six components.
+type ChargeBreakdown struct {
+	Brokerage   float64 `json:"brokerage"`
+	STT         float64 `json:"stt"`
+	ExchangeTxn float64 `json:"exchange_txn"`
+	StampDuty   float64 `json:"stamp_duty"`
+	SEBIFee     float64 `json:"sebi_fee"`
+	GST         float64 `json:"gst"`
+	Total       float64 `json:"total"`
+}
+
 // Fill is one normalized executed trade from a broker tradebook.
 type Fill struct {
-	Ts       int64   `json:"ts"`
-	Symbol   string  `json:"symbol"`
-	Side     string  `json:"side"` // buy | sell
-	Qty      float64 `json:"qty"`
-	Price    float64 `json:"price"`
-	OrderID  string  `json:"order_id,omitempty"`
-	TradeID  string  `json:"trade_id,omitempty"`
-	Exchange string  `json:"exchange,omitempty"`
+	Ts       int64            `json:"ts"`
+	Symbol   string           `json:"symbol"`
+	Side     string           `json:"side"` // buy | sell
+	Qty      float64          `json:"qty"`
+	Price    float64          `json:"price"`
+	OrderID  string           `json:"order_id,omitempty"`
+	TradeID  string           `json:"trade_id,omitempty"`
+	Exchange string           `json:"exchange,omitempty"`
+	Charges  *ChargeBreakdown `json:"charges,omitempty"`
 }
 
 // Import is one stored tradebook import with its normalized fills.
 type Import struct {
-	ImportID   string   `json:"import_id"`
-	ImportedAt string   `json:"imported_at"`
-	Actor      string   `json:"actor,omitempty"`
-	Source     string   `json:"source,omitempty"`
-	FileName   string   `json:"file_name,omitempty"`
-	Rows       int      `json:"rows"`
-	Accepted   int      `json:"accepted"`
-	Duplicates int      `json:"duplicates"`
-	FirstTs    int64    `json:"first_ts"`
-	LastTs     int64    `json:"last_ts"`
-	Symbols    []string `json:"symbols"`
-	Fills      []Fill   `json:"fills"`
+	ImportID        string   `json:"import_id"`
+	ImportedAt      string   `json:"imported_at"`
+	Actor           string   `json:"actor,omitempty"`
+	Source          string   `json:"source,omitempty"`
+	FileName        string   `json:"file_name,omitempty"`
+	Rows            int      `json:"rows"`
+	Accepted        int      `json:"accepted"`
+	Duplicates      int      `json:"duplicates"`
+	FirstTs         int64    `json:"first_ts"`
+	LastTs          int64    `json:"last_ts"`
+	Symbols         []string `json:"symbols"`
+	ChargesIncluded bool     `json:"charges_included"`
+	TotalCharges    float64  `json:"total_charges"`
+	Fills           []Fill   `json:"fills"`
 }
 
 // ImportSummary is the list-view projection of an Import (no fills).
 type ImportSummary struct {
-	ImportID   string   `json:"import_id"`
-	ImportedAt string   `json:"imported_at"`
-	Actor      string   `json:"actor,omitempty"`
-	Source     string   `json:"source,omitempty"`
-	FileName   string   `json:"file_name,omitempty"`
-	Rows       int      `json:"rows"`
-	Accepted   int      `json:"accepted"`
-	Duplicates int      `json:"duplicates"`
-	FirstTs    int64    `json:"first_ts"`
-	LastTs     int64    `json:"last_ts"`
-	Symbols    []string `json:"symbols"`
+	ImportID        string   `json:"import_id"`
+	ImportedAt      string   `json:"imported_at"`
+	Actor           string   `json:"actor,omitempty"`
+	Source          string   `json:"source,omitempty"`
+	FileName        string   `json:"file_name,omitempty"`
+	Rows            int      `json:"rows"`
+	Accepted        int      `json:"accepted"`
+	Duplicates      int      `json:"duplicates"`
+	FirstTs         int64    `json:"first_ts"`
+	LastTs          int64    `json:"last_ts"`
+	Symbols         []string `json:"symbols"`
+	ChargesIncluded bool     `json:"charges_included"`
+	TotalCharges    float64  `json:"total_charges"`
 }
 
 func (imp Import) summary() ImportSummary {
 	return ImportSummary{
-		ImportID:   imp.ImportID,
-		ImportedAt: imp.ImportedAt,
-		Actor:      imp.Actor,
-		Source:     imp.Source,
-		FileName:   imp.FileName,
-		Rows:       imp.Rows,
-		Accepted:   imp.Accepted,
-		Duplicates: imp.Duplicates,
-		FirstTs:    imp.FirstTs,
-		LastTs:     imp.LastTs,
-		Symbols:    imp.Symbols,
+		ImportID:        imp.ImportID,
+		ImportedAt:      imp.ImportedAt,
+		Actor:           imp.Actor,
+		Source:          imp.Source,
+		FileName:        imp.FileName,
+		Rows:            imp.Rows,
+		Accepted:        imp.Accepted,
+		Duplicates:      imp.Duplicates,
+		FirstTs:         imp.FirstTs,
+		LastTs:          imp.LastTs,
+		Symbols:         imp.Symbols,
+		ChargesIncluded: imp.ChargesIncluded,
+		TotalCharges:    imp.TotalCharges,
 	}
 }
 
@@ -120,22 +148,39 @@ const (
 	colOrderID
 	colTradeID
 	colExchange
+	colBrokerage
+	colSTT
+	colExchTxn
+	colStamp
+	colSEBI
+	colGST
+	colTotalCharges
 	numCols
 )
 
 const maxTradebookRows = 200_000
 
-var colNames = [numCols]string{"symbol", "side", "quantity", "price", "timestamp", "order_id", "trade_id", "exchange"}
+var colNames = [numCols]string{
+	"symbol", "side", "quantity", "price", "timestamp", "order_id", "trade_id", "exchange",
+	"brokerage", "stt", "exchange_txn", "stamp_duty", "sebi_fee", "gst", "total_charges",
+}
 
 var columnAliases = [numCols][]string{
-	colSymbol:   {"symbol", "tradingsymbol", "trading_symbol", "instrument", "scrip", "scripsymbol", "scrip_symbol"},
-	colSide:     {"side", "trade_type", "transaction_type", "type", "buy_sell", "buy/sell", "direction"},
-	colQty:      {"qty", "quantity", "trade_qty", "filled_quantity", "fill_qty", "order_qty", "size"},
-	colPrice:    {"price", "trade_price", "fill_price", "avg_price", "average_price", "executed_price", "execution_price"},
-	colTime:     {"timestamp", "executed_at", "execution_time", "order_execution_time", "trade_time", "fill_time", "datetime", "date_time", "trade_date", "date", "time"},
-	colOrderID:  {"order_id", "orderid", "order_no", "order_ref", "order_reference"},
-	colTradeID:  {"trade_id", "tradeid", "exchange_trade_id", "fill_id", "execution_id"},
-	colExchange: {"exchange", "exch"},
+	colSymbol:       {"symbol", "tradingsymbol", "trading_symbol", "instrument", "scrip", "scripsymbol", "scrip_symbol"},
+	colSide:         {"side", "trade_type", "transaction_type", "type", "buy_sell", "buy/sell", "direction"},
+	colQty:          {"qty", "quantity", "trade_qty", "filled_quantity", "fill_qty", "order_qty", "size"},
+	colPrice:        {"price", "trade_price", "fill_price", "avg_price", "average_price", "executed_price", "execution_price"},
+	colTime:         {"timestamp", "executed_at", "execution_time", "order_execution_time", "trade_time", "fill_time", "datetime", "date_time", "trade_date", "date", "time"},
+	colOrderID:      {"order_id", "orderid", "order_no", "order_ref", "order_reference"},
+	colTradeID:      {"trade_id", "tradeid", "exchange_trade_id", "fill_id", "execution_id"},
+	colExchange:     {"exchange", "exch"},
+	colBrokerage:    {"brokerage", "brok", "brokerage_charge", "brokerage_charges", "brokerage_amount"},
+	colSTT:          {"stt", "ctt", "stt_ctt", "stt_charge", "stt_charges", "stt_ctt_charge", "stt_ctt_charges", "stt/ctt", "stt/ctt_charges"},
+	colExchTxn:      {"exchange_txn", "exchange_txn_charges", "exchange_charge", "exchange_charges", "exchange_transaction_charge", "exchange_transaction_charges", "txn_charges", "transaction_charges", "exch_txn_charges", "exch_charges"},
+	colStamp:        {"stamp", "stamp_duty", "stamp_charges", "stamp_duty_charge", "stamp_duty_charges"},
+	colSEBI:         {"sebi", "sebi_fee", "sebi_fees", "sebi_charge", "sebi_charges", "sebi_turnover_charge", "sebi_turnover_charges", "sebi_turnover_fees"},
+	colGST:          {"gst", "igst", "gst_charge", "gst_charges", "gst_tax"},
+	colTotalCharges: {"total_charges", "total_charge", "charges", "total_taxes_and_charges", "taxes_and_charges", "total_charges_and_taxes", "total_charge_and_taxes", "total_cost", "total_costs"},
 }
 
 func normHeader(raw string) string {
@@ -239,7 +284,7 @@ func parseTradebook(r io.Reader) ([]Fill, int, int, error) {
 		}
 		if f.TradeID != "" {
 			if prev, dup := byTrade[f.TradeID]; dup {
-				if prev != f {
+				if !reflect.DeepEqual(prev, f) {
 					return nil, rows, 0, fmt.Errorf("%w: row %d: trade_id %q repeats with conflicting values", ErrInvalid, line, f.TradeID)
 				}
 				dupes++
@@ -336,6 +381,10 @@ func parseFillRow(rec []string, idx [numCols]int, headers []string) (Fill, error
 	if len(orderID) > 128 || len(tradeID) > 128 || len(exch) > 32 {
 		return Fill{}, fmt.Errorf("order_id, trade_id or exchange is too long")
 	}
+	charges, err := parseChargesRow(rec, idx)
+	if err != nil {
+		return Fill{}, err
+	}
 	return Fill{
 		Ts:       ts,
 		Symbol:   symbol,
@@ -345,7 +394,88 @@ func parseFillRow(rec []string, idx [numCols]int, headers []string) (Fill, error
 		OrderID:  orderID,
 		TradeID:  tradeID,
 		Exchange: strings.ToUpper(exch),
+		Charges:  charges,
 	}, nil
+}
+
+// parseChargesRow parses the optional charge columns of one row. It returns
+// nil when the header has no charge columns or every charge cell in the row is
+// blank. A total charges column, when present and filled, is authoritative;
+// otherwise the total is the sum of the component columns.
+func parseChargesRow(rec []string, idx [numCols]int) (*ChargeBreakdown, error) {
+	present := false
+	for _, c := range []int{colBrokerage, colSTT, colExchTxn, colStamp, colSEBI, colGST, colTotalCharges} {
+		if idx[c] >= 0 {
+			present = true
+			break
+		}
+	}
+	if !present {
+		return nil, nil
+	}
+
+	cell := func(c int) string {
+		i := idx[c]
+		if i < 0 || i >= len(rec) {
+			return ""
+		}
+		s := strings.TrimSpace(rec[i])
+		switch strings.ToLower(s) {
+		case "", "-", "na", "n/a":
+			return ""
+		}
+		return s
+	}
+
+	var b ChargeBreakdown
+	any := false
+	components := []struct {
+		col  int
+		name string
+		dst  *float64
+	}{
+		{colBrokerage, "brokerage", &b.Brokerage},
+		{colSTT, "stt", &b.STT},
+		{colExchTxn, "exchange txn", &b.ExchangeTxn},
+		{colStamp, "stamp duty", &b.StampDuty},
+		{colSEBI, "sebi fee", &b.SEBIFee},
+		{colGST, "gst", &b.GST},
+	}
+	for _, c := range components {
+		raw := cell(c.col)
+		if raw == "" {
+			continue
+		}
+		v, err := parseNonNegative(raw, c.name)
+		if err != nil {
+			return nil, err
+		}
+		*c.dst = v
+		any = true
+	}
+	if raw := cell(colTotalCharges); raw != "" {
+		v, err := parseNonNegative(raw, "total charges")
+		if err != nil {
+			return nil, err
+		}
+		b.Total = v
+		any = true
+	} else {
+		b.Total = b.Brokerage + b.STT + b.ExchangeTxn + b.StampDuty + b.SEBIFee + b.GST
+	}
+	if !any {
+		return nil, nil
+	}
+	return &b, nil
+}
+
+func parseNonNegative(raw, field string) (float64, error) {
+	s := strings.TrimSpace(raw)
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, fmt.Errorf("invalid %s %q (must be a non-negative number)", field, raw)
+	}
+	return v, nil
 }
 
 func parsePositive(raw, field string) (float64, error) {
@@ -432,6 +562,8 @@ func (s *Service) ImportCSV(r io.Reader, source, fileName string) (Import, error
 
 	symSet := map[string]bool{}
 	firstTs, lastTs := fills[0].Ts, fills[0].Ts
+	var totalCharges float64
+	chargesIncluded := false
 	for _, f := range fills {
 		symSet[f.Symbol] = true
 		if f.Ts < firstTs {
@@ -439,6 +571,10 @@ func (s *Service) ImportCSV(r io.Reader, source, fileName string) (Import, error
 		}
 		if f.Ts > lastTs {
 			lastTs = f.Ts
+		}
+		if f.Charges != nil {
+			chargesIncluded = true
+			totalCharges += f.Charges.Total
 		}
 	}
 	symbols := make([]string, 0, len(symSet))
@@ -459,18 +595,20 @@ func (s *Service) ImportCSV(r io.Reader, source, fileName string) (Import, error
 	base := fmt.Sprintf("tb-%s-%s", now.Format("20060102T150405Z"), hex.EncodeToString(h.Sum(nil)[:4]))
 
 	imp := Import{
-		ImportID:   base,
-		ImportedAt: now.Format(time.RFC3339),
-		Actor:      s.Actor,
-		Source:     source,
-		FileName:   fileName,
-		Rows:       rows,
-		Accepted:   len(fills),
-		Duplicates: dupes,
-		FirstTs:    firstTs,
-		LastTs:     lastTs,
-		Symbols:    symbols,
-		Fills:      fills,
+		ImportID:        base,
+		ImportedAt:      now.Format(time.RFC3339),
+		Actor:           s.Actor,
+		Source:          source,
+		FileName:        fileName,
+		Rows:            rows,
+		Accepted:        len(fills),
+		Duplicates:      dupes,
+		FirstTs:         firstTs,
+		LastTs:          lastTs,
+		Symbols:         symbols,
+		ChargesIncluded: chargesIncluded,
+		TotalCharges:    totalCharges,
+		Fills:           fills,
 	}
 	if s.dir == "" {
 		return imp, nil
