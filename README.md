@@ -412,6 +412,17 @@ The previously discussed ₹8 lakh envelope is only seed-stage planning capital.
 
 Existing market research, financial product, suitability, agentic and technical architecture documents remain useful supporting material. They should be treated as legacy or supporting plans and progressively reconciled with this research mission, not as the controlling product strategy.
 
+Supporting architecture, planning and research documents:
+
+- [Adaptive Regime Engine](architecture/ADAPTIVE_REGIME_ENGINE.md) — bounded auto-evolution: real-time regime→playbook adaptation and a gated offline learning loop.
+- [Technical Blueprint](architecture/TECHNICAL_BLUEPRINT.md)
+- [Agentic System Architecture](architecture/AGENTIC_SYSTEM_ARCHITECTURE.md)
+- [Macro–Micro Adaptive Intelligence Engine](architecture/MACRO_MICRO_ADAPTIVE_INTELLIGENCE_ENGINE.md)
+- [Investor Persona and Suitability](architecture/INVESTOR_PERSONA_AND_SUITABILITY.md)
+- [Omnichannel Communication Architecture](architecture/OMNICHANNEL_COMMUNICATION_ARCHITECTURE.md)
+- [Updated Execution Plan](planning/UPDATED_EXECUTION_PLAN_2026-12-27.md)
+- [India Market Landscape](research/INDIA_MARKET_LANDSCAPE_2026-12-27.md) and [Gap Analysis](research/INDIA_MARKET_GAP_ANALYSIS_2026-12-27.md)
+
 ## 16. Guiding principle
 
 **Build intelligence, not a collection of financial tools. Use financial markets as the first demanding environment in which that intelligence must learn, reason, adapt and prove itself. Earn revenue from validated financial capabilities, and reinvest it into original research.**
