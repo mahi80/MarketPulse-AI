@@ -142,7 +142,7 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `GET /healthz` | Liveness |
 | `GET /readyz` | Readiness (dependency checks land with Postgres/engine wiring) |
 | `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled`, `regime_enabled`, `walkforward_enabled`, `payoff_enabled` |
-| `POST /api/v1/bars/import?symbol=NAME` | Import CSV bars (header optional; ts epoch s/ms/µs or IST datetime; merged by ts); audited as `bars_imported` |
+| `POST /api/v1/bars/import?symbol=NAME` | Import CSV bars (header optional; ts epoch s/ms/µs or IST datetime; merged by ts); response includes `rows`, `inserted`, `updated`, `total`; audited as `bars_imported` |
 | `GET /api/v1/bars` | List stored symbols with count and ts range |
 | `GET /api/v1/bars/{symbol}` | All stored bars for a symbol |
 | `POST /api/v1/backtests` | Run a backtest from inline `bars` **or** a stored `symbol`; persists the run; returns `{"run_id", "report"}`; audited as `backtest_run` |
@@ -158,10 +158,27 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `GET /api/v1/journal/{id}` | One journal entry → `{"entry"}`; `400` invalid id · `404` not found |
 | `PUT /api/v1/journal/{id}` | Replace a journal entry (same fields as create; id/created_at preserved); returns `{"entry"}`; audited as `journal_entry_updated` |
 | `DELETE /api/v1/journal/{id}` | Delete a journal entry → `{"deleted": id}`; audited as `journal_entry_deleted` |
+| `GET /api/v1/quality/bars` | Data-quality summary for every stored symbol → `{"symbols":[summary...], "evaluated_at"}` (read-only, not audited) |
+| `GET /api/v1/quality/bars/{symbol}` | Full data-quality report for one symbol (checks, intraday gaps, missing sessions, outliers, assumptions); `400` invalid symbol · `404` not in bar store |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
-rewrite on merge), `DATA_DIR/runs/<id>.json` and `DATA_DIR/journal/<id>.json`. Move
+rewrite on merge), `DATA_DIR/runs/<id>.json`, `DATA_DIR/journal/<id>.json` and
+`DATA_DIR/holidays.txt` (optional exchange-holiday calendar for quality checks). Move
 these to Postgres/Parquet when multi-user accounts land.
+
+Bar quality rules (`internal/quality`, deterministic, never mutates data):
+
+- Cadence: median interval of same-day bar gaps; any same-day gap wider than 1.5× the
+  interval is an intraday gap with `round(gap/interval) − 1` missing slots. Daily or
+  single-bar-per-session series are reported as `info` (no intraday cadence check).
+- Missing sessions: weekdays between the first and last bar dates (IST) that have no
+  bar, minus dates listed in `DATA_DIR/holidays.txt` (YYYY-MM-DD, one per line, `#`
+  comments), capped at 100 listed.
+- Shape: zero-volume bars (`volume <= 0`) and flat bars (`high <= low`) are counted.
+- Outliers: close-to-close moves exceeding `max(10%, 10× median |return|)`.
+- Staleness: age of the last bar vs 24h; checks report `pass` / `info` / `warn` and the
+  series status is `warn` if any check warns, else `ok` (`error` only when bars fail
+  to load in the list view).
 
 Journal entry rules (`internal/journal`): normalized on every write — `side` long/short,
 status defaults to `planned`, `thesis` required, tags trimmed/deduped (≤10, ≤40 chars
@@ -183,7 +200,7 @@ Environment:
 | `APP_ENV` | `development` | Environment label |
 | `APP_VERSION` | `0.1.0-dev` | Version exposed on `/api/v1/meta` |
 | `AUDIT_FILE` | `audit.jsonl` | Append-only JSONL audit log |
-| `DATA_DIR` | `data` | Root for local `bars/`, `runs/` and `journal/` stores |
+| `DATA_DIR` | `data` | Root for local `bars/`, `runs/` and `journal/` stores and `holidays.txt` |
 | `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → backtest, regime, walk-forward and payoff endpoints return 503 |
 | `ENGINE_TIMEOUT` | `10s` | Per-call timeout for the engine process |
 
@@ -218,7 +235,7 @@ Typical flow with stored bars:
 # 1) import a CSV (header optional; timestamps may be epoch s/ms/µs or IST "YYYY-MM-DD HH:MM")
 curl -s -X POST --data-binary @nifty_5min.csv \
   'http://localhost:8080/api/v1/bars/import?symbol=NIFTY-FUT'
-# {"symbol":"NIFTY-FUT","rows":75,"total":75,"first_ts":1798429500,"last_ts":1798451700}
+# {"symbol":"NIFTY-FUT","rows":75,"inserted":75,"updated":0,"total":75,"first_ts":1798429500,"last_ts":1798451700}
 
 # 2) backtest the stored symbol
 curl -s -X POST http://localhost:8080/api/v1/backtests -H 'Content-Type: application/json' -d '{
@@ -274,6 +291,11 @@ curl -s -X PUT http://localhost:8080/api/v1/journal/<id> -H 'Content-Type: appli
 }'
 # {"entry":{...,"status":"closed","realized_pnl":7500,"r_multiple":2.5}}
 curl -s http://localhost:8080/api/v1/journal
+
+# 8) profile stored bar health (gaps, missing sessions, flat bars, outliers, staleness)
+curl -s http://localhost:8080/api/v1/quality/bars
+curl -s http://localhost:8080/api/v1/quality/bars/NIFTY-FUT
+# {"symbol":"NIFTY-FUT","status":"ok","interval_seconds":300,"checks":[...],"assumptions":[...],...}
 ```
 
 Status codes on `POST /api/v1/backtests`, `POST /api/v1/regime`,
@@ -295,7 +317,8 @@ the equity curve is a hand-rolled SVG component.
 | Regime | Evaluate `POST /api/v1/regime` for a stored symbol: playbook selection (mode, bounds, controls, rationale) + the 4-dimension regime vector with confidence/evidence + stabilized state timeline |
 | Payoff | Options strategy analyser over `POST /api/v1/payoff`: leg builder (buy/sell CE/PE, strike, premium, qty, optional IV) with presets (long call, bull call spread, short straddle, iron condor, long put) → expiry payoff SVG, net premium, max profit/loss (bounded or unbounded), breakeven chips, BSM Greeks + per-leg table, and the spot × IV scenario P&L matrix; assumptions listed |
 | Journal | Paper trade journal over `/api/v1/journal`: create/edit form (symbol, side, status, segment, strategy, confidence, entry/stop/target/qty, auto-preview 1R risk, exit + review when closed, tags, thesis/risk plan/review) and entry cards with derived realized P&L and R-multiple, plus a summary strip (open/planned/closed counts, closed win rate, total realized, avg R) |
-| Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import`, auto-fills the symbol from the filename; lists stored symbols with bar counts and IST range |
+| Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import`, auto-fills the symbol from the filename, confirms `inserted / updated` counts; lists stored symbols with bar counts and IST range |
+| Quality | Bar data health over `/api/v1/quality/bars`: per-symbol summary table (bars, cadence, intraday gaps + missing slots, missing sessions, flat bars, outliers, staleness, overall status) and an Inspect view with the full check list, gap/outlier tables, missing-session dates and assumptions |
 | Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report; JSON / CSV links download exports (`/api/v1/backtests/{id}/export`). Any displayed run (Backtest result or Runs detail) also shows Download links for run JSON, trade-log CSV and equity CSV |
 
 All timestamps render in `Asia/Kolkata`. The header shows `execution`, version,

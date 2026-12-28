@@ -17,6 +17,8 @@ export interface SymbolInfo {
 export interface ImportResult {
   symbol: string;
   rows: number;
+  inserted: number;
+  updated: number;
   total: number;
   first_ts: number;
   last_ts: number;
@@ -359,4 +361,77 @@ export interface JournalDraft {
 
 export interface JournalEntryResponse {
   entry: JournalEntry;
+}
+
+// ---- Bar data quality ----
+
+export type QualityStatus = "ok" | "warn" | "error";
+export type QualityCheckStatus = "pass" | "info" | "warn";
+
+export interface QualityCheck {
+  id: string;
+  status: QualityCheckStatus;
+  summary: string;
+}
+
+export interface QualityGap {
+  after_ts: number;
+  before_ts: number;
+  after_time_ist: string;
+  before_time_ist: string;
+  missing_slots: number;
+}
+
+export interface QualityMissingSession {
+  date: string;
+}
+
+export interface QualityOutlier {
+  ts: number;
+  time_ist: string;
+  prev_close: number;
+  close: number;
+  return_pct: number;
+}
+
+export interface QualitySummary {
+  symbol: string;
+  evaluated_at: string;
+  bars: number;
+  first_ts: number;
+  last_ts: number;
+  interval_seconds: number;
+  intraday_gaps: number;
+  missing_slots: number;
+  missing_sessions_count: number;
+  flat_bars: number;
+  outliers: number;
+  stale: boolean;
+  stale_hours: number;
+  status: QualityStatus;
+  warnings: number;
+  error?: string;
+}
+
+export interface QualityReport {
+  symbol: string;
+  evaluated_at: string;
+  bars: number;
+  first_ts: number;
+  last_ts: number;
+  first_time_ist: string;
+  last_time_ist: string;
+  interval_seconds: number;
+  intraday_gaps: QualityGap[];
+  missing_slots: number;
+  missing_sessions: QualityMissingSession[];
+  missing_sessions_count: number;
+  zero_volume_bars: number;
+  flat_bars: number;
+  outliers: QualityOutlier[];
+  stale: boolean;
+  stale_hours: number;
+  status: QualityStatus;
+  checks: QualityCheck[];
+  assumptions: string[];
 }

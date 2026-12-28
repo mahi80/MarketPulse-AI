@@ -105,8 +105,9 @@ export function BarsPanel({ symbols, symbolsError, onImported }: Props) {
           {error ? <div className="alert error">{error}</div> : null}
           {result ? (
             <div className="alert ok">
-              Imported {result.rows} rows for <strong>{result.symbol}</strong> — {result.total}{" "}
-              bars stored ({fmtTs(result.first_ts)} → {fmtTs(result.last_ts)} IST).
+              Imported {result.rows} rows for <strong>{result.symbol}</strong> —{" "}
+              {result.inserted} inserted, {result.updated} updated, {result.total} bars
+              stored ({fmtTs(result.first_ts)} → {fmtTs(result.last_ts)} IST).
             </div>
           ) : null}
 

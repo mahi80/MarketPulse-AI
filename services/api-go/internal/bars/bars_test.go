@@ -80,6 +80,18 @@ func TestImportMergesAndDedupesByTimestamp(t *testing.T) {
 	if res.Total != 4 || res.Rows != 3 {
 		t.Fatalf("unexpected result: %+v", res)
 	}
+	// ts=300 and ts=50 are new; ts=200 had a corrected close → 1 updated.
+	if res.Inserted != 2 || res.Updated != 1 {
+		t.Fatalf("inserted/updated = %d/%d, want 2/1: %+v", res.Inserted, res.Updated, res)
+	}
+	// Re-importing identical rows counts neither as inserted nor updated.
+	same, err := s.ImportCSV("X", strings.NewReader("200,10.5,11.5,10,11.25,1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same.Inserted != 0 || same.Updated != 0 || same.Rows != 1 || same.Total != 4 {
+		t.Fatalf("identical re-import: %+v", same)
+	}
 	got, _ := s.Load("X")
 	if len(got) != 4 || got[0].Ts != 50 || got[1].Ts != 100 || got[2].Close != 11.25 || got[3].Ts != 300 {
 		t.Fatalf("unexpected merged bars: %+v", got)

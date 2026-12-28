@@ -44,11 +44,13 @@ type SymbolInfo struct {
 }
 
 type ImportResult struct {
-	Symbol  string `json:"symbol"`
-	Rows    int    `json:"rows"`  // data rows read from the uploaded CSV
-	Total   int    `json:"total"` // bars stored for the symbol after merge
-	FirstTs int64  `json:"first_ts"`
-	LastTs  int64  `json:"last_ts"`
+	Symbol   string `json:"symbol"`
+	Rows     int    `json:"rows"`     // data rows read from the uploaded CSV
+	Inserted int    `json:"inserted"` // rows that added a new timestamp
+	Updated  int    `json:"updated"`  // rows that replaced an existing bar with different values
+	Total    int    `json:"total"`    // bars stored for the symbol after merge
+	FirstTs  int64  `json:"first_ts"`
+	LastTs   int64  `json:"last_ts"`
 }
 
 type Store struct {
@@ -84,7 +86,15 @@ func (s *Store) ImportCSV(symbol string, r io.Reader) (ImportResult, error) {
 	} else if !errors.Is(err, ErrNotFound) {
 		return ImportResult{}, err
 	}
+	inserted, updated := 0, 0
 	for _, b := range parsed {
+		if prev, ok := merged[b.Ts]; ok {
+			if prev != b {
+				updated++ // correction: same timestamp, different OHLCV
+			}
+		} else {
+			inserted++
+		}
 		merged[b.Ts] = b
 	}
 
@@ -97,11 +107,13 @@ func (s *Store) ImportCSV(symbol string, r io.Reader) (ImportResult, error) {
 		return ImportResult{}, err
 	}
 	return ImportResult{
-		Symbol:  symbol,
-		Rows:    rows,
-		Total:   len(all),
-		FirstTs: all[0].Ts,
-		LastTs:  all[len(all)-1].Ts,
+		Symbol:   symbol,
+		Rows:     rows,
+		Inserted: inserted,
+		Updated:  updated,
+		Total:    len(all),
+		FirstTs:  all[0].Ts,
+		LastTs:   all[len(all)-1].Ts,
 	}, nil
 }
 

@@ -884,6 +884,82 @@ a.btn {
   justify-content: flex-end;
 }
 
+/* Data quality */
+.warn-text {
+  color: var(--warn);
+}
+
+.quality-time {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.checks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.check-row {
+  display: grid;
+  grid-template-columns: 64px 120px 1fr;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+
+.check-row .badge {
+  justify-content: center;
+  text-align: center;
+}
+
+.check-id {
+  font-family: var(--mono);
+  color: var(--text);
+}
+
+.check-summary {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.quality-section {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quality-h {
+  margin: 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--muted);
+}
+
+.quality-assumptions {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+@media (max-width: 640px) {
+  .check-row {
+    grid-template-columns: 64px 1fr;
+  }
+  .check-summary {
+    grid-column: 1 / -1;
+  }
+}
+
 @media (max-width: 1100px) {
   .dim-grid,
   .pb-grid {

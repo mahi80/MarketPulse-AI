@@ -7,6 +7,8 @@ import type {
   Meta,
   PayoffResponse,
   PayoffSpec,
+  QualityReport,
+  QualitySummary,
   RegimeConfig,
   RegimeResponse,
   Report,
@@ -115,6 +117,12 @@ export const api = {
     request<{ deleted: string }>(`/api/v1/journal/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
+
+  qualityList: () =>
+    request<{ symbols: QualitySummary[]; evaluated_at: string }>("/api/v1/quality/bars"),
+
+  qualityGet: (symbol: string) =>
+    request<QualityReport>(`/api/v1/quality/bars/${encodeURIComponent(symbol)}`),
 };
 
 export function errorMessage(e: unknown): string {

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"time"
 
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
@@ -14,6 +15,7 @@ import (
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/engine"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/journal"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/playbook"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/quality"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/runs"
 )
 
@@ -35,6 +37,8 @@ type Server struct {
 	bars        *bars.Store
 	runs        *runs.Store
 	journal     *journal.Store
+	holidays    map[string]bool
+	now         func() time.Time
 	mux         *http.ServeMux
 }
 
@@ -48,6 +52,10 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 	if dataDir == "" {
 		dataDir = "data"
 	}
+	holidays, err := quality.LoadHolidays(filepath.Join(dataDir, "holidays.txt"))
+	if err != nil && log != nil {
+		log.Error("holidays_load_failed", "err", err)
+	}
 	s := &Server{
 		cfg:       cfg,
 		log:       log,
@@ -57,6 +65,8 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		bars:      bars.New(filepath.Join(dataDir, "bars")),
 		runs:      runs.New(filepath.Join(dataDir, "runs")),
 		journal:   journal.New(filepath.Join(dataDir, "journal")),
+		holidays:  holidays,
+		now:       time.Now,
 		mux:       http.NewServeMux(),
 	}
 	if re, ok := bt.(RegimeEngine); ok {
@@ -80,6 +90,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/bars/import", s.handleBarsImport)
 	s.mux.HandleFunc("GET /api/v1/bars", s.handleBarsList)
 	s.mux.HandleFunc("GET /api/v1/bars/{symbol}", s.handleBarsGet)
+
+	s.mux.HandleFunc("GET /api/v1/quality/bars", s.handleQualityList)
+	s.mux.HandleFunc("GET /api/v1/quality/bars/{symbol}", s.handleQualityGet)
 
 	s.mux.HandleFunc("POST /api/v1/backtests", s.handleBacktestRun)
 	s.mux.HandleFunc("GET /api/v1/backtests", s.handleBacktestList)

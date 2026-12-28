@@ -4,13 +4,14 @@ import { BarsPanel } from "./components/BarsPanel";
 import { BacktestForm, runSubtitle } from "./components/BacktestForm";
 import { JournalPanel } from "./components/JournalPanel";
 import { PayoffPanel } from "./components/PayoffPanel";
+import { QualityPanel } from "./components/QualityPanel";
 import { RegimePanel } from "./components/RegimePanel";
 import { RunDetail } from "./components/RunDetail";
 import { RunsPanel } from "./components/RunsPanel";
 import { WalkForwardPanel } from "./components/WalkForwardPanel";
 import type { Meta, Run, SymbolInfo } from "./types";
 
-type Tab = "backtest" | "walkforward" | "regime" | "payoff" | "journal" | "data" | "runs";
+type Tab = "backtest" | "walkforward" | "regime" | "payoff" | "journal" | "data" | "quality" | "runs";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "backtest", label: "Backtest" },
@@ -19,6 +20,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "payoff", label: "Payoff" },
   { id: "journal", label: "Journal" },
   { id: "data", label: "Data" },
+  { id: "quality", label: "Quality" },
   { id: "runs", label: "Runs" },
 ];
 
@@ -29,6 +31,7 @@ export default function App() {
   const [symbolsError, setSymbolsError] = useState<string | null>(null);
   const [activeRun, setActiveRun] = useState<Run | null>(null);
   const [runsVersion, setRunsVersion] = useState(0);
+  const [dataVersion, setDataVersion] = useState(0);
 
   const refreshSymbols = useCallback(async () => {
     try {
@@ -49,6 +52,7 @@ export default function App() {
 
   const handleImported = useCallback(() => {
     void refreshSymbols();
+    setDataVersion((v) => v + 1);
   }, [refreshSymbols]);
 
   const handleResult = useCallback((run: Run) => {
@@ -155,6 +159,8 @@ export default function App() {
         ) : null}
 
         {tab === "journal" ? <JournalPanel /> : null}
+
+        {tab === "quality" ? <QualityPanel version={dataVersion} /> : null}
 
         {tab === "runs" ? <RunsPanel version={runsVersion} /> : null}
       </main>

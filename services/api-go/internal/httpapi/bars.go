@@ -34,7 +34,7 @@ func (s *Server) handleBarsImport(w http.ResponseWriter, r *http.Request) {
 		Actor:   "api",
 		Action:  "bars_imported",
 		Subject: symbol,
-		Detail:  fmt.Sprintf("rows=%d total=%d", res.Rows, res.Total),
+		Detail:  fmt.Sprintf("rows=%d inserted=%d updated=%d total=%d", res.Rows, res.Inserted, res.Updated, res.Total),
 	})
 	writeJSON(w, http.StatusOK, res)
 }
