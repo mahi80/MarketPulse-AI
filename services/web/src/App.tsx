@@ -105,7 +105,11 @@ export default function App() {
             />
             <div>
               {activeRun ? (
-                <RunDetail report={activeRun.report} subtitle={runSubtitle(activeRun)} />
+                <RunDetail
+                  report={activeRun.report}
+                  subtitle={runSubtitle(activeRun)}
+                  runId={activeRun.id || undefined}
+                />
               ) : (
                 <section className="panel">
                   <div className="empty-state">

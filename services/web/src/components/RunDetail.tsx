@@ -1,3 +1,4 @@
+import { runExportUrl } from "../api";
 import { fmtNum, fmtSignedPct, inr } from "../format";
 import type { Report } from "../types";
 import { EquityChart } from "./EquityChart";
@@ -23,9 +24,11 @@ function Stat({ label, value, sub, tone = "neutral" }: StatProps) {
 interface Props {
   report: Report;
   subtitle?: string;
+  /** Persisted run id; when set, download links for JSON / CSV exports are shown. */
+  runId?: string;
 }
 
-export function RunDetail({ report, subtitle }: Props) {
+export function RunDetail({ report, subtitle, runId }: Props) {
   const retTone = report.total_return_pct >= 0 ? "up" : "down";
   const wins = report.trades.filter((t) => t.net_pnl > 0).length;
   const losses = report.trades.length - wins;
@@ -33,7 +36,23 @@ export function RunDetail({ report, subtitle }: Props) {
 
   return (
     <section className="panel">
-      {subtitle ? <div className="panel-sub">{subtitle}</div> : null}
+      <div className="panel-head">
+        {subtitle ? <div className="panel-sub inline">{subtitle}</div> : <span />}
+        {runId ? (
+          <div className="export-row">
+            <span className="journal-k">Download</span>
+            <a className="btn ghost small" href={runExportUrl(runId, "json")} download>
+              Run JSON
+            </a>
+            <a className="btn ghost small" href={runExportUrl(runId, "csv")} download>
+              Trades CSV
+            </a>
+            <a className="btn ghost small" href={runExportUrl(runId, "equity")} download>
+              Equity CSV
+            </a>
+          </div>
+        ) : null}
+      </div>
       <div className="stat-grid">
         <Stat label="Final equity" value={inr(report.final_equity)} tone={retTone} />
         <Stat

@@ -84,6 +84,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/backtests", s.handleBacktestRun)
 	s.mux.HandleFunc("GET /api/v1/backtests", s.handleBacktestList)
 	s.mux.HandleFunc("GET /api/v1/backtests/{id}", s.handleBacktestGet)
+	s.mux.HandleFunc("GET /api/v1/backtests/{id}/export", s.handleBacktestExport)
 
 	s.mux.HandleFunc("POST /api/v1/regime", s.handleRegime)
 	s.mux.HandleFunc("GET /api/v1/playbooks", s.handlePlaybooks)

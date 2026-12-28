@@ -120,3 +120,10 @@ export const api = {
 export function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
+
+export type RunExportFormat = "json" | "csv" | "equity";
+
+/** Direct download URL for a persisted run (served with Content-Disposition: attachment). */
+export function runExportUrl(id: string, format: RunExportFormat): string {
+  return `/api/v1/backtests/${encodeURIComponent(id)}/export?format=${format}`;
+}

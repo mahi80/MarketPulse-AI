@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, errorMessage } from "../api";
+import { api, errorMessage, runExportUrl } from "../api";
 import { fmtDateTime, fmtNum, fmtSignedPct } from "../format";
 import type { Run, RunSummary } from "../types";
 import { RunDetail } from "./RunDetail";
@@ -91,14 +91,32 @@ export function RunsPanel({ version }: Props) {
                     <td className="num">{r.max_drawdown_pct.toFixed(2)}%</td>
                     <td className="num muted">₹{fmtNum(r.total_costs)}</td>
                     <td>
-                      <button
-                        className="btn ghost small"
-                        type="button"
-                        onClick={() => void select(r.id)}
-                        disabled={selLoading === r.id}
-                      >
-                        {selLoading === r.id ? "…" : "View"}
-                      </button>
+                      <div className="row-actions">
+                        <button
+                          className="btn ghost small"
+                          type="button"
+                          onClick={() => void select(r.id)}
+                          disabled={selLoading === r.id}
+                        >
+                          {selLoading === r.id ? "…" : "View"}
+                        </button>
+                        <a
+                          className="btn ghost small"
+                          href={runExportUrl(r.id, "json")}
+                          download
+                          title="Download full run as JSON"
+                        >
+                          JSON
+                        </a>
+                        <a
+                          className="btn ghost small"
+                          href={runExportUrl(r.id, "csv")}
+                          download
+                          title="Download trade log as CSV"
+                        >
+                          CSV
+                        </a>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -112,6 +130,7 @@ export function RunsPanel({ version }: Props) {
       {selected ? (
         <RunDetail
           report={selected.report}
+          runId={selected.id}
           subtitle={`${selected.symbol ?? "inline bars"} · ${selected.strategy.type} · ${selected.bars} bars · run ${selected.id} · ${fmtDateTime(selected.created_at)}`}
         />
       ) : null}

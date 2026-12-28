@@ -148,6 +148,7 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `POST /api/v1/backtests` | Run a backtest from inline `bars` **or** a stored `symbol`; persists the run; returns `{"run_id", "report"}`; audited as `backtest_run` |
 | `GET /api/v1/backtests` | List persisted run summaries, newest first |
 | `GET /api/v1/backtests/{id}` | Full persisted run (request params + report) |
+| `GET /api/v1/backtests/{id}/export?format=json\|csv\|equity` | Download a persisted run as an attachment (`Content-Disposition`): `json` (default) = full run incl. strategy/config/report; `csv` = trade log (`trade_no, entry_ts, entry_time_ist, entry_price, exit_ts, exit_time_ist, exit_price, qty, gross_pnl, costs, net_pnl`); `equity` = equity curve (`ts, time_ist, equity`). IST columns use fixed +05:30. Unknown format → `400` |
 | `POST /api/v1/regime` | Classify the regime vector for a stored `symbol` or inline `bars` (optional `config`: `min_dwell_bars`, `confidence_threshold`, `exchange`) and select a playbook; returns `{"symbol","report","playbook"}`; audited as `regime_evaluated` |
 | `GET /api/v1/playbooks` | Playbook registry (`registry_version` `pb-2026.12-v1` + entries) |
 | `POST /api/v1/walkforward` | Rolling walk-forward validation for `ema_cross` from inline `bars` **or** a stored `symbol`: `config` (`qty` required, plus equity/slippage/segment) + `walkforward` (`train_bars`, `test_bars`, optional `fast_grid`/`slow_grid`); returns `{"symbol","report"}`; audited as `walkforward_run` |
@@ -227,9 +228,10 @@ curl -s -X POST http://localhost:8080/api/v1/backtests -H 'Content-Type: applica
 }'
 # {"run_id":"20261228T012626-ada1a655","report":{...}}
 
-# 3) review later
+# 3) review later (and download: format=json (default) | csv (trades) | equity)
 curl -s http://localhost:8080/api/v1/backtests
 curl -s http://localhost:8080/api/v1/backtests/20261228T012626-ada1a655
+curl -s -OJ 'http://localhost:8080/api/v1/backtests/20261228T012626-ada1a655/export?format=csv'
 
 # 4) classify the regime vector and select a playbook for the stored symbol
 curl -s -X POST http://localhost:8080/api/v1/regime -H 'Content-Type: application/json' \
@@ -294,7 +296,7 @@ the equity curve is a hand-rolled SVG component.
 | Payoff | Options strategy analyser over `POST /api/v1/payoff`: leg builder (buy/sell CE/PE, strike, premium, qty, optional IV) with presets (long call, bull call spread, short straddle, iron condor, long put) → expiry payoff SVG, net premium, max profit/loss (bounded or unbounded), breakeven chips, BSM Greeks + per-leg table, and the spot × IV scenario P&L matrix; assumptions listed |
 | Journal | Paper trade journal over `/api/v1/journal`: create/edit form (symbol, side, status, segment, strategy, confidence, entry/stop/target/qty, auto-preview 1R risk, exit + review when closed, tags, thesis/risk plan/review) and entry cards with derived realized P&L and R-multiple, plus a summary strip (open/planned/closed counts, closed win rate, total realized, avg R) |
 | Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import`, auto-fills the symbol from the filename; lists stored symbols with bar counts and IST range |
-| Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report |
+| Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report; JSON / CSV links download exports (`/api/v1/backtests/{id}/export`). Any displayed run (Backtest result or Runs detail) also shows Download links for run JSON, trade-log CSV and equity CSV |
 
 All timestamps render in `Asia/Kolkata`. The header shows `execution`, version,
 env and engine online/offline from `GET /api/v1/meta`.
