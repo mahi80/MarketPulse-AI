@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -28,6 +29,12 @@ import (
 // implements it in production; tests substitute a fake.
 type Backtester interface {
 	Backtest(ctx context.Context, req engine.BacktestRequest) (*engine.Report, error)
+}
+
+// HealthChecker is an optional capability a Backtester can implement so
+// GET /readyz can report whether its compute backend is usable.
+type HealthChecker interface {
+	CheckHealth() error
 }
 
 type Server struct {
@@ -172,10 +179,101 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
-// handleReadyz reports readiness. Dependency checks (Postgres, object store,
-// engine sidecar) will be added here as those integrations land.
+type readyCheck struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Status string `json:"status"` // ok | disabled | failed
+	Detail string `json:"detail,omitempty"`
+}
+
+type readyResponse struct {
+	Status  string       `json:"status"` // ready | not_ready
+	Version string       `json:"version"`
+	Env     string       `json:"env"`
+	Checks  []readyCheck `json:"checks"`
+}
+
+// handleReadyz reports readiness with live dependency probes: the data
+// directory and audit file must be writable, and a configured engine binary
+// must resolve to an executable path. Disabled optional dependencies (no
+// ENGINE_BIN / AUDIT_FILE) are reported as status "disabled" and do not fail
+// readiness. It returns 503 with status "not_ready" when any check fails.
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
+	checks := []readyCheck{
+		s.checkDataDir(),
+		s.checkAuditFile(),
+		s.checkEngine(),
+	}
+	resp := readyResponse{Status: "ready", Version: s.cfg.Version, Env: s.cfg.Env, Checks: checks}
+	code := http.StatusOK
+	for _, c := range checks {
+		if !c.OK {
+			resp.Status = "not_ready"
+			code = http.StatusServiceUnavailable
+			break
+		}
+	}
+	writeJSON(w, code, resp)
+}
+
+func (s *Server) checkDataDir() readyCheck {
+	c := readyCheck{Name: "data_dir", Status: "failed", Detail: "data directory is not writable"}
+	dir := s.cfg.DataDir
+	if dir == "" {
+		dir = "data"
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return c
+	}
+	f, err := os.CreateTemp(dir, ".readyz-*")
+	if err != nil {
+		return c
+	}
+	name := f.Name()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return c
+	}
+	if err := os.Remove(name); err != nil {
+		return c
+	}
+	c.OK = true
+	c.Status = "ok"
+	c.Detail = "writable"
+	return c
+}
+
+func (s *Server) checkAuditFile() readyCheck {
+	if s.cfg.AuditFile == "" {
+		return readyCheck{Name: "audit", OK: true, Status: "disabled", Detail: "AUDIT_FILE not configured"}
+	}
+	c := readyCheck{Name: "audit", Status: "failed", Detail: "audit file is not writable"}
+	f, err := os.OpenFile(s.cfg.AuditFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return c
+	}
+	if err := f.Close(); err != nil {
+		return c
+	}
+	c.OK = true
+	c.Status = "ok"
+	c.Detail = "writable"
+	return c
+}
+
+func (s *Server) checkEngine() readyCheck {
+	if s.bt == nil {
+		return readyCheck{Name: "engine", OK: true, Status: "disabled", Detail: "ENGINE_BIN not configured; compute endpoints return 503"}
+	}
+	c := readyCheck{Name: "engine", Status: "ok", OK: true, Detail: "configured"}
+	if hc, ok := s.bt.(HealthChecker); ok {
+		if err := hc.CheckHealth(); err != nil {
+			c.OK = false
+			c.Status = "failed"
+			c.Detail = "engine binary is not executable"
+		}
+	}
+	return c
 }
 
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {

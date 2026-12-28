@@ -193,6 +193,18 @@ func New(bin string, timeout time.Duration) *Client {
 	return &Client{Bin: bin, Timeout: timeout, run: execRunner}
 }
 
+// CheckHealth reports whether the configured sidecar binary resolves to an
+// executable path. It does not start a process.
+func (c *Client) CheckHealth() error {
+	if strings.TrimSpace(c.Bin) == "" {
+		return errors.New("engine binary not configured")
+	}
+	if _, err := exec.LookPath(c.Bin); err != nil {
+		return fmt.Errorf("engine binary %q is not executable: %w", c.Bin, err)
+	}
+	return nil
+}
+
 func execRunner(ctx context.Context, bin string, stdin []byte) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin)
 	cmd.Stdin = bytes.NewReader(stdin)

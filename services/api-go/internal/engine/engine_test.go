@@ -4,10 +4,29 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestCheckHealth(t *testing.T) {
+	if err := New("", time.Second).CheckHealth(); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("empty bin err = %v", err)
+	}
+	missing := New(filepath.Join(t.TempDir(), "no-such-engine"), time.Second)
+	if err := missing.CheckHealth(); err == nil || !strings.Contains(err.Error(), "not executable") {
+		t.Fatalf("missing bin err = %v", err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("executable: %v", err)
+	}
+	if err := New(self, time.Second).CheckHealth(); err != nil {
+		t.Fatalf("existing executable rejected: %v", err)
+	}
+}
 
 func TestBacktestHappyPath(t *testing.T) {
 	var gotStdin []byte
