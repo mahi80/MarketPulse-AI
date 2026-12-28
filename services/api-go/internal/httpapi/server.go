@@ -13,6 +13,7 @@ import (
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/config"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/engine"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/ingest"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/instruments"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/journal"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/marketcal"
@@ -38,6 +39,7 @@ type Server struct {
 	indicators  IndicatorEngine
 	playbooks   *playbook.Registry
 	bars        *bars.Store
+	ingest      *ingest.Service
 	runs        *runs.Store
 	journal     *journal.Store
 	holidays    map[string]bool
@@ -89,6 +91,7 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 	if ie, ok := bt.(IndicatorEngine); ok {
 		s.indicators = ie
 	}
+	s.ingest = ingest.New(s.bars, s.calendar, aud, dataDir)
 	s.routes()
 	return s
 }
@@ -104,6 +107,10 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/v1/quality/bars", s.handleQualityList)
 	s.mux.HandleFunc("GET /api/v1/quality/bars/{symbol}", s.handleQualityGet)
+
+	s.mux.HandleFunc("POST /api/v1/ingestions", s.handleIngestionRun)
+	s.mux.HandleFunc("GET /api/v1/ingestions", s.handleIngestionList)
+	s.mux.HandleFunc("GET /api/v1/ingestions/{id}", s.handleIngestionGet)
 
 	s.mux.HandleFunc("GET /api/v1/instruments", s.handleInstrumentList)
 	s.mux.HandleFunc("POST /api/v1/instruments", s.handleInstrumentSave)
