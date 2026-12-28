@@ -18,6 +18,18 @@ type OllamaClient struct {
 	http    *http.Client
 }
 
+// DefaultChatTimeout bounds one Ollama chat call when no timeout is configured.
+const DefaultChatTimeout = 60 * time.Second
+
+// EffectiveChatTimeout returns the chat-call timeout the client applies for a
+// configured value: non-positive values fall back to DefaultChatTimeout.
+func EffectiveChatTimeout(configured time.Duration) time.Duration {
+	if configured <= 0 {
+		return DefaultChatTimeout
+	}
+	return configured
+}
+
 // NewOllamaClient builds an Ollama adapter. Empty model defaults to qwen2.5:7b.
 func NewOllamaClient(baseURL, model string, timeout time.Duration) *OllamaClient {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
@@ -25,10 +37,7 @@ func NewOllamaClient(baseURL, model string, timeout time.Duration) *OllamaClient
 	if m == "" {
 		m = "qwen2.5:7b"
 	}
-	if timeout <= 0 {
-		timeout = 60 * time.Second
-	}
-	return &OllamaClient{baseURL: base, model: m, http: &http.Client{Timeout: timeout}}
+	return &OllamaClient{baseURL: base, model: m, http: &http.Client{Timeout: EffectiveChatTimeout(timeout)}}
 }
 
 // Model returns the configured model name.

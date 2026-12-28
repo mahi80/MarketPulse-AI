@@ -5,37 +5,19 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/pgtest"
 )
 
-// integrationStore connects to TEST_DATABASE_URL (e.g. a localhost tunnel to
-// the kavyansh PostgreSQL container) and resets the account schema. Tests are
-// skipped in CI where no database is configured.
+// integrationStore connects to TEST_DATABASE_URL in a fresh schema owned by
+// this package (see internal/pgtest), so it cannot collide with other packages'
+// integration tests running in parallel. Tests skip when the variable is unset.
 func integrationStore(t *testing.T) (*Store, *sql.DB) {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test")
-	}
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		t.Fatalf("database unreachable: %v", err)
-	}
-	if _, err := db.ExecContext(ctx,
-		`DROP TABLE IF EXISTS messages, conversations, sessions, memberships, users, tenants CASCADE`); err != nil {
-		t.Fatalf("reset schema: %v", err)
-	}
+	db := pgtest.Open(t, "it_accounts")
 	store, err := NewWithOptions(db, Options{Iterations: 1500, Rand: rand.Reader})
 	if err != nil {
 		t.Fatalf("NewWithOptions: %v", err)

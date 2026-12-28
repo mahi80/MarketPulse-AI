@@ -43,6 +43,25 @@ jobs:
     defaults:
       run:
         working-directory: services/api-go
+    # Throwaway database for the PostgreSQL integration tests (accounts,
+    # assistant). Each test package uses its own schema (internal/pgtest), so
+    # `go test ./...` can run them in parallel.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: marketpulse
+          POSTGRES_PASSWORD: marketpulse-ci
+          POSTGRES_DB: marketpulse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U marketpulse -d marketpulse_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://marketpulse:marketpulse-ci@127.0.0.1:5432/marketpulse_test?sslmode=disable
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

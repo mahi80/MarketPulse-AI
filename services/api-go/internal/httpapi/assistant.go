@@ -146,6 +146,9 @@ func (s *Server) handleAssistantMessageSend(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	// The chat call may outlast the server-wide WriteTimeout; extend it so the
+	// reply is delivered instead of silently dropped.
+	extendDeadlines(w, 0, s.assistantMessageWriteWindow())
 	var req assistantMessageRequest
 	if err := decodeReviewJSON(w, r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -319,6 +322,10 @@ func (s *Server) handleAssistantTranscribe(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "speech-to-text unavailable: STT_URL not configured"})
 		return
 	}
+	// Uploading up to MaxAudioBytes and the STT call can both outlast the
+	// server-wide Read/WriteTimeout; extend them only for authorised writers.
+	readWindow, writeWindow := s.transcribeWindows()
+	extendDeadlines(w, readWindow, writeWindow)
 	r.Body = http.MaxBytesReader(w, r.Body, assistant.MaxAudioBytes+(1<<20))
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		var maxErr *http.MaxBytesError
