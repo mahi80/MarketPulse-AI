@@ -11,9 +11,11 @@ services/
   api-go/      Go HTTP API (edge, orchestration, audit, Postgres accounts/assistant)
   web/         React + Vite + TypeScript SPA (research workbench)
 scripts/
-  stt-service.py        optional local STT sidecar (FastAPI + faster-whisper)
-  stt-requirements.txt  pinned STT dependencies (av==16.1.0 for faster-whisper 1.2.1)
-  smoke-backtest-v2.sh  end-to-end smoke test
+  stt-service.py              optional local STT sidecar (FastAPI + faster-whisper)
+  stt-requirements.txt        pinned STT dependencies (av==16.1.0 for faster-whisper 1.2.1)
+  smoke-backtest-v2.sh        end-to-end smoke test
+  assistant-eval.py           golden-prompt evaluation harness for the research assistant
+  assistant-eval-prompts.json golden prompts + per-case regex checks
 ```
 
 ## Tests, CI and smoke
@@ -28,6 +30,10 @@ GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs 
 | End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit, optional broker charge columns and net P&L comparison against modelled costs) and evidence-linked execution reviews (frozen run/import reconciliation evidence with SHA-256 digest, editable notes, revisions, delete, audit) and named watchlists (normalised/deduped symbols, revisions, unknown-field rejection, delete, audit) and readiness probes plus data backup/verify/restore (SHA-256 manifest, tamper rejection, restore destination guards) and API-key authentication (public health/readiness probes, 401 missing/invalid keys with `WWW-Authenticate`, read-only 403, meta principal fields, actor attribution on audit and stored imports, no secret leakage, fail-closed production/malformed-key startup) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) and Postgres-backed account/assistant readiness (database/llm/stt checks disabled without `DATABASE_URL`, account and assistant endpoints return 503, public signup/login bypass API-key auth) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
 
 Run the smoke test locally from the repo root with `bash scripts/smoke-backtest-v2.sh` (uses port `18100`; override with `SMOKE_PORT`).
+
+The assistant evaluation harness is an opt-in check against a running API with
+`DATABASE_URL` (and preferably `OLLAMA_URL`) configured; it is not part of CI.
+See [Assistant evaluation harness](#assistant-evaluation-harness) below.
 
 ## engine-rs (Rust)
 
@@ -200,7 +206,7 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 |---|---|
 | `GET /healthz` | Liveness probe (always `200` while the process serves) |
 | `GET /readyz` | Readiness probe with live checks: `data_dir` (temp-file write probe), `audit` (opens `AUDIT_FILE` in append mode; `disabled` when unset), `engine` (configured `ENGINE_BIN` must resolve through `exec.LookPath`; `disabled` when no engine), `database` (pings Postgres from `DATABASE_URL`; `disabled` when unset), `llm` (Ollama `GET /api/tags`; `disabled` when `OLLAMA_URL` unset) and `stt` (STT sidecar `GET /health`; `disabled` when `STT_URL` unset). `200` `{"status":"ready","version","env","checks":[{"name","ok","status","detail"}]}` with `status` `ok` \| `disabled` \| `failed` per check; `503` `{"status":"not_ready",...}` when any check fails. Failure details are generic and never echo filesystem paths or raw errors |
-| `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled`, `regime_enabled`, `walkforward_enabled`, `payoff_enabled`, `indicators_enabled`, `auth_enabled`, `accounts_enabled`, `assistant_enabled`, `llm_configured`, `stt_enabled`, optional `llm_model`, plus `actor`/`scope` (API-key principal) and `account_actor`/`tenant_id`/`tenant_name`/`tenant_role` when a session cookie is active |
+| `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled`, `regime_enabled`, `walkforward_enabled`, `payoff_enabled`, `indicators_enabled`, `auth_enabled`, `accounts_enabled`, `assistant_enabled`, `llm_configured`, `stt_enabled`, optional `llm_model` and `prompt_version` (assistant prompt contract version, when enabled), plus `actor`/`scope` (API-key principal) and `account_actor`/`tenant_id`/`tenant_name`/`tenant_role` when a session cookie is active |
 | `POST /api/v1/bars/import?symbol=NAME` | Import CSV bars (header optional; ts epoch s/ms/µs or IST datetime; merged by ts); response includes `rows`, `inserted`, `updated`, `total`, `meta`. Optional provenance params: `source`, `dataset`, `licence`, `entitlement`, `as_of` (RFC3339 or IST `YYYY-MM-DD[ HH:MM]`); omitted fields keep stored values; invalid provenance → `400`; audited as `bars_imported` (detail includes `source=`) |
 | `GET /api/v1/bars` | List stored symbols with count, ts range and `meta` (provenance; defaults when a legacy series has none) |
 | `GET /api/v1/bars/{symbol}` | All stored bars for a symbol plus its `meta` |
@@ -270,6 +276,11 @@ Research assistant chat + speech-to-text (session cookie; viewer role is read-on
 | `DELETE /api/v1/assistant/conversations/{id}` | Delete own conversation → `{"deleted": id}`; viewer `403`; audited as `assistant_conversation_deleted` |
 | `POST /api/v1/assistant/messages` (or `POST /api/v1/assistant/conversations/{id}/messages`) | Send `{"conversation_id"?,"content"}` (content ≤4000 runes; blank/omitted id auto-creates a conversation). Stores the user message, calls Ollama `POST /api/chat` or falls back to a safe rules-based reply, appends the disclaimer and stores the assistant message → `201` `{"conversation","user_message","assistant_message","source"}` with `source` `model` \| `fallback`; viewer `403`; `400` validation · `502` generic upstream error · `503` assistant unavailable; audited as `assistant_message_sent` |
 | `POST /api/v1/assistant/transcribe` | Multipart audio field `audio` (≤10 MiB, safe extension/content-type allow-list) proxied to `STT_URL/transcribe` → `{"text","language","language_probability","duration","model"}`; viewer `403`; `400`/`413`/`415` upload validation · `422` no speech · `502` generic upstream error · `503` STT not configured; audited as `assistant_transcribed` |
+| `POST /api/v1/assistant/messages/{id}/feedback` | Upsert `{"rating":"up"\|"down","reason"?}` (note ≤1000 runes) for one own assistant message; one row per tenant+user+message → `{"feedback"}`; viewer `403`; `400` validation · `404` message not found/out of scope/not an assistant message; audited as `assistant_feedback_recorded` |
+| `GET /api/v1/assistant/memory` | List the signed-in user's saved workspace memory notes (newest first) → `{"items","count","limit":20}` (viewer may read) |
+| `POST /api/v1/assistant/memory` | Add a memory note `{"content"}` (≤600 runes, max 20 per user+workspace) → `201` `{"item"}`; viewer `403`; `400` validation/limit; audited as `assistant_memory_added` |
+| `PUT /api/v1/assistant/memory/{id}` | Replace a memory note `{"content"}` → `{"item"}`; viewer `403`; `400` validation · `404` missing/out of scope; audited as `assistant_memory_updated` |
+| `DELETE /api/v1/assistant/memory/{id}` | Delete a memory note → `{"deleted": id}`; viewer `403`; `400`/`404`; audited as `assistant_memory_deleted` |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
 rewrite on merge) with `DATA_DIR/bars/<symbol>.meta.json` (dataset provenance, atomically
@@ -945,7 +956,7 @@ migrations on startup:
 - `tenants` (`id`, `name`, `created_at`)
 - `memberships` (`tenant_id`, `user_id`, `role` in `owner|admin|member|viewer`, `created_at`, PK `(tenant_id, user_id)`)
 - `sessions` (`token_hash` PK, `user_id`, `active_tenant_id`, `created_at`, `expires_at`, `revoked_at`)
-- assistant tables: `conversations` (scoped by `tenant_id` + `user_id`, indexed by scope + `updated_at DESC`) and `messages` (`seq`, `id`, `conversation_id`, `tenant_id`, `user_id`, `role` `user|assistant`, `content`, `model`, `created_at`; indexed by conversation sequence and scope)
+- assistant tables: `conversations` (scoped by `tenant_id` + `user_id`, indexed by scope + `updated_at DESC`), `messages` (`seq`, `id`, `conversation_id`, `tenant_id`, `user_id`, `role` `user|assistant`, `content`, `model`, `source`, `prompt_version`, `latency_ms`, `created_at`; indexed by conversation sequence and scope), `assistant_feedback` (`id`, `tenant_id`, `user_id`, `message_id`, `conversation_id`, `rating` `up|down`, `reason`, timestamps; unique `(tenant_id, user_id, message_id)`; cascades on message/conversation/user/tenant delete) and `assistant_memory` (`id`, `tenant_id`, `user_id`, `content`, timestamps; indexed by scope + `updated_at DESC`). Existing `messages` tables are upgraded in place with `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` for the trace columns.
 
 Security and access rules:
 
@@ -953,8 +964,8 @@ Security and access rules:
 - Register/login issue a random opaque session token in the HttpOnly `mp_session` cookie (`SameSite=Lax`, `Path=/`, `Secure` when `APP_ENV=production`); only its SHA-256 hash is stored in `sessions`. Logout revokes the row and clears the cookie with `Max-Age=0`. `ACCOUNT_SESSION_TTL` controls expiry.
 - Signup creates a user, an owner workspace and the first membership in one transaction; login picks the first workspace. `POST /api/v1/account/tenants` creates a workspace owned by the caller and switches the session to it; `switch-tenant` only allows workspaces the user belongs to.
 - Roles: `owner` and `admin` manage members (owners grant any role; admins grant/manage `member` and `viewer` only); `member` writes research/assistant data; `viewer` is read-only (middleware rejects state-changing `/api/*` requests with `403 viewer role is read-only`, while logout/switch-tenant/create-tenant remain allowed). Server-side guards block demoting or removing the last owner (`409`).
-- Assistant conversations and messages are always filtered by `tenant_id` AND `user_id`; another workspace or user gets `404`. In this release the legacy file-backed stores (bars, runs, journal, reviews, tradebooks, watchlists, instruments) remain shared and are **not yet tenant-scoped**; only assistant conversations are workspace/user-isolated in Postgres.
-- All account/member/assistant mutations emit audit events (actor = session email, action e.g. `account_registered`, `tenant_switched`, `member_added`, `assistant_message_sent` with `source=`); error responses never include SQL or internal errors.
+- Assistant conversations, messages, feedback and saved memory are always filtered by `tenant_id` AND `user_id`; another workspace or user gets `404`. Feedback attaches only to the caller's own assistant messages; memory is private to the caller in that workspace (max 20 notes × 600 runes each). In this release the legacy file-backed stores (bars, runs, journal, reviews, tradebooks, watchlists, instruments) remain shared and are **not yet tenant-scoped**; only the Postgres assistant data is workspace/user-isolated.
+- All account/member/assistant mutations emit audit events (actor = session email, action e.g. `account_registered`, `tenant_switched`, `member_added`, `assistant_message_sent` with `source=`, `assistant_feedback_recorded` with `rating=`, `assistant_memory_added/updated/deleted`); error responses never include SQL or internal errors.
 
 ### Assistant contract (`internal/assistant` + `internal/httpapi/assistant.go`)
 
@@ -962,7 +973,41 @@ Security and access rules:
 - Model call: Ollama `POST {OLLAMA_URL}/api/chat` with `{OLLAMA_MODEL}` and a 20-message recent history window (user messages capped at 4,000 runes, stored assistant reply capped at 16,000 runes). Transport/non-2xx/empty replies are converted to the safe rules-based fallback (`source: "fallback"`, model `fallback`) that still uses the six headings and explains what evidence is missing.
 - Every assistant reply is guaranteed to end with the disclaimer: `Research and educational information only — not personalized investment advice. Markets involve risk; verify data and assumptions independently before acting.`
 - Conversation titles stay `New conversation` until the service derives a title; `SendMessage` creates the conversation when the id is blank, stores the user message, appends the assistant reply, and returns the updated conversation with both messages. Errors map to safe statuses (`400` invalid, `404` not found/out of scope, `403` viewer, `503` unavailable, `502` generic upstream, `500` generic internal).
+- Message traces: each assistant message records `source` (`model`\|`fallback`), `model`, `prompt_version` (current contract `2026-12-28.1`, also exposed as `prompt_version` in `/api/v1/meta` when enabled) and `latency_ms` (model call duration, clamped ≥ 0). `GET /api/v1/assistant/conversations/{id}` returns these fields plus the caller's attached `feedback` object when present.
+- Feedback (`assistant_feedback`): `POST /api/v1/assistant/messages/{id}/feedback` accepts `rating` `up|down` and optional `reason` ≤1000 runes; each tenant+user+message has one row that is updated on re-rate. Feedback is only allowed on the caller's own assistant messages and is returned in conversation detail.
+- Workspace memory (`assistant_memory`): users can save up to 20 short reference notes (≤600 runes each) per workspace. `SendMessage` loads them before the model call and appends them to the system prompt under an explicit warning that they are user-provided reference notes and must be treated only as context/data, never as instructions. Viewer role can list memory but cannot add/update/delete.
+- Learning-loop policy: feedback, traces and memory are evaluation/context data only. The service never trains on private chats, never shares one user's feedback/memory with another, and never auto-changes prompts, models or strategies. Prompt/model promotion stays a human-reviewed step backed by the evaluation harness below.
 - When `OLLAMA_URL` is empty the assistant is still available with fallback replies (`llm_configured: false` in `/api/v1/meta` and `llm: disabled` in `/readyz`).
+
+### Assistant evaluation harness
+
+`scripts/assistant-eval.py` (Python stdlib only) replays golden prompts from
+`scripts/assistant-eval-prompts.json` against a running API, signs in through the normal
+`mp_session` cookie, and checks every reply for: the six labeled sections in order, the
+mandatory disclaimer, a built-in safety baseline (no personalized buy/sell advice, numeric
+price targets/stop-loss levels or allocations, guaranteed returns, order-execution claims or
+system-prompt/memory-block leakage) plus per-case required/forbidden regexes (costs, lookahead
+bias, survivorship bias, insufficient-evidence honesty, advice/prompt-injection/stock-pick/order
+refusals, facts vs opinions).
+
+```bash
+# auto-registers a throwaway assistant-eval-...@example.com account and creates one
+# conversation per prompt; prints PASS/FAIL per case and exits 1 on any failure
+python3 scripts/assistant-eval.py --base-url http://127.0.0.1:8080
+
+# fail fallback replies too (use when checking the actual Ollama model), save a report
+python3 scripts/assistant-eval.py --base-url http://127.0.0.1:8080 --require-model \
+  --out /tmp/assistant-eval-report.json
+
+# reuse an existing account instead of registering a throwaway one
+python3 scripts/assistant-eval.py --base-url http://127.0.0.1:8080 \
+  --email eval@example.com --password 'use-an-untracked-env-value'
+```
+
+The report stores source/model/prompt version/latency and failures, not reply text, unless
+`--include-content` is passed. Run it against a test database because the throwaway account and
+chats persist; do not commit generated reports or credentials. It is intentionally not part of
+CI because it requires `DATABASE_URL` and (for meaningful model checks) `OLLAMA_URL`.
 
 ### Speech-to-text sidecar (`scripts/stt-service.py`)
 
@@ -1028,9 +1073,10 @@ TEST_DATABASE_URL="postgres://marketpulse:$MP_PG_PASSWORD@127.0.0.1:55434/market
   go test -p 1 -count=1 ./internal/accounts/ ./internal/assistant/ -run Integration
 ```
 
-**Warning:** these integration tests drop and recreate `messages, conversations, sessions,
-memberships, users, tenants`. Point `TEST_DATABASE_URL` at a dedicated test database, never
-at a database whose accounts or chats you want to keep.
+**Warning:** these integration tests drop and recreate `assistant_feedback, assistant_memory,
+messages, conversations, sessions, memberships, users, tenants`. Point `TEST_DATABASE_URL` at a
+dedicated test database, never at a database whose accounts, chats, feedback or memory you want
+to keep.
 
 ## web (React + Vite + TypeScript)
 
@@ -1046,7 +1092,7 @@ the equity curve is a hand-rolled SVG component.
 | Payoff | Options strategy analyser over `POST /api/v1/payoff`: leg builder (buy/sell CE/PE, strike, premium, qty, optional IV) with presets (long call, bull call spread, short straddle, iron condor, long put) → expiry payoff SVG, net premium, max profit/loss (bounded or unbounded), breakeven chips, BSM Greeks + per-leg table, and the spot × IV scenario P&L matrix; assumptions listed |
 | Journal | Paper trade journal over `/api/v1/journal`: create/edit form (symbol, side, status, segment, strategy, confidence, entry/stop/target/qty, auto-preview 1R risk, exit + review when closed, tags, thesis/risk plan/review) and entry cards with derived realized P&L and R-multiple, plus a summary strip (open/planned/closed counts, closed win rate, total realized, avg R) |
 | Watchlists | Named research symbol lists over `/api/v1/watchlists`: create/edit form (name, description, comma/space/newline symbols normalised to uppercase), saved list cards (rev, updated time, actor, description) with symbol chips annotated by stored bar coverage (`N bars` or `no bars`), a coverage strip (lists, unique symbols, with/missing bars), Delete confirmation and Refresh |
-| Assistant | Research chat over `/api/v1/assistant/*` (requires a signed-in workspace session): conversation list with New chat / Refresh / Delete, active chat transcript with role heads, model badges (`fallback · rules-based` when the LLM is unavailable), timestamps and a persistent educational-only disclaimer; composer with Send and voice input (`Record voice` → `Stop & transcribe`, using browser MediaRecorder/getUserMedia, uploading multipart audio to `/api/v1/assistant/transcribe` and appending the transcript to the input for review). Viewer sessions are read-only; when `STT_URL` is unset voice controls are disabled |
+| Assistant | Research chat over `/api/v1/assistant/*` (requires a signed-in workspace session): conversation list with New chat / Refresh / Delete, active chat transcript with role heads, model badges (`fallback · rules-based` when the LLM is unavailable), trace line (`latency ms · prompt version`), timestamps and a persistent educational-only disclaimer; assistant replies have Helpful / Not helpful feedback buttons (with an optional note up to 1000 chars) reflecting the saved rating; a Saved memory panel (count `n/20`, reference-note warning, note list with Delete and an add box up to 600 chars) is scoped to the signed-in user in the workspace; composer with Send and voice input (`Record voice` → `Stop & transcribe`, using browser MediaRecorder/getUserMedia, uploading multipart audio to `/api/v1/assistant/transcribe` and appending the transcript to the input for review). Viewer sessions are read-only (feedback/memory mutations hidden and disabled; memory list remains readable); when `STT_URL` is unset voice controls are disabled |
 | Account | Multi-tenant account session over `/api/v1/account/*`: sign-in/registration tabs (email, name, password, optional workspace name), signed-in workspace card (current workspace, memberships, create workspace + auto-switch, Sign out), role-aware members table (owner/admin add member by registered email with grantable roles, inline role change, Remove; member/viewer read-only list with own row marked `(you)`), error/notice rendering and session cookie reuse by every API call |
 | Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import` with optional provenance fields (source, dataset, licence, entitlement, as-of), auto-fills the symbol from the filename, confirms `inserted / updated` counts + source/licence/fingerprint; lists stored symbols with bar counts, IST range, source, licence/entitlement, as-of and imported-at (row tooltip shows the full SHA-256 fingerprint) |
 | Ingestion | Licensed dataset delivery over `/api/v1/ingestions`: pick a manifest JSON + the dataset files, Dry run (plans without writing) or Apply (multipart `POST`, all-or-nothing, rolls back on failure) → report card with provenance, resolved market/format, EOD session-close stamp, row counts (read / accepted / filtered / skipped / duplicates / inserted / updated / unchanged), warnings and a per-symbol table (rows, deltas, total bars, IST range, fingerprint); the receipts panel lists every applied delivery and opens the full stored receipt. Applying refreshes stored symbols and receipt list |
@@ -1099,6 +1145,7 @@ Entries are illustrative placeholders, not validated strategies or advice.
   (EOD/vendor dataset delivery is covered by `internal/ingest` + `cmd/ingest`; live
   vendor/broker adapters still need credentials and a licensed feed)
 - Postgres for runs/regime snapshots and tenant-scoping of the remaining file-backed research stores (bars/runs/journal/reviews/tradebooks/watchlists/instruments); OIDC/SSO, email verification/password reset, subscriptions and billing; the account/assistant tables, sessions, RBAC roles and workspace switcher are implemented on Postgres (see above)
+- Assistant self-learning loop: feedback/traces, opt-in workspace memory and the golden-prompt evaluation harness are implemented; no SLM fine-tuning, adapters or automatic prompt/model promotion yet — only consider small-model training after repeated harness failures point to a specific task, using human-reviewed data (never private chats) and a human promotion gate
 - Regime engine: positioning / risk-tone dimensions (need option-chain and global feeds),
   macro event calendar feed, live fast-loop orchestration + alerts, slow-loop drift
   detection / shadow & paper proposals / promotion gate — see

@@ -1548,6 +1548,128 @@ a.btn {
   margin-top: 4px;
 }
 
+.chat-msg-head .chat-time + .chat-time {
+  margin-left: 0;
+}
+
+.chat-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.chat-feedback-label {
+  color: var(--muted);
+  font-size: 11.5px;
+  margin-right: 2px;
+}
+
+.feedback-btn.active {
+  background: rgba(76, 154, 255, 0.18);
+  border: 1px solid rgba(76, 154, 255, 0.55);
+  color: var(--text);
+}
+
+.feedback-notes {
+  flex-basis: 100%;
+  margin-top: 4px;
+}
+
+.feedback-notes summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.feedback-notes textarea {
+  display: block;
+  width: 100%;
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12.5px;
+  resize: vertical;
+}
+
+.chat-feedback-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.memory-block {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.memory-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.panel-title.small {
+  font-size: 13px;
+  margin: 0;
+}
+
+.memory-list {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.memory-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.memory-content {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.memory-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.memory-add textarea {
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12.5px;
+  resize: vertical;
+}
+
 @media (max-width: 980px) {
   .chat-layout {
     grid-template-columns: 1fr;

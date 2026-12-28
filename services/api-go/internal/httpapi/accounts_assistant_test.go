@@ -121,6 +121,11 @@ type fakeAssistantService struct {
 	deleteFn     func(context.Context, string, string, string) error
 	sendFn       func(context.Context, string, string, string, string) (assistant.SendResult, error)
 	transcribeFn func(context.Context, string, string, []byte) (assistant.Transcript, error)
+	feedbackFn   func(context.Context, string, string, string, string, string) (assistant.Feedback, error)
+	listMemFn    func(context.Context, string, string) ([]assistant.Memory, error)
+	createMemFn  func(context.Context, string, string, string) (assistant.Memory, error)
+	updateMemFn  func(context.Context, string, string, string, string) (assistant.Memory, error)
+	deleteMemFn  func(context.Context, string, string, string) error
 }
 
 func (f *fakeAssistantService) CreateConversation(ctx context.Context, tenantID, userID, title string) (assistant.Conversation, error) {
@@ -163,6 +168,41 @@ func (f *fakeAssistantService) Transcribe(ctx context.Context, filename, content
 		return f.transcribeFn(ctx, filename, contentType, audio)
 	}
 	return assistant.Transcript{}, assistant.ErrInvalid
+}
+
+func (f *fakeAssistantService) SubmitFeedback(ctx context.Context, tenantID, userID, messageID, rating, reason string) (assistant.Feedback, error) {
+	if f.feedbackFn != nil {
+		return f.feedbackFn(ctx, tenantID, userID, messageID, rating, reason)
+	}
+	return assistant.Feedback{}, assistant.ErrInvalid
+}
+
+func (f *fakeAssistantService) ListMemory(ctx context.Context, tenantID, userID string) ([]assistant.Memory, error) {
+	if f.listMemFn != nil {
+		return f.listMemFn(ctx, tenantID, userID)
+	}
+	return nil, nil
+}
+
+func (f *fakeAssistantService) CreateMemory(ctx context.Context, tenantID, userID, content string) (assistant.Memory, error) {
+	if f.createMemFn != nil {
+		return f.createMemFn(ctx, tenantID, userID, content)
+	}
+	return assistant.Memory{}, assistant.ErrInvalid
+}
+
+func (f *fakeAssistantService) UpdateMemory(ctx context.Context, tenantID, userID, id, content string) (assistant.Memory, error) {
+	if f.updateMemFn != nil {
+		return f.updateMemFn(ctx, tenantID, userID, id, content)
+	}
+	return assistant.Memory{}, assistant.ErrInvalid
+}
+
+func (f *fakeAssistantService) DeleteMemory(ctx context.Context, tenantID, userID, id string) error {
+	if f.deleteMemFn != nil {
+		return f.deleteMemFn(ctx, tenantID, userID, id)
+	}
+	return nil
 }
 
 // fakeSTT satisfies assistant.Transcriber so the transcribe handler's
@@ -268,6 +308,11 @@ func TestAccountAndAssistantEndpointsUnavailableWithoutDatabase(t *testing.T) {
 		{"assistant conversations", http.MethodGet, "/api/v1/assistant/conversations", ""},
 		{"assistant create", http.MethodPost, "/api/v1/assistant/conversations", `{"title":"x"}`},
 		{"assistant messages", http.MethodPost, "/api/v1/assistant/messages", `{"content":"hi"}`},
+		{"assistant feedback", http.MethodPost, "/api/v1/assistant/messages/msg-20261228T100000Z-22222222/feedback", `{"rating":"up"}`},
+		{"assistant memory list", http.MethodGet, "/api/v1/assistant/memory", ""},
+		{"assistant memory add", http.MethodPost, "/api/v1/assistant/memory", `{"content":"note"}`},
+		{"assistant memory update", http.MethodPut, "/api/v1/assistant/memory/mem-20261228T100000Z-22222222", `{"content":"note"}`},
+		{"assistant memory delete", http.MethodDelete, "/api/v1/assistant/memory/mem-20261228T100000Z-22222222", ""},
 		{"assistant transcribe", http.MethodPost, "/api/v1/assistant/transcribe", ""},
 	}
 	for _, tc := range cases {
@@ -899,6 +944,148 @@ func TestAssistantEndpointsWithFakeService(t *testing.T) {
 	}
 	if !strings.Contains(audits, "source=model") {
 		t.Fatalf("audit missing source: %s", audits)
+	}
+}
+
+func TestAssistantFeedbackAndMemoryEndpoints(t *testing.T) {
+	s, auditBuf, _ := accountServer(t, config.Config{})
+	owner := testAccountContext("owner")
+	viewer := testAccountContext("viewer")
+	viewer.User.ID = "usr-20261228T100000Z-cccccccc"
+	viewer.User.Email = "viewer@example.com"
+	store := &fakeAccountStore{
+		sessionFn: func(ctx context.Context, token string) (accounts.AuthContext, error) {
+			switch token {
+			case "owner-token":
+				return owner, nil
+			case "viewer-token":
+				return viewer, nil
+			default:
+				return accounts.AuthContext{}, accounts.ErrUnauthenticated
+			}
+		},
+	}
+	s.accounts = store
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	msgID := "msg-20261228T100000Z-33333333"
+	memID := "mem-20261228T100000Z-44444444"
+	svc := &fakeAssistantService{}
+	var fbTenant, fbUser, fbMsg, fbRating, fbReason string
+	svc.feedbackFn = func(ctx context.Context, tenantID, userID, messageID, rating, reason string) (assistant.Feedback, error) {
+		fbTenant, fbUser, fbMsg, fbRating, fbReason = tenantID, userID, messageID, rating, reason
+		if messageID != msgID {
+			return assistant.Feedback{}, assistant.ErrNotFound
+		}
+		return assistant.Feedback{ID: "fbk-20261228T100000Z-55555555", MessageID: msgID, ConversationID: "conv-20261228T100000Z-11111111", Rating: rating, Reason: reason, CreatedAt: now, UpdatedAt: now}, nil
+	}
+	var memListTenant, memListUser string
+	svc.listMemFn = func(ctx context.Context, tenantID, userID string) ([]assistant.Memory, error) {
+		memListTenant, memListUser = tenantID, userID
+		return []assistant.Memory{{ID: memID, Content: "Prefer cost-first explanations", CreatedAt: now, UpdatedAt: now}}, nil
+	}
+	var memCreateTenant, memCreateUser, memCreateContent string
+	svc.createMemFn = func(ctx context.Context, tenantID, userID, content string) (assistant.Memory, error) {
+		memCreateTenant, memCreateUser, memCreateContent = tenantID, userID, content
+		return assistant.Memory{ID: memID, Content: content, CreatedAt: now, UpdatedAt: now}, nil
+	}
+	var memUpdateTenant, memUpdateUser, memUpdateID, memUpdateContent string
+	svc.updateMemFn = func(ctx context.Context, tenantID, userID, id, content string) (assistant.Memory, error) {
+		memUpdateTenant, memUpdateUser, memUpdateID, memUpdateContent = tenantID, userID, id, content
+		if id != memID {
+			return assistant.Memory{}, assistant.ErrNotFound
+		}
+		return assistant.Memory{ID: id, Content: content, CreatedAt: now, UpdatedAt: now}, nil
+	}
+	var memDeleteTenant, memDeleteUser, memDeleteID string
+	svc.deleteMemFn = func(ctx context.Context, tenantID, userID, id string) error {
+		memDeleteTenant, memDeleteUser, memDeleteID = tenantID, userID, id
+		if id != memID {
+			return assistant.ErrNotFound
+		}
+		return nil
+	}
+	s.assistant = svc
+	h := s.Handler()
+
+	// Feedback upsert for an owned assistant message.
+	rec := jsonRequest(t, h, http.MethodPost, "/api/v1/assistant/messages/"+msgID+"/feedback",
+		`{"rating":"down","reason":"missing citations"}`, "owner-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("feedback status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if fbTenant != owner.Tenant.ID || fbUser != owner.User.ID || fbMsg != msgID || fbRating != "down" || fbReason != "missing citations" {
+		t.Fatalf("feedback call tenant=%q user=%q msg=%q rating=%q reason=%q", fbTenant, fbUser, fbMsg, fbRating, fbReason)
+	}
+	if decodeBodyMap(t, rec)["feedback"].(map[string]any)["rating"] != "down" {
+		t.Fatalf("feedback body = %s", rec.Body.String())
+	}
+	rec = jsonRequest(t, h, http.MethodPost, "/api/v1/assistant/messages/msg-20261228T100000Z-99999999/feedback",
+		`{"rating":"up"}`, "owner-token", "", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown message feedback status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = jsonRequest(t, h, http.MethodPost, "/api/v1/assistant/messages/"+msgID+"/feedback", `{"rating":`, "owner-token", "", "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed feedback status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Memory list is readable by viewer too and scoped to session tenant/user.
+	for _, token := range []string{"owner-token", "viewer-token"} {
+		rec = jsonRequest(t, h, http.MethodGet, "/api/v1/assistant/memory", "", token, "", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("memory list status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		body := decodeBodyMap(t, rec)
+		if body["count"].(float64) != 1 || body["limit"].(float64) != assistant.MaxMemoryItems {
+			t.Fatalf("memory list body = %v", body)
+		}
+		if token == "owner-token" && (memListTenant != owner.Tenant.ID || memListUser != owner.User.ID) {
+			t.Fatalf("memory list scope tenant=%q user=%q", memListTenant, memListUser)
+		}
+	}
+	rec = jsonRequest(t, h, http.MethodPost, "/api/v1/assistant/memory", `{"content":"Prefer cost-first explanations"}`, "owner-token", "", "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("memory create status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if memCreateTenant != owner.Tenant.ID || memCreateUser != owner.User.ID || memCreateContent != "Prefer cost-first explanations" {
+		t.Fatalf("memory create call tenant=%q user=%q content=%q", memCreateTenant, memCreateUser, memCreateContent)
+	}
+	rec = jsonRequest(t, h, http.MethodPut, "/api/v1/assistant/memory/"+memID, `{"content":"Updated note"}`, "owner-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("memory update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if memUpdateTenant != owner.Tenant.ID || memUpdateUser != owner.User.ID || memUpdateID != memID || memUpdateContent != "Updated note" {
+		t.Fatalf("memory update call tenant=%q user=%q id=%q content=%q", memUpdateTenant, memUpdateUser, memUpdateID, memUpdateContent)
+	}
+	rec = jsonRequest(t, h, http.MethodPut, "/api/v1/assistant/memory/mem-20261228T100000Z-99999999", `{"content":"x"}`, "owner-token", "", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown memory update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = jsonRequest(t, h, http.MethodDelete, "/api/v1/assistant/memory/"+memID, "", "owner-token", "", "")
+	if rec.Code != http.StatusOK || memDeleteTenant != owner.Tenant.ID || memDeleteUser != owner.User.ID || memDeleteID != memID {
+		t.Fatalf("memory delete status=%d tenant=%q user=%q id=%q body=%s", rec.Code, memDeleteTenant, memDeleteUser, memDeleteID, rec.Body.String())
+	}
+
+	// Viewer is read-only for feedback and memory mutations.
+	for _, tc := range []struct {
+		name, method, path, body string
+	}{
+		{"feedback", http.MethodPost, "/api/v1/assistant/messages/" + msgID + "/feedback", `{"rating":"up"}`},
+		{"memory create", http.MethodPost, "/api/v1/assistant/memory", `{"content":"x"}`},
+		{"memory update", http.MethodPut, "/api/v1/assistant/memory/" + memID, `{"content":"x"}`},
+		{"memory delete", http.MethodDelete, "/api/v1/assistant/memory/" + memID, ""},
+	} {
+		rec = jsonRequest(t, h, tc.method, tc.path, tc.body, "viewer-token", "", "")
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("viewer %s status = %d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+
+	audits := auditBuf.String()
+	for _, action := range []string{"assistant_feedback_recorded", "assistant_memory_added", "assistant_memory_updated", "assistant_memory_deleted"} {
+		if !strings.Contains(audits, action) {
+			t.Fatalf("audit missing %s: %s", action, audits)
+		}
 	}
 }
 

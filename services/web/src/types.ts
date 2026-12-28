@@ -234,6 +234,7 @@ export interface Meta {
   llm_configured?: boolean;
   stt_enabled?: boolean;
   llm_model?: string;
+  prompt_version?: string;
   account_actor?: string;
   tenant_id?: string;
   tenant_name?: string;
@@ -1197,13 +1198,34 @@ export interface AssistantConversation {
   message_count: number;
 }
 
+export interface AssistantFeedback {
+  id: string;
+  message_id: string;
+  conversation_id: string;
+  rating: "up" | "down";
+  reason: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AssistantMessage {
   id: string;
   conversation_id: string;
   role: string;
   content: string;
   model?: string;
+  source?: string;
+  prompt_version?: string;
+  latency_ms?: number;
+  feedback?: AssistantFeedback;
   created_at: string;
+}
+
+export interface AssistantMemory {
+  id: string;
+  content: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ConversationDetail extends AssistantConversation {
