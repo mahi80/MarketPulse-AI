@@ -274,7 +274,7 @@ func CanManageRole(actorRole, targetRole string) bool {
 }
 
 var (
-	emailRe  = regexp.MustCompile(`^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$`)
+	emailRe   = regexp.MustCompile(`^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$`)
 	idPattern = `^%s-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$`
 )
 
