@@ -548,3 +548,120 @@ func TestRoundTripsProcessesSubEpsilonQuantity(t *testing.T) {
 	approx(t, "tiny gross", tr.GrossPnl, qty, 1e-24)
 	approx(t, "tiny charges", tr.Charges, 2*qty, 1e-24)
 }
+
+func TestRoundTripsTinyPartialFlipPreservesResidual(t *testing.T) {
+	const residual = 0.0000000005 // 5e-10, below the old fixed 1e-9 epsilon
+	// Long 1.0 closed by a sell of 1.0 + residual: the excess must open a
+	// genuine short position rather than being discarded.
+	trips, openQty, warnings := RoundTrips([]Fill{
+		charged(10, "X", "buy", 1, 100, 2),
+		charged(20, "X", "sell", 1+residual, 110, 2+2*residual),
+	})
+	if len(trips) != 1 || len(warnings) != 1 {
+		t.Fatalf("trips=%d openQty=%v warnings=%v", len(trips), openQty, warnings)
+	}
+	if !strings.Contains(warnings[0], "open short position") || !strings.Contains(warnings[0], "X") {
+		t.Fatalf("open warning = %v", warnings)
+	}
+	approx(t, "open short residual", openQty, residual, 1e-15)
+	tr := trips[0]
+	if tr.Side != "long" || tr.Qty != 1 {
+		t.Fatalf("completed trip = %+v", tr)
+	}
+	approx(t, "long gross", tr.GrossPnl, 10, 1e-9)
+	approx(t, "long charges", tr.Charges, 2+2.0/1.0, 1e-9) // entry 2 + exit slice 2 (unit charge 2)
+	// The residual sell charge is allocated at the fill's unit charge (2), so
+	// it is not part of the closed trip; Reconcile tracks raw fill charges.
+	if tr.Charges < 4 || tr.Charges > 4.00000001 {
+		t.Fatalf("charges = %v", tr.Charges)
+	}
+}
+
+func TestRoundTripsTinyPartialFlipReverseDirection(t *testing.T) {
+	const residual = 0.0000000005
+	trips, openQty, warnings := RoundTrips([]Fill{
+		charged(10, "X", "sell", 1, 100, 0),
+		charged(20, "X", "buy", 1+residual, 90, 0),
+	})
+	if len(trips) != 1 || len(warnings) != 1 {
+		t.Fatalf("trips=%d openQty=%v warnings=%v", len(trips), openQty, warnings)
+	}
+	if !strings.Contains(warnings[0], "open long position") {
+		t.Fatalf("open warning = %v", warnings)
+	}
+	approx(t, "open long residual", openQty, residual, 1e-15)
+	if trips[0].Side != "short" || trips[0].Qty != 1 {
+		t.Fatalf("completed trip = %+v", trips[0])
+	}
+	approx(t, "short gross", trips[0].GrossPnl, 10, 1e-9)
+}
+
+func TestRoundTripsTinyQuantitiesAndBoundaries(t *testing.T) {
+	t.Run("tiny partial flip", func(t *testing.T) {
+		const entry, exit = 1e-12, 1.5e-12
+		trips, openQty, warnings := RoundTrips([]Fill{
+			charged(10, "X", "buy", entry, 10, 1e-24),
+			charged(20, "X", "sell", exit, 11, 1.5e-24),
+		})
+		if len(trips) != 1 || len(warnings) != 1 {
+			t.Fatalf("trips=%d openQty=%v warnings=%v", len(trips), openQty, warnings)
+		}
+		approx(t, "open short", openQty, exit-entry, 1e-26)
+		approx(t, "entry", trips[0].EntryPrice, 10, 1e-9)
+		approx(t, "gross", trips[0].GrossPnl, 1e-12, 1e-24)
+	})
+	t.Run("tiny opening position", func(t *testing.T) {
+		qty := 5e-13
+		trips, openQty, warnings := RoundTrips([]Fill{charged(10, "X", "buy", qty, 100, 0)})
+		if len(trips) != 0 || len(warnings) != 1 {
+			t.Fatalf("trips=%d openQty=%v warnings=%v", len(trips), openQty, warnings)
+		}
+		approx(t, "open qty", openQty, qty, 1e-26)
+	})
+	t.Run("fractional cancellation closes cleanly", func(t *testing.T) {
+		trips, openQty, warnings := RoundTrips([]Fill{
+			charged(10, "X", "buy", 0.1, 100, 0),
+			charged(20, "X", "buy", 0.2, 100, 0),
+			charged(30, "X", "sell", 0.3, 101, 0),
+		})
+		if len(trips) != 1 || openQty != 0 || len(warnings) != 0 {
+			t.Fatalf("trips=%d openQty=%v warnings=%v", len(trips), openQty, warnings)
+		}
+		approx(t, "qty", trips[0].Qty, 0.3, 1e-15)
+		approx(t, "gross", trips[0].GrossPnl, 0.3, 1e-12)
+	})
+	t.Run("old epsilon boundaries survive", func(t *testing.T) {
+		for _, residual := range []float64{0.999e-9, 1e-9, 1.001e-9} {
+			trips, openQty, warnings := RoundTrips([]Fill{
+				charged(10, "X", "buy", 1, 100, 0),
+				charged(20, "X", "sell", 1+residual, 110, 0),
+			})
+			if len(trips) != 1 || len(warnings) != 1 {
+				t.Fatalf("residual %g: trips=%d openQty=%v warnings=%v", residual, len(trips), openQty, warnings)
+			}
+			approx(t, "residual", openQty, residual, 1e-15)
+		}
+	})
+	t.Run("charges allocated to tiny residual", func(t *testing.T) {
+		const residual = 5e-10
+		fs := []Fill{
+			charged(10, "X", "buy", 1, 100, 1),
+			charged(20, "X", "sell", 1+residual, 110, 2),
+		}
+		trips, openQty, warnings := RoundTrips(fs)
+		if len(trips) != 1 || len(warnings) != 1 {
+			t.Fatalf("trips=%d openQty=%v warnings=%v", len(trips), openQty, warnings)
+		}
+		approx(t, "open", openQty, residual, 1e-15)
+		// Unit charge on the sell is 2/(1+residual); the closed trip gets 1
+		// unit of that charge and the residual gets residual*unit.
+		unit := 2.0 / (1 + residual)
+		approx(t, "trip charges", trips[0].Charges, 1+unit, 1e-9)
+		rep, err := Reconcile("run", "X", Expected{}, Import{ImportID: "tb-20260427T160000Z-11223344", Fills: fs, ChargesIncluded: true})
+		if err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		approx(t, "raw fill charges", rep.ActualFillCharges, 3, 1e-9)
+		approx(t, "allocated trip charges", rep.TotalActualCharges, 1+unit, 1e-9)
+	})
+}
