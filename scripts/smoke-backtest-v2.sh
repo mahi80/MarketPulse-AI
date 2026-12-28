@@ -200,6 +200,56 @@ get "/api/v1/calendar/day?date=2026-04-27&exchange=NYSE" cal_err_exchange.json
 get "/api/v1/instruments?exchange=MCX&type=commodity" inst_mcx.json
 get "/api/v1/instruments/gold" inst_gold.json
 
+# 5e) licensed dataset ingestion (manifest + vendor files, multipart)
+mkdir -p "$DATA/ingest"
+cat > "$DATA/ingest/eod_cash_2d.csv" <<'CSV'
+TradDt,TckrSymb,SctySrs,OpnPric,HghPric,LwPric,ClsPric,TtlTradgVol,FinInstrmNm
+2026-04-27,RELIANCE,EQ,2850,2900,2840,2890.50,5000000,Reliance Industries
+2026-04-27,TCS,EQ,3800,3850,3790,3820,200000,Tata Consultancy Services
+2026-04-28,RELIANCE,EQ,2900,2950,2880,2940.25,1500000,Reliance Industries
+CSV
+cat > "$DATA/ingest/mcx_agri.csv" <<'CSV'
+DATE,SYMBOL,OPEN,HIGH,LOW,CLOSE,VOLUME
+28-04-2026,CRUDEOIL,6000,6100,5950,6050,"1,25,000"
+CSV
+cat > "$DATA/ingest/eod_bad.csv" <<'CSV'
+TradDt,TckrSymb,SctySrs,OpnPric,HghPric,LwPric,ClsPric,TtlTradgVol
+2026-04-26,RELIANCE,EQ,100,101,99,100,10
+CSV
+cat > "$DATA/ingest/manifest_nse.json" <<'JSON'
+{"manifest_version":1,"source":"nse-bhavcopy-fixture","dataset":"eod-cash","licence":"smoke-fixture-only",
+ "entitlement":"delayed-eod","as_of":"2026-04-28 18:00","exchange":"NSE","format":"nse-udiff-eod",
+ "filters":[{"column":"SctySrs","values":["EQ"]}],"files":[{"path":"eod_cash_2d.csv"}]}
+JSON
+cat > "$DATA/ingest/manifest_mcx.json" <<'JSON'
+{"manifest_version":1,"source":"mcx-vendor-fixture","dataset":"eod-agri","licence":"smoke-fixture-only",
+ "entitlement":"delayed-eod","as_of":"2026-04-28","exchange":"MCX","commodity_class":"agri","format":"column-map",
+ "columns":{"symbol":"SYMBOL","date":"DATE","open":"OPEN","high":"HIGH","low":"LOW","close":"CLOSE","volume":"VOLUME"},
+ "files":[{"path":"mcx_agri.csv"}]}
+JSON
+cat > "$DATA/ingest/manifest_nse_bad.json" <<'JSON'
+{"manifest_version":1,"source":"nse-bhavcopy-fixture","dataset":"eod-cash","licence":"smoke-fixture-only",
+ "entitlement":"delayed-eod","as_of":"2026-04-28","exchange":"NSE","format":"nse-udiff-eod",
+ "files":[{"path":"eod_bad.csv"}]}
+JSON
+ingest() { # query manifest outfile file...
+  local q="$1" man="$2" out="$3"; shift 3
+  local args=(-sS -o "$DATA/$out" -w '%{http_code}' -X POST "$BASE/api/v1/ingestions$q" -F "manifest=<$DATA/ingest/$man")
+  for f in "$@"; do args+=(-F "files=@$DATA/ingest/$f"); done
+  curl "${args[@]}" > "$DATA/$out.status"
+}
+ingest "?dry_run=true" manifest_nse.json ing_dry.json eod_cash_2d.csv
+get /api/v1/bars/RELIANCE ing_rel_before.json
+ingest "" manifest_nse.json ing_apply.json eod_cash_2d.csv
+ingest "" manifest_nse.json ing_rerun.json eod_cash_2d.csv
+ingest "" manifest_mcx.json ing_mcx.json mcx_agri.csv
+ingest "" manifest_nse_bad.json ing_bad.json eod_bad.csv
+get /api/v1/ingestions ing_list.json
+ING_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["receipt_id"])' "$DATA/ing_apply.json")
+get "/api/v1/ingestions/$ING_ID" ing_receipt.json
+get /api/v1/bars/RELIANCE ing_rel.json
+get /api/v1/bars/CRUDEOIL ing_crude.json
+
 # 6) fetch the persisted runs 1 and 4 and the CSV/JSON exports of run 1
 RUN1=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$DATA/res_run1.json")
 RUN4=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$DATA/res_run4.json")
@@ -392,6 +442,68 @@ gold = load("inst_gold.json").get("instrument", {})
 check("inst.gold", status("inst_gold.json") == 200 and gold.get("symbol") == "GOLD" and gold.get("exchange") == "MCX"
       and gold.get("type") == "commodity" and gold.get("lot_size") == 100 and gold.get("tick_size") == 1
       and gold.get("builtin") is True, str(gold))
+
+# dataset ingestion: dry run plans without writing, apply persists with provenance
+idry = load("ing_dry.json")
+check("ing.dry_status", status("ing_dry.json") == 200)
+check("ing.dry_report", idry.get("dry_run") is True and not idry.get("receipt_id") and idry.get("session_close_ist") == "15:30"
+      and idry.get("rows_accepted") == 3 and idry.get("inserted") == 3 and idry.get("updated") == 0
+      and [s["symbol"] for s in idry["symbols"]] == ["RELIANCE", "TCS"], str(idry)[:300])
+check("ing.dry_no_write", status("ing_rel_before.json") == 404)
+audit_early = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
+check("ing.dry_audit", '"action":"dataset_ingest_planned"' in audit_early
+      and "source=nse-bhavcopy-fixture" in audit_early)
+
+iapp = load("ing_apply.json")
+check("ing.apply_status", status("ing_apply.json") == 200 and iapp.get("dry_run") is False and str(iapp.get("receipt_id", "")).startswith("ing-"))
+check("ing.apply_counts", iapp.get("inserted") == 3 and iapp.get("updated") == 0 and iapp.get("unchanged") == 0
+      and iapp.get("exchange") == "NSE" and iapp.get("rows_read") == 3, str(iapp)[:300])
+irel = iapp["symbols"][0]
+check("ing.apply_rel_meta", irel["symbol"] == "RELIANCE" and irel["rows"] == 2 and irel["inserted"] == 2
+      and irel["first_ts"] == 1777284000 and irel["last_ts"] == 1777370400
+      and irel["meta"]["source"] == "nse-bhavcopy-fixture" and irel["meta"]["dataset"] == "eod-cash"
+      and irel["meta"]["licence"] == "smoke-fixture-only" and irel["meta"]["entitlement"] == "delayed-eod"
+      and irel["meta"]["as_of"] == "2026-04-28T12:30:00Z" and len(irel["meta"]["fingerprint"]) == 64, str(irel)[:300])
+
+irerun = load("ing_rerun.json")
+check("ing.rerun_idempotent", status("ing_rerun.json") == 200 and irerun.get("inserted") == 0 and irerun.get("updated") == 0
+      and irerun.get("unchanged") == 3 and irerun.get("receipt_id") != iapp.get("receipt_id"), str(irerun)[:300])
+
+imcx = load("ing_mcx.json")
+check("ing.mcx_agri", status("ing_mcx.json") == 200 and imcx.get("exchange") == "MCX" and imcx.get("commodity_class") == "agri"
+      and imcx.get("session_close_ist") == "17:00" and imcx.get("inserted") == 1
+      and [s["symbol"] for s in imcx["symbols"]] == ["CRUDEOIL"], str(imcx)[:300])
+
+ibad = load("ing_bad.json")
+check("ing.err_weekend", status("ing_bad.json") == 400 and "2026-04-26 is not a trading session (weekend)" in ibad.get("error", ""), str(ibad))
+
+irelbar = load("ing_rel.json")
+relbars = irelbar.get("bars", [])
+check("ing.stored_nse", status("ing_rel.json") == 200 and irelbar.get("count") == 2
+      and relbars[0]["ts"] == 1777284000 and close(relbars[0]["close"], 2890.5) and close(relbars[0]["volume"], 5000000, 1e-9)
+      and relbars[1]["ts"] == 1777370400 and close(relbars[1]["close"], 2940.25)
+      and irelbar["meta"]["source"] == "nse-bhavcopy-fixture" and irelbar["meta"]["entitlement"] == "delayed-eod", str(irelbar)[:300])
+icrude = load("ing_crude.json")
+crudebars = icrude.get("bars", [])
+check("ing.stored_mcx", status("ing_crude.json") == 200 and icrude.get("count") == 1
+      and crudebars[0]["ts"] == 1777375800 and close(crudebars[0]["close"], 6050) and close(crudebars[0]["volume"], 125000, 1e-9)
+      and icrude["meta"]["source"] == "mcx-vendor-fixture" and icrude["meta"]["dataset"] == "eod-agri"
+      and icrude["meta"]["as_of"] == "2026-04-27T18:30:00Z", str(icrude)[:300])
+
+ilist = load("ing_list.json")
+listed = {r["receipt_id"]: r for r in ilist.get("ingestions", [])}
+check("ing.receipt_list", status("ing_list.json") == 200 and len(listed) == 3
+      and iapp["receipt_id"] in listed and irerun["receipt_id"] in listed and imcx["receipt_id"] in listed
+      and listed[imcx["receipt_id"]]["source"] == "mcx-vendor-fixture" and listed[imcx["receipt_id"]]["symbols"] == 1
+      and listed[iapp["receipt_id"]]["inserted"] == 3, str(ilist)[:300])
+
+irec = load("ing_receipt.json")
+check("ing.receipt_get", status("ing_receipt.json") == 200 and irec.get("receipt_id") == iapp["receipt_id"] and irec.get("actor") == "api"
+      and irec.get("manifest", {}).get("source") == "nse-bhavcopy-fixture"
+      and irec.get("report", {}).get("inserted") == 3 and len(irec.get("report", {}).get("symbols", [])) == 2, str(irec)[:300])
+audit_late = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
+check("ing.audit", '"action":"dataset_ingested"' in audit_late
+      and "source=mcx-vendor-fixture" in audit_late and iapp["receipt_id"] in audit_late)
 
 # walk-forward
 wfr = load("res_wf.json")
