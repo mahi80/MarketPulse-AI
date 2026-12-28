@@ -8,6 +8,7 @@
 //! Request:  {"action": "version"}
 //!           {"action": "backtest", "bars": [Bar...], "strategy": {...}, "config": {...}}
 //!           {"action": "regime", "bars": [Bar...], "regime": {...}}
+//!           {"action": "walkforward", "bars": [Bar...], "config": {...}, "walkforward": {...}}
 //! Response: {"ok": true, ...} or {"ok": false, "error": "..."} (exit code 1).
 
 use std::io::{self, Read, Write};
@@ -18,6 +19,7 @@ use mp_engine::calendar::{Exchange, HolidayCalendar};
 use mp_engine::costs::Segment;
 use mp_engine::indicators::ema;
 use mp_engine::regime::{classify_report, RegimeConfig};
+use mp_engine::walkforward::{run_walkforward, WalkForwardConfig, DEFAULT_FAST_GRID, DEFAULT_SLOW_GRID};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -29,6 +31,7 @@ struct Request {
     strategy: Option<StrategySpec>,
     config: Option<ConfigSpec>,
     regime: Option<RegimeSpec>,
+    walkforward: Option<WalkForwardSpec>,
 }
 
 #[derive(Deserialize, Default)]
@@ -36,6 +39,14 @@ struct RegimeSpec {
     min_dwell_bars: Option<usize>,
     confidence_threshold: Option<f64>,
     exchange: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct WalkForwardSpec {
+    train_bars: Option<usize>,
+    test_bars: Option<usize>,
+    fast_grid: Option<Vec<usize>>,
+    slow_grid: Option<Vec<usize>>,
 }
 
 #[derive(Deserialize)]
@@ -223,6 +234,40 @@ fn regime(req: Request) -> Result<Value, String> {
     Ok(json!({"ok": true, "report": report}))
 }
 
+fn walkforward(req: Request) -> Result<Value, String> {
+    let cfg = build_config(req.config.unwrap_or_default(), req.bars.len())?;
+    validate_bars(&req.bars)?;
+    let spec = req.walkforward.unwrap_or_default();
+    let train_bars = spec
+        .train_bars
+        .ok_or_else(|| "walkforward.train_bars is required".to_string())?;
+    let test_bars = spec
+        .test_bars
+        .ok_or_else(|| "walkforward.test_bars is required".to_string())?;
+    let fast_grid = match spec.fast_grid {
+        Some(g) if g.is_empty() => return Err("walkforward.fast_grid must not be empty".into()),
+        Some(g) => g,
+        None => DEFAULT_FAST_GRID.to_vec(),
+    };
+    let slow_grid = match spec.slow_grid {
+        Some(g) if g.is_empty() => return Err("walkforward.slow_grid must not be empty".into()),
+        Some(g) => g,
+        None => DEFAULT_SLOW_GRID.to_vec(),
+    };
+    let wf = WalkForwardConfig {
+        train_bars,
+        test_bars,
+        fast_grid,
+        slow_grid,
+        qty: cfg.qty,
+        initial_equity: cfg.initial_equity,
+        slippage_bps: cfg.slippage_bps,
+        segment: cfg.segment,
+    };
+    let report = run_walkforward(&req.bars, &wf)?;
+    Ok(json!({"ok": true, "report": report}))
+}
+
 fn handle(input: &str) -> (u8, String) {
     let req: Request = match serde_json::from_str(input) {
         Ok(r) => r,
@@ -239,6 +284,10 @@ fn handle(input: &str) -> (u8, String) {
             Err(msg) => (1, err_json(&msg)),
         },
         "regime" => match regime(req) {
+            Ok(v) => (0, v.to_string()),
+            Err(msg) => (1, err_json(&msg)),
+        },
+        "walkforward" => match walkforward(req) {
             Ok(v) => (0, v.to_string()),
             Err(msg) => (1, err_json(&msg)),
         },
@@ -447,5 +496,73 @@ mod tests {
         let (code, out) = handle(&req.to_string());
         assert_eq!(code, 1);
         assert!(parse(&out)["error"].as_str().unwrap().contains("min_dwell_bars"));
+    }
+
+    #[test]
+    fn walkforward_action_ok() {
+        let req = json!({
+            "action": "walkforward",
+            "bars": wavy_bars(90),
+            "config": {"initial_equity": 200000.0, "qty": 10.0, "slippage_bps": 1.0, "segment": "futures"},
+            "walkforward": {"train_bars": 30, "test_bars": 15, "fast_grid": [3, 5], "slow_grid": [8, 13]}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        assert_eq!(v["ok"], true);
+        let rep = &v["report"];
+        assert_eq!(rep["version"], "walkforward-v1");
+        assert_eq!(rep["windows"].as_array().unwrap().len(), 4);
+        assert_eq!(rep["oos_equity_curve"].as_array().unwrap().len(), 60);
+        assert_eq!(rep["candidates_per_window"], 4);
+        assert_eq!(rep["total_bars"], 90);
+        assert_eq!(rep["oos_bars"], 60);
+        assert!(rep["oos"]["final_equity"].as_f64().unwrap() > 0.0);
+        assert!(rep["benchmark"]["final_equity"].as_f64().unwrap() > 0.0);
+        let w0 = &rep["windows"][0];
+        assert_eq!(w0["index"], 0);
+        assert_eq!(w0["train_bars"], 30);
+        assert_eq!(w0["test_bars"], 15);
+        assert!(w0["fast"].as_u64().unwrap() < w0["slow"].as_u64().unwrap());
+    }
+
+    #[test]
+    fn walkforward_defaults_grids_and_rejects_bad_input() {
+        // Omitted grids use the engine defaults (fast [3,5,8,13] × slow [13,21,34]);
+        // with train_bars 40 the valid pairs are all except fast=13/slow=13 → 11.
+        let req = json!({
+            "action": "walkforward",
+            "bars": wavy_bars(120),
+            "config": {"qty": 5.0},
+            "walkforward": {"train_bars": 40, "test_bars": 20}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        assert_eq!(v["report"]["candidates_per_window"], 11);
+        assert_eq!(v["report"]["windows"].as_array().unwrap().len(), 4);
+
+        let cases = [
+            json!({"action":"walkforward","bars":wavy_bars(20),"walkforward":{"test_bars":5}}),
+            json!({"action":"walkforward","bars":wavy_bars(20),"walkforward":{"train_bars":10}}),
+            json!({"action":"walkforward","bars":wavy_bars(20),"walkforward":{"train_bars":10,"test_bars":5,"fast_grid":[]}}),
+            json!({"action":"walkforward","bars":wavy_bars(20),"walkforward":{"train_bars":10,"test_bars":5,"fast_grid":[3],"slow_grid":[40]}}),
+            json!({"action":"walkforward","bars":wavy_bars(10),"walkforward":{"train_bars":10,"test_bars":5,"fast_grid":[3],"slow_grid":[5]}}),
+        ];
+        for req in cases {
+            let (code, out) = handle(&req.to_string());
+            assert_eq!(code, 1, "expected rejection: {out}");
+            assert_eq!(parse(&out)["ok"], false);
+        }
+
+        let req = json!({
+            "action": "walkforward",
+            "bars": wavy_bars(20),
+            "walkforward": {"train_bars": 10, "test_bars": 5},
+            "config": {"qty": 5.0, "segment": "commodities"}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 1);
+        assert!(parse(&out)["error"].as_str().unwrap().contains("segment"));
     }
 }

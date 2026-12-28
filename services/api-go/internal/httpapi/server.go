@@ -23,21 +23,23 @@ type Backtester interface {
 }
 
 type Server struct {
-	cfg       config.Config
-	log       *slog.Logger
-	audit     *audit.Logger
-	bt        Backtester
-	regime    RegimeEngine
-	playbooks *playbook.Registry
-	bars      *bars.Store
-	runs      *runs.Store
-	mux       *http.ServeMux
+	cfg         config.Config
+	log         *slog.Logger
+	audit       *audit.Logger
+	bt          Backtester
+	regime      RegimeEngine
+	walkforward WalkForwardEngine
+	playbooks   *playbook.Registry
+	bars        *bars.Store
+	runs        *runs.Store
+	mux         *http.ServeMux
 }
 
 // New builds the HTTP server. bt may be nil, in which case POST /api/v1/backtests
 // responds 503 until an engine is configured. When bt also implements RegimeEngine
-// (as *engine.Client does), POST /api/v1/regime is enabled too. Local persistence
-// (bars, runs) is rooted at cfg.DataDir (default "data").
+// or WalkForwardEngine (as *engine.Client does), POST /api/v1/regime and
+// POST /api/v1/walkforward are enabled too. Local persistence (bars, runs) is
+// rooted at cfg.DataDir (default "data").
 func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) *Server {
 	dataDir := cfg.DataDir
 	if dataDir == "" {
@@ -55,6 +57,9 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 	}
 	if re, ok := bt.(RegimeEngine); ok {
 		s.regime = re
+	}
+	if wf, ok := bt.(WalkForwardEngine); ok {
+		s.walkforward = wf
 	}
 	s.routes()
 	return s
@@ -75,6 +80,8 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("POST /api/v1/regime", s.handleRegime)
 	s.mux.HandleFunc("GET /api/v1/playbooks", s.handlePlaybooks)
+
+	s.mux.HandleFunc("POST /api/v1/walkforward", s.handleWalkForward)
 }
 
 // Handler returns the root handler with middleware applied.
@@ -98,12 +105,13 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"name":             "MarketPulse API",
-		"version":          s.cfg.Version,
-		"env":              s.cfg.Env,
-		"execution":        "paper-only",
-		"backtest_enabled": s.bt != nil,
-		"regime_enabled":   s.regime != nil,
+		"name":                "MarketPulse API",
+		"version":             s.cfg.Version,
+		"env":                 s.cfg.Env,
+		"execution":           "paper-only",
+		"backtest_enabled":    s.bt != nil,
+		"regime_enabled":      s.regime != nil,
+		"walkforward_enabled": s.walkforward != nil,
 	})
 }
 

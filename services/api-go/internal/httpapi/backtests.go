@@ -128,16 +128,16 @@ func (s *Server) handleBacktestGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, run)
 }
 
-// validateBacktestRequest enforces input invariants before the request reaches
-// the engine. The engine re-validates independently.
-func validateBacktestRequest(req *engine.BacktestRequest) error {
-	if len(req.Bars) < 2 {
+// validateBars enforces OHLCV invariants shared by backtest and walk-forward
+// requests. The engine re-validates independently.
+func validateBars(bars []engine.Bar) error {
+	if len(bars) < 2 {
 		return fmt.Errorf("bars: at least 2 bars required")
 	}
-	if len(req.Bars) > maxBacktestBars {
+	if len(bars) > maxBacktestBars {
 		return fmt.Errorf("bars: at most %d bars per request", maxBacktestBars)
 	}
-	for i, b := range req.Bars {
+	for i, b := range bars {
 		if b.Open <= 0 || b.High <= 0 || b.Low <= 0 || b.Close <= 0 {
 			return fmt.Errorf("bars[%d]: prices must be positive", i)
 		}
@@ -147,9 +147,33 @@ func validateBacktestRequest(req *engine.BacktestRequest) error {
 		if b.Volume < 0 {
 			return fmt.Errorf("bars[%d]: volume must be >= 0", i)
 		}
-		if i > 0 && b.Ts <= req.Bars[i-1].Ts {
+		if i > 0 && b.Ts <= bars[i-1].Ts {
 			return fmt.Errorf("bars[%d]: ts must be strictly increasing", i)
 		}
+	}
+	return nil
+}
+
+// validateConfig enforces engine config overrides shared by backtest and
+// walk-forward requests.
+func validateConfig(cfg engine.ConfigSpec) error {
+	if cfg.InitialEquity != nil && *cfg.InitialEquity <= 0 {
+		return fmt.Errorf("config.initial_equity must be > 0")
+	}
+	if cfg.SlippageBps != nil && (*cfg.SlippageBps < 0 || *cfg.SlippageBps > 1000) {
+		return fmt.Errorf("config.slippage_bps must be within 0..=1000")
+	}
+	if cfg.Segment != "" && cfg.Segment != "options" && cfg.Segment != "futures" {
+		return fmt.Errorf("config.segment: unknown %q (want options or futures)", cfg.Segment)
+	}
+	return nil
+}
+
+// validateBacktestRequest enforces input invariants before the request reaches
+// the engine. The engine re-validates independently.
+func validateBacktestRequest(req *engine.BacktestRequest) error {
+	if err := validateBars(req.Bars); err != nil {
+		return err
 	}
 
 	if req.Strategy.Type == "" {
@@ -175,14 +199,5 @@ func validateBacktestRequest(req *engine.BacktestRequest) error {
 		return fmt.Errorf("strategy.qty must be > 0")
 	}
 
-	if req.Config.InitialEquity != nil && *req.Config.InitialEquity <= 0 {
-		return fmt.Errorf("config.initial_equity must be > 0")
-	}
-	if req.Config.SlippageBps != nil && (*req.Config.SlippageBps < 0 || *req.Config.SlippageBps > 1000) {
-		return fmt.Errorf("config.slippage_bps must be within 0..=1000")
-	}
-	if req.Config.Segment != "" && req.Config.Segment != "options" && req.Config.Segment != "futures" {
-		return fmt.Errorf("config.segment: unknown %q (want options or futures)", req.Config.Segment)
-	}
-	return nil
+	return validateConfig(req.Config)
 }

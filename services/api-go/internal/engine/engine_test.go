@@ -174,3 +174,76 @@ func TestRegimeRejectedAndGarbage(t *testing.T) {
 		t.Fatalf("want ErrRejected for null report, got %v", err)
 	}
 }
+
+func TestWalkForwardHappyPath(t *testing.T) {
+	var gotStdin []byte
+	c := &Client{
+		Bin:     "fake-engine",
+		Timeout: time.Second,
+		run: func(ctx context.Context, bin string, stdin []byte) ([]byte, error) {
+			gotStdin = stdin
+			return []byte(`{"ok":true,"report":{"version":"walkforward-v1","windows":[{"index":0,"train_start_ts":100,"train_end_ts":390,"test_start_ts":400,"test_end_ts":690,"train_bars":2,"test_bars":2,"fast":3,"slow":8,"train":{"trades":1,"final_equity":100500,"total_return_pct":0.5,"max_drawdown_pct":0.1,"total_costs":12,"win_rate":1,"profit_factor":null},"test":{"trades":1,"final_equity":101000,"total_return_pct":0.4975,"max_drawdown_pct":0.2,"total_costs":11,"win_rate":1,"profit_factor":null}}],"oos":{"trades":1,"final_equity":101000,"total_return_pct":1.0,"max_drawdown_pct":0.2,"total_costs":11,"win_rate":1,"profit_factor":2.5},"oos_equity_curve":[[400,100500],[690,101000]],"benchmark":{"trades":1,"final_equity":102000,"total_return_pct":2.0,"max_drawdown_pct":0.0,"total_costs":10,"win_rate":1,"profit_factor":null},"oos_bars":2,"total_bars":4,"candidates_per_window":1}}`), nil
+		},
+	}
+	qty := 5.0
+	rep, err := c.WalkForward(context.Background(), WalkForwardRequest{
+		Symbol: "SHOULD-NOT-REACH-ENGINE",
+		Bars: []Bar{
+			{Ts: 100, Open: 10, High: 11, Low: 9, Close: 10, Volume: 1},
+			{Ts: 200, Open: 10, High: 11, Low: 9, Close: 10, Volume: 1},
+		},
+		Config:      ConfigSpec{Qty: &qty},
+		WalkForward: &WalkForwardSpec{TrainBars: 30, TestBars: 10, FastGrid: []int{3}, SlowGrid: []int{8}},
+	})
+	if err != nil {
+		t.Fatalf("WalkForward: %v", err)
+	}
+	if rep.Version != "walkforward-v1" || len(rep.Windows) != 1 || rep.Windows[0].Fast != 3 || rep.Windows[0].Slow != 8 {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+	if rep.OOS.FinalEquity != 101000 || rep.OOS.WinRate == nil || *rep.OOS.WinRate != 1 || rep.OOS.ProfitFactor == nil || *rep.OOS.ProfitFactor != 2.5 {
+		t.Fatalf("unexpected oos metrics: %+v", rep.OOS)
+	}
+	if rep.Benchmark.FinalEquity != 102000 || rep.Benchmark.ProfitFactor != nil {
+		t.Fatalf("unexpected benchmark: %+v", rep.Benchmark)
+	}
+	if len(rep.OOSEquityCurve) != 2 || rep.OOSBars != 2 || rep.TotalBars != 4 || rep.CandidatesPerWindow != 1 {
+		t.Fatalf("unexpected aggregate fields: %+v", rep)
+	}
+	if rep.Windows[0].Train.WinRate == nil || *rep.Windows[0].Train.WinRate != 1 {
+		t.Fatalf("unexpected train metrics: %+v", rep.Windows[0].Train)
+	}
+
+	var sent map[string]any
+	if err := json.Unmarshal(gotStdin, &sent); err != nil {
+		t.Fatalf("stdin not JSON: %v", err)
+	}
+	if sent["action"] != "walkforward" {
+		t.Fatalf("action = %v", sent["action"])
+	}
+	if _, ok := sent["symbol"]; ok {
+		t.Fatalf("symbol must be stripped before reaching the sidecar: %v", sent["symbol"])
+	}
+	wf, _ := sent["walkforward"].(map[string]any)
+	if wf["train_bars"] != float64(30) || wf["test_bars"] != float64(10) {
+		t.Fatalf("walkforward spec not forwarded: %v", sent["walkforward"])
+	}
+	cfg, _ := sent["config"].(map[string]any)
+	if cfg["qty"] != float64(5) {
+		t.Fatalf("config not forwarded: %v", sent["config"])
+	}
+}
+
+func TestWalkForwardRejected(t *testing.T) {
+	c := &Client{
+		Bin:     "fake",
+		Timeout: time.Second,
+		run: func(ctx context.Context, bin string, stdin []byte) ([]byte, error) {
+			return []byte(`{"ok":false,"error":"walkforward: need at least train_bars + test_bars = 40 bars (have 20)"}`), errors.New("exit status 1")
+		},
+	}
+	_, err := c.WalkForward(context.Background(), WalkForwardRequest{})
+	if !errors.Is(err, ErrRejected) || !strings.Contains(err.Error(), "train_bars") {
+		t.Fatalf("want ErrRejected with message, got %v", err)
+	}
+}

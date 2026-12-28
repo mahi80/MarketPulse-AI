@@ -22,6 +22,7 @@ Library crate `mp-engine` + sidecar binary `mp-engine` (`src/main.rs`):
 | `costs` | Indian F&O cost model: brokerage, STT, exchange txn, stamp duty, SEBI fee, GST |
 | `backtest` | Event-driven bar backtester: next-open execution (no look-ahead), adverse slippage, full cost model, trade log, equity curve, max drawdown |
 | `regime` | Deterministic market-regime classifier (`regime-v1`): trend, volatility, participation, expiry-proximity dimensions with confidence, evidence, hysteresis (min dwell) and a timeline |
+| `walkforward` | Rolling-origin walk-forward harness (`walkforward-v1`): picks the best EMA `(fast, slow)` per training window by post-cost equity, scores it once on the next untouched test slice, stitches OOS curves and compares against full-series buy & hold |
 | `main.rs` | `mp-engine` sidecar: one JSON request on stdin → one JSON response line on stdout |
 
 Run tests and the demo:
@@ -62,7 +63,31 @@ without touching HTTP handlers.
   "snapshot": {"version": "regime-v1", "as_of_ts": ..., "bar_index": 59,
     "dimensions": [{"name": "trend", "state": "trend-up", "confidence": 0.92, "evidence": ["gap=+0.27%", ...]}, ...]},
   "timeline": [{"ts": ..., "trend": "...", "volatility": "...", "participation": "...", "event": "..."}, ...]}}
+
+// walkforward request (grids optional → defaults fast [3,5,8,13] × slow [13,21,34])
+{"action": "walkforward",
+ "bars": [...],
+ "config": {"qty": 75, "initial_equity": 200000, "slippage_bps": 1.0, "segment": "futures"},
+ "walkforward": {"train_bars": 40, "test_bars": 20, "fast_grid": [2,3,5,8], "slow_grid": [8,13,21]}}
+
+// stdout
+{"ok": true, "report": {"version": "walkforward-v1", "windows": [{"index": 0, "train_start_ts": ..., "test_end_ts": ..., "fast": 2, "slow": 8, "train": {...}, "test": {...}}, ...],
+  "oos": {"trades": ..., "final_equity": ..., "total_return_pct": ..., "max_drawdown_pct": ..., "total_costs": ..., "win_rate": ..., "profit_factor": ...},
+  "oos_equity_curve": [[ts, equity], ...], "benchmark": {...}, "oos_bars": 80, "total_bars": 120, "candidates_per_window": 11}}
 ```
+
+Walk-forward rules (`src/walkforward.rs`, pinned to `walkforward-v1`):
+
+- Non-overlapping rolling origin: windows advance by `test_bars`; the test slice
+  immediately follows its training slice and is never used for selection.
+- Candidates are `(fast, slow)` pairs with `fast < slow <= train_bars`; the winner
+  maximises post-cost final equity on the training slice (ties → smaller fast, then
+  smaller slow).
+- Test windows are evaluated once each and compound (window k+1 starts from window
+  k's test close); OOS curves are stitched into one curve for drawdown and returns.
+- `benchmark` is a full-series buy & hold reference (includes training periods, not
+  out-of-sample). `win_rate` / `profit_factor` are `null` when undefined (no trades /
+  no losing trades).
 
 Regime classifier rules (`src/regime.rs`, pinned to `regime-v1`):
 
@@ -84,7 +109,7 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 |---|---|
 | `GET /healthz` | Liveness |
 | `GET /readyz` | Readiness (dependency checks land with Postgres/engine wiring) |
-| `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled` |
+| `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled`, `regime_enabled`, `walkforward_enabled` |
 | `POST /api/v1/bars/import?symbol=NAME` | Import CSV bars (header optional; ts epoch s/ms/µs or IST datetime; merged by ts); audited as `bars_imported` |
 | `GET /api/v1/bars` | List stored symbols with count and ts range |
 | `GET /api/v1/bars/{symbol}` | All stored bars for a symbol |
@@ -93,6 +118,7 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `GET /api/v1/backtests/{id}` | Full persisted run (request params + report) |
 | `POST /api/v1/regime` | Classify the regime vector for a stored `symbol` or inline `bars` (optional `config`: `min_dwell_bars`, `confidence_threshold`, `exchange`) and select a playbook; returns `{"symbol","report","playbook"}`; audited as `regime_evaluated` |
 | `GET /api/v1/playbooks` | Playbook registry (`registry_version` `pb-2026.12-v1` + entries) |
+| `POST /api/v1/walkforward` | Rolling walk-forward validation for `ema_cross` from inline `bars` **or** a stored `symbol`: `config` (`qty` required, plus equity/slippage/segment) + `walkforward` (`train_bars`, `test_bars`, optional `fast_grid`/`slow_grid`); returns `{"symbol","report"}`; audited as `walkforward_run` |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
 rewrite on merge) and `DATA_DIR/runs/<id>.json`. Move both to Postgres/Parquet when
@@ -110,7 +136,7 @@ Environment:
 | `APP_VERSION` | `0.1.0-dev` | Version exposed on `/api/v1/meta` |
 | `AUDIT_FILE` | `audit.jsonl` | Append-only JSONL audit log |
 | `DATA_DIR` | `data` | Root for local `bars/` and `runs/` stores |
-| `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → `POST /api/v1/backtests` returns 503 |
+| `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → backtest, regime and walk-forward endpoints return 503 |
 | `ENGINE_TIMEOUT` | `10s` | Per-call timeout for the engine process |
 
 Run tests and the server (with the engine wired in):
@@ -163,7 +189,22 @@ curl -s -X POST http://localhost:8080/api/v1/regime -H 'Content-Type: applicatio
   -d '{"symbol": "NIFTY-FUT"}'
 # {"symbol":"NIFTY-FUT","report":{"version":"regime-v1","snapshot":{...},"timeline":[...]},"playbook":{"playbook":{"id":"event-reduced",...},"mode":"paper-proposal",...}}
 curl -s http://localhost:8080/api/v1/playbooks
+
+# 5) walk-forward validate the EMA crossover on the stored symbol
+curl -s -X POST http://localhost:8080/api/v1/walkforward -H 'Content-Type: application/json' -d '{
+  "symbol": "NIFTY-FUT",
+  "config": {"qty": 75, "initial_equity": 200000, "slippage_bps": 1.0, "segment": "futures"},
+  "walkforward": {"train_bars": 40, "test_bars": 20, "fast_grid": [2,3,5,8], "slow_grid": [8,13,21]}
+}'
+# {"symbol":"NIFTY-FUT","report":{"version":"walkforward-v1","windows":[...],"oos":{...},"oos_equity_curve":[...],"benchmark":{...},...}}
 ```
+
+Status codes on `POST /api/v1/backtests`, `POST /api/v1/regime` and
+`POST /api/v1/walkforward`: `200` report · `400` validation error (including
+unknown symbol and the walk-forward workload guard) · `422` engine rejected
+request · `502` engine process failure · `503` engine not configured · `504`
+engine timeout. Walk-forward rejects requests whose `windows × candidates × window
+bars` exceeds 50,000,000 so a single call cannot pin the sidecar.
 
 ## web (React + Vite + TypeScript)
 
@@ -173,6 +214,7 @@ the equity curve is a hand-rolled SVG component.
 | Tab | What it does |
 |---|---|
 | Backtest | Pick a stored symbol, strategy (`ema_cross` / `buy_and_hold`), qty, equity, slippage, segment → runs `POST /api/v1/backtests`, then shows the persisted run: stat cards, equity curve, trade log |
+| Walk-forward | Run `POST /api/v1/walkforward` for a stored symbol (train/test bars, fast/slow EMA grids, qty, equity, slippage, segment) → OOS stat cards vs full-series buy & hold benchmark, stitched OOS equity curve, per-window parameter choices and test metrics |
 | Regime | Evaluate `POST /api/v1/regime` for a stored symbol: playbook selection (mode, bounds, controls, rationale) + the 4-dimension regime vector with confidence/evidence + stabilized state timeline |
 | Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import`, auto-fills the symbol from the filename; lists stored symbols with bar counts and IST range |
 | Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report |
@@ -206,6 +248,7 @@ Entries are illustrative placeholders, not validated strategies or advice.
 - Tick ingestion from broker feeds (Dhan / Angel One SmartAPI) and Parquet tick store
 - Postgres for users/runs/regime snapshots; auth, subscriptions, journal endpoints
 - Regime engine: positioning / risk-tone dimensions (need option-chain and global feeds),
-  macro event calendar feed, live fast-loop orchestration + alerts, slow-loop
-  (drift detection, walk-forward validation, promotion gate) — see
-  `architecture/ADAPTIVE_REGIME_ENGINE.md` §7, §12
+  macro event calendar feed, live fast-loop orchestration + alerts, slow-loop drift
+  detection / shadow & paper proposals / promotion gate — see
+  `architecture/ADAPTIVE_REGIME_ENGINE.md` §7, §12 (the deterministic walk-forward
+  harness in `engine-rs/src/walkforward.rs` is the first slow-loop building block)

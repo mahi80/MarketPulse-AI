@@ -231,3 +231,76 @@ func (c *Client) Regime(ctx context.Context, req RegimeRequest) (*RegimeReport, 
 	}
 	return &rep, nil
 }
+
+// WalkForwardSpec configures the rolling walk-forward harness. Omitted grids
+// fall back to the engine defaults (fast [3,5,8,13], slow [13,21,34]).
+type WalkForwardSpec struct {
+	TrainBars int   `json:"train_bars"`
+	TestBars  int   `json:"test_bars"`
+	FastGrid  []int `json:"fast_grid,omitempty"`
+	SlowGrid  []int `json:"slow_grid,omitempty"`
+}
+
+type WalkForwardRequest struct {
+	Action string `json:"action"`
+	// Symbol is resolved by the HTTP layer; never sent to the sidecar.
+	Symbol      string           `json:"symbol,omitempty"`
+	Bars        []Bar            `json:"bars"`
+	Config      ConfigSpec       `json:"config"`
+	WalkForward *WalkForwardSpec `json:"walkforward,omitempty"`
+}
+
+// Metrics summarises one backtest slice (training, test, aggregate OOS or benchmark).
+type Metrics struct {
+	Trades         int      `json:"trades"`
+	FinalEquity    float64  `json:"final_equity"`
+	TotalReturnPct float64  `json:"total_return_pct"`
+	MaxDrawdownPct float64  `json:"max_drawdown_pct"`
+	TotalCosts     float64  `json:"total_costs"`
+	WinRate        *float64 `json:"win_rate"`
+	ProfitFactor   *float64 `json:"profit_factor"`
+}
+
+type WalkForwardWindow struct {
+	Index        int     `json:"index"`
+	TrainStartTs int64   `json:"train_start_ts"`
+	TrainEndTs   int64   `json:"train_end_ts"`
+	TestStartTs  int64   `json:"test_start_ts"`
+	TestEndTs    int64   `json:"test_end_ts"`
+	TrainBars    int     `json:"train_bars"`
+	TestBars     int     `json:"test_bars"`
+	Fast         int     `json:"fast"`
+	Slow         int     `json:"slow"`
+	Train        Metrics `json:"train"`
+	Test         Metrics `json:"test"`
+}
+
+type WalkForwardReport struct {
+	Version             string              `json:"version"`
+	Windows             []WalkForwardWindow `json:"windows"`
+	OOS                 Metrics             `json:"oos"`
+	OOSEquityCurve      [][2]float64        `json:"oos_equity_curve"`
+	Benchmark           Metrics             `json:"benchmark"`
+	OOSBars             int                 `json:"oos_bars"`
+	TotalBars           int                 `json:"total_bars"`
+	CandidatesPerWindow int                 `json:"candidates_per_window"`
+}
+
+// WalkForward runs rolling out-of-sample validation in the engine (slow-loop foundation).
+func (c *Client) WalkForward(ctx context.Context, req WalkForwardRequest) (*WalkForwardReport, error) {
+	req.Action = "walkforward"
+	req.Symbol = ""
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("engine: encode request: %w", err)
+	}
+	raw, err := c.invoke(ctx, payload)
+	if err != nil {
+		return nil, err
+	}
+	var rep WalkForwardReport
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		return nil, fmt.Errorf("engine: decode walkforward report: %w", err)
+	}
+	return &rep, nil
+}

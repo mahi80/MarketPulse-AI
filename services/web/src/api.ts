@@ -9,6 +9,8 @@ import type {
   RunSummary,
   StrategySpec,
   SymbolInfo,
+  WalkForwardResponse,
+  WalkForwardSpec,
 } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -71,6 +73,13 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ symbol, config }),
+    }),
+
+  walkForward: (symbol: string, walkforward: WalkForwardSpec, config: BacktestConfig) =>
+    request<WalkForwardResponse>("/api/v1/walkforward", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ symbol, walkforward, config }),
     }),
 };
 

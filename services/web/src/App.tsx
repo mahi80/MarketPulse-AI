@@ -5,12 +5,14 @@ import { BacktestForm, runSubtitle } from "./components/BacktestForm";
 import { RegimePanel } from "./components/RegimePanel";
 import { RunDetail } from "./components/RunDetail";
 import { RunsPanel } from "./components/RunsPanel";
+import { WalkForwardPanel } from "./components/WalkForwardPanel";
 import type { Meta, Run, SymbolInfo } from "./types";
 
-type Tab = "backtest" | "regime" | "data" | "runs";
+type Tab = "backtest" | "walkforward" | "regime" | "data" | "runs";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "backtest", label: "Backtest" },
+  { id: "walkforward", label: "Walk-forward" },
   { id: "regime", label: "Regime" },
   { id: "data", label: "Data" },
   { id: "runs", label: "Runs" },
@@ -121,6 +123,14 @@ export default function App() {
             symbols={symbols}
             symbolsError={symbolsError}
             onImported={handleImported}
+          />
+        ) : null}
+
+        {tab === "walkforward" ? (
+          <WalkForwardPanel
+            symbols={symbols}
+            enabled={meta ? meta.walkforward_enabled !== false : true}
+            onGoToData={() => setTab("data")}
           />
         ) : null}
 

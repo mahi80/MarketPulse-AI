@@ -9,6 +9,7 @@
 //! - [`costs`]: Indian F&O cost model (STT, exchange charges, stamp duty, SEBI fee, GST, brokerage).
 //! - [`backtest`]: event-driven bar backtester that executes signals at the next bar open.
 //! - [`regime`]: deterministic market-regime classifier (Adaptive Regime Engine Phase 1).
+//! - [`walkforward`]: rolling out-of-sample validation harness (slow-loop foundation).
 
 pub mod backtest;
 pub mod calendar;
@@ -16,3 +17,4 @@ pub mod costs;
 pub mod greeks;
 pub mod indicators;
 pub mod regime;
+pub mod walkforward;

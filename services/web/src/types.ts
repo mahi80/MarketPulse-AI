@@ -38,6 +38,7 @@ export interface BacktestConfig {
   slippage_bps?: number;
   segment?: Segment;
   close_at_end?: boolean;
+  qty?: number;
 }
 
 export interface Trade {
@@ -90,6 +91,7 @@ export interface Meta {
   execution: string;
   backtest_enabled: boolean;
   regime_enabled?: boolean;
+  walkforward_enabled?: boolean;
 }
 
 // ---- Regime engine (Adaptive Regime Engine Phase 1) ----
@@ -166,4 +168,53 @@ export interface RegimeResponse {
   symbol: string;
   report: RegimeReport;
   playbook: PlaybookSelection;
+}
+
+// ---- Walk-forward validation (slow-loop foundation) ----
+
+export interface WalkForwardSpec {
+  train_bars: number;
+  test_bars: number;
+  fast_grid?: number[];
+  slow_grid?: number[];
+}
+
+export interface SliceMetrics {
+  trades: number;
+  final_equity: number;
+  total_return_pct: number;
+  max_drawdown_pct: number;
+  total_costs: number;
+  win_rate: number | null;
+  profit_factor: number | null;
+}
+
+export interface WalkForwardWindow {
+  index: number;
+  train_start_ts: number;
+  train_end_ts: number;
+  test_start_ts: number;
+  test_end_ts: number;
+  train_bars: number;
+  test_bars: number;
+  fast: number;
+  slow: number;
+  train: SliceMetrics;
+  test: SliceMetrics;
+}
+
+export interface WalkForwardReport {
+  version: string;
+  windows: WalkForwardWindow[];
+  oos: SliceMetrics;
+  oos_equity_curve: [number, number][];
+  benchmark: SliceMetrics;
+  oos_bars: number;
+  total_bars: number;
+  candidates_per_window: number;
+}
+
+export interface WalkForwardResponse {
+  symbol: string;
+  report: WalkForwardReport;
 }
