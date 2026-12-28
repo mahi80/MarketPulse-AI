@@ -1,29 +1,38 @@
-# MarketPulse AI — Financial-Market Intelligence & AGI Research
+# MarketPulse AI — Market Intelligence for Traders & Investors
 
-> **Mission:** Research and develop increasingly general learning, reasoning and world-modelling systems grounded in financial markets, while progressively training and owning our foundational models.
+> **Understand the market. Test your thinking. Make better-informed decisions.**
 >
-> **Research domain:** Financial markets, initially India — NSE equities, Nifty and Bank Nifty derivatives.
+> MarketPulse AI helps Indian traders and investors make sense of changing market conditions with evidence-led market intelligence, derivatives analytics, research tools and transparent risk scenarios.
 >
-> **Long-term ambition:** A financial-market cognitive system that can perceive changing market conditions, form and test hypotheses, reason under uncertainty, learn from outcomes and transfer capabilities across instruments, regimes and tasks.
+> **Built for:** Self-directed traders and investors following NSE equities, Nifty and Bank Nifty derivatives.
 >
-> **Status:** Research programme definition and early experimental foundation. No claim of achieved AGI.
+> **Our promise:** Less noise. More context. Clearer reasoning. No blind tips, guaranteed returns or pressure to trade.
 >
-> **Repository principle:** Research evidence determines architecture and priorities. Commercial work funds research; it does not redefine the mission.
+> **What we're building:** A practical market-research workspace today, backed by long-term research into learning systems that can understand markets, test hypotheses and improve from evidence.
 
-## 1. The mission and boundary
+## 1. How MarketPulse helps traders and investors
 
-MarketPulse AI is an AGI-oriented financial-market research laboratory. We are not primarily building a stock screener, trading bot, tips channel, generic chatbot or conventional analytics SaaS.
+Markets move quickly, information is scattered and a single indicator rarely explains the full picture. MarketPulse is being designed to help users move from fragmented data and market noise to a clearer, evidence-backed view.
 
-Financial markets are our initial experimental environment because they combine:
-- Non-stationary dynamics and changing regimes.
-- Multiple interacting time scales, from macroeconomic cycles to market microstructure.
-- Heterogeneous evidence: prices, volume, order flow, derivatives, fundamentals, news and macroeconomic releases.
-- Partial observability, uncertainty, delayed outcomes and feedback.
-- A demanding need for causal reasoning, risk awareness and adaptation.
+### What users should be able to do
 
-Our research objective is to develop systems that move beyond fixed indicators and task-specific rules toward reusable representations, predictive world models, reasoning, memory, continual learning and planning.
+- **Understand the market:** See market breadth, sector strength, volatility and the broader market regime in context.
+- **Read derivatives activity:** Explore options-chain data, open interest, implied volatility and payoff/risk scenarios where licensed data is available.
+- **Connect the dots:** Understand how macroeconomic events, policy changes, sectors and company developments may relate to market behaviour.
+- **Test a market view:** Turn an idea into a defined hypothesis and examine historical evidence instead of relying on a tip or an unsupported prediction.
+- **Compare scenarios:** Explore possible outcomes, assumptions and downside risks before making a decision.
+- **Learn from experience:** Save research, review what happened and compare the original thesis with subsequent market evidence.
+- **Stay in control:** See the evidence, limitations and uncertainty. Any future broker-connected order flow will require the applicable permissions, risk checks and customer approval.
 
-**Scientific discipline:** AGI is not a settled technical definition or a single benchmark. We will operationalise and measure specific capabilities, report limitations and avoid claiming AGI based on demos or narrow market performance.
+### What MarketPulse is—and is not
+
+MarketPulse is a market-intelligence and research platform. It is intended to support a trader's or investor's own judgement; it does not promise profits, remove market risk or ask users to follow blind buy/sell calls. Features will be released only when data rights, validation, security and applicable regulatory requirements are satisfied.
+
+### The technology behind the product
+
+To make these experiences more useful over time, we are researching systems that can learn market representations, model changing conditions, reason over evidence, remember prior hypotheses and improve through controlled evaluation. This is a long-term research ambition—not a claim that AGI has already been achieved.
+
+**Scientific discipline:** AGI is not a settled technical definition or a single benchmark. We will measure specific capabilities, report limitations and avoid claims based on demos or narrow market performance.
 
 ## 2. Two coupled research tracks
 
@@ -170,21 +179,33 @@ Use public benchmarks where relevant, but do not treat any single benchmark as a
 
 This is an ambitious research schedule, not a promise that AGI will be achieved within 24 months.
 
-## 9. Commercial strategy — finance the research, preserve the mission
+## 9. Product experience and customer value
 
-Commercialisation is limited to financial-market intelligence and related research infrastructure. Revenue should create a sustainable funding loop for compute, data, researchers and model development.
+The product should earn trust by helping users understand markets—not by selling predictions or encouraging unnecessary trades.
 
-Potential revenue streams, subject to data rights and regulatory review:
-1. **Financial intelligence subscriptions:** market context, regime analysis, research workspaces and evidence-linked explanations.
-2. **Quant research platform:** reproducible experiments, backtesting, scenario analysis and research workflows.
-3. **Derivatives intelligence:** options, volatility and positioning analytics.
-4. **Professional APIs:** validated market features, model outputs and research infrastructure.
-5. **Institutional licensing:** private deployments and research tools.
-6. **Research partnerships:** sponsored financial-market modelling and joint research.
+### Core product areas
 
-The commercial product is not the mission. Avoid becoming a generic IT services company or allowing customer feature requests to consume the research programme.
+1. **Market Intelligence:** Market regime, breadth, sector rotation, volatility and relevant macro/company context in one research view.
+2. **Derivatives Intelligence:** Options-chain, OI, IV, payoff and risk-scenario analysis for supported instruments and entitled data.
+3. **Research Workspace:** Watchlists, saved market views, evidence-linked explanations, hypotheses and research notes.
+4. **Quant Lab:** Historical analysis, strategy specification, backtesting and scenario testing with realistic costs and clear limitations.
+5. **Financial Cognitive Assistant:** Ask questions about market behaviour, investigate historical episodes, compare explanations and test a thesis against available evidence.
+6. **Trading Agent (future, gated):** Structured trade proposals and, only when legally permitted and operationally approved, customer-approved broker execution with risk controls and transparent status.
 
-Track revenue, gross margin after data/compute/delivery, retention, data cost per active user, research spend and customer concentration. Do not treat illustrative prices or revenue scenarios as validated forecasts.
+### Product principles
+
+- Show users useful market context before asking them to subscribe.
+- Explain where information came from, when it was updated and what is uncertain.
+- Separate observed facts, calculations, model estimates and hypotheses.
+- Present downside scenarios and limitations alongside potential opportunities.
+- Never imply that a model output is a guaranteed prediction or personalised advice where the required authorisation is absent.
+- Do not make trading activity the measure of customer success; better understanding and disciplined decision-making matter.
+
+### Sustainable product development
+
+Subscriptions and other permitted financial-market product revenue can support reliable data, infrastructure, customer support and continued model research. Product priorities should be guided by trader problems, evidence of usefulness, retention, data rights and regulatory obligations—not by a need to monetise every research component.
+
+Track activation, repeat research usage, retention, customer trust, support quality, gross margin after data/compute, data cost per active user and product reliability. Treat all prices and revenue scenarios as hypotheses until validated with customers.
 
 ## 10. Data, regulatory and market-integrity boundaries
 
@@ -425,7 +446,7 @@ Supporting architecture, planning and research documents:
 
 ## 16. Guiding principle
 
-**Build intelligence, not a collection of financial tools. Use financial markets as the first demanding environment in which that intelligence must learn, reason, adapt and prove itself. Earn revenue from validated financial capabilities, and reinvest it into original research.**
+**Help traders and investors understand what is happening in the market, examine the evidence, test their own thinking and see risk more clearly. Build the intelligence behind those experiences carefully—and let real customer value, not hype, prove its worth.**
 
 ---
 
