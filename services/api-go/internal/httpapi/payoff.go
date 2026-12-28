@@ -61,7 +61,7 @@ func (s *Server) handlePayoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "payoff_evaluated",
 		Subject: "options",

@@ -107,7 +107,7 @@ func (s *Server) handleRegime(w http.ResponseWriter, r *http.Request) {
 	}
 	sel := s.playbooks.Select(states)
 
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "regime_evaluated",
 		Subject: sel.Playbook.ID,

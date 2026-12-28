@@ -111,7 +111,7 @@ func (s *Server) handleBacktestAttribution(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "attribution_evaluated",
 		Subject: run.ID,

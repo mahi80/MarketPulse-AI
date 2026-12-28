@@ -38,7 +38,7 @@ func (s *Server) handleTradebookImport(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "tradebook_imported",
 		Subject: imp.ImportID,
@@ -150,7 +150,7 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to reconcile run with tradebook"})
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "fills_reconciled",
 		Subject: run.ID,

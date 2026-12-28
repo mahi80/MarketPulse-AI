@@ -10,6 +10,7 @@ import (
 )
 
 type authContextKey struct{}
+type principalTenantContextKey struct{}
 
 // principalFrom returns the authenticated API-key principal attached by requireAuth.
 func principalFrom(r *http.Request) (auth.Principal, bool) {
@@ -18,6 +19,34 @@ func principalFrom(r *http.Request) (auth.Principal, bool) {
 	}
 	p, ok := r.Context().Value(authContextKey{}).(auth.Principal)
 	return p, ok
+}
+
+func principalTenantFrom(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	id, _ := r.Context().Value(principalTenantContextKey{}).(string)
+	return id
+}
+
+// attachPrincipal stores the API-key principal and, for workspace-bound keys,
+// the server-verified tenant derived from the key record.
+func attachPrincipal(r *http.Request, p auth.Principal, tenantID string) *http.Request {
+	ctx := context.WithValue(r.Context(), authContextKey{}, p)
+	if tenantID != "" {
+		ctx = context.WithValue(ctx, principalTenantContextKey{}, tenantID)
+	}
+	return r.WithContext(ctx)
+}
+
+// tenantIDFor returns the server-derived workspace ID for the authenticated
+// request identity, or "" when the caller is an unauthenticated/static key with
+// no workspace binding. Callers must never source tenant IDs from request data.
+func tenantIDFor(r *http.Request) string {
+	if ac, ok := accountFrom(r); ok && strings.TrimSpace(ac.Tenant.ID) != "" {
+		return ac.Tenant.ID
+	}
+	return principalTenantFrom(r)
 }
 
 // actorFor returns the actor attributed to request-driven audit events and
@@ -126,6 +155,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			token, present := credentialToken(r)
 			if present {
 				principal, ok := s.auth.Authenticate(token)
+				managedTenant := ""
 				if !ok {
 					kp, managed, err := s.authenticateManagedKey(r.Context(), token)
 					if err != nil {
@@ -137,6 +167,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 							return
 						}
 						principal = principalFromManagedKey(kp)
+						managedTenant = kp.TenantID
 						ok = true
 					}
 				}
@@ -150,7 +181,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 					writeJSON(w, http.StatusForbidden, map[string]any{"error": "API key is read-only"})
 					return
 				}
-				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authContextKey{}, principal)))
+				next.ServeHTTP(w, attachPrincipal(r, principal, managedTenant))
 				return
 			}
 			if ac, raw, ok := s.resolveSession(r); ok {
@@ -188,7 +219,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 						writeJSON(w, http.StatusForbidden, map[string]any{"error": "API key is read-only"})
 						return
 					}
-					next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authContextKey{}, principal)))
+					next.ServeHTTP(w, attachPrincipal(r, principal, kp.TenantID))
 					return
 				}
 				_ = s.appendAudit("anonymous", "api_key_auth_failed", "source="+clientSource(r)+" method="+r.Method+" path="+r.URL.Path)

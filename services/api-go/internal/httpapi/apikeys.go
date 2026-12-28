@@ -100,7 +100,7 @@ func (s *Server) handleAPIKeyCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := "tenant_id=" + ac.Tenant.ID + " key_id=" + created.ID + " actor=" + created.Actor + " scope=" + created.Scope
-	if !s.appendAuditOrFail(w, ac.User.Email, "api_key_created", detail) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "api_key_created", detail) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, created)
@@ -125,7 +125,7 @@ func (s *Server) handleAPIKeyRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := "tenant_id=" + ac.Tenant.ID + " key_id=" + revoked.ID + " actor=" + revoked.Actor
-	if !s.appendAuditOrFail(w, ac.User.Email, "api_key_revoked", detail) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "api_key_revoked", detail) {
 		return
 	}
 	writeJSON(w, http.StatusOK, revoked)
@@ -163,7 +163,7 @@ func (s *Server) handleAPIKeyRotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := "tenant_id=" + ac.Tenant.ID + " key_id=" + rotated.ID + " rotated_from=" + keyID + " grace_seconds=" + strconv.Itoa(int(grace/time.Second))
-	if !s.appendAuditOrFail(w, ac.User.Email, "api_key_rotated", detail) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "api_key_rotated", detail) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, rotated)

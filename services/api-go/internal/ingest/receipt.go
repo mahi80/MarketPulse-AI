@@ -25,6 +25,7 @@ type Receipt struct {
 	ReceiptID  string   `json:"receipt_id"`
 	IngestedAt string   `json:"ingested_at"`
 	Actor      string   `json:"actor"`
+	TenantID   string   `json:"tenant_id,omitempty"`
 	Manifest   Manifest `json:"manifest"`
 	Report     Report   `json:"report"`
 }
@@ -34,6 +35,7 @@ type ReceiptSummary struct {
 	ReceiptID      string `json:"receipt_id"`
 	IngestedAt     string `json:"ingested_at"`
 	Actor          string `json:"actor,omitempty"`
+	TenantID       string `json:"tenant_id,omitempty"`
 	Source         string `json:"source"`
 	Dataset        string `json:"dataset,omitempty"`
 	Licence        string `json:"licence"`
@@ -62,7 +64,7 @@ const maxReceiptSuffix = 10000
 // ingestions/ and sets rep.ReceiptID. The receipt file is reserved with an
 // exclusive create so concurrent writers can never overwrite each other. With
 // no dataDir only the id is derived.
-func (s *Service) writeReceipt(m Manifest, files map[string][]byte, rep *Report, actor string) (string, error) {
+func (s *Service) writeReceipt(m Manifest, files map[string][]byte, rep *Report, actor, tenantID string) (string, error) {
 	now := s.now().UTC()
 	enc, err := json.Marshal(m)
 	if err != nil {
@@ -99,6 +101,7 @@ func (s *Service) writeReceipt(m Manifest, files map[string][]byte, rep *Report,
 			ReceiptID:  id,
 			IngestedAt: now.Format(time.RFC3339),
 			Actor:      actor,
+			TenantID:   tenantID,
 			Manifest:   m,
 			Report:     *rep,
 		}
@@ -192,6 +195,7 @@ func (s *Service) Receipts() ([]ReceiptSummary, error) {
 			ReceiptID:      rec.ReceiptID,
 			IngestedAt:     rec.IngestedAt,
 			Actor:          rec.Actor,
+			TenantID:       rec.TenantID,
 			Source:         rec.Report.Source,
 			Dataset:        rec.Report.Dataset,
 			Licence:        rec.Report.Licence,

@@ -172,7 +172,7 @@ func (s *Server) handleBacktestRun(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("run_persist_failed", "err", err)
 		run.ID = ""
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "backtest_run",
 		Subject: req.Strategy.Type,

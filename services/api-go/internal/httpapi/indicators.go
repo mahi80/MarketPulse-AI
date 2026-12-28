@@ -114,7 +114,7 @@ func (s *Server) handleIndicators(w http.ResponseWriter, r *http.Request) {
 	if subject == "" {
 		subject = "inline"
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "indicators_evaluated",
 		Subject: subject,

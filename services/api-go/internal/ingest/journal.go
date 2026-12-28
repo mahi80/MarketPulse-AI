@@ -35,6 +35,7 @@ type Journal struct {
 	TxID      string          `json:"tx_id"`
 	State     JournalState    `json:"state"`
 	Actor     string          `json:"actor"`
+	TenantID  string          `json:"tenant_id,omitempty"`
 	UpdatedAt time.Time       `json:"updated_at"`
 	Symbols   []bars.Snapshot `json:"symbols"`
 	ReceiptID string          `json:"receipt_id,omitempty"`

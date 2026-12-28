@@ -137,7 +137,7 @@ func (s *Server) handleReviewCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to save review"})
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "review_created",
 		Subject: rev.ID,
@@ -183,7 +183,7 @@ func (s *Server) handleReviewUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeReviewError(w, "review_update_failed", id, err)
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "review_updated",
 		Subject: rev.ID,
@@ -201,7 +201,7 @@ func (s *Server) handleReviewDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeReviewError(w, "review_delete_failed", id, err)
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "review_deleted",
 		Subject: id,

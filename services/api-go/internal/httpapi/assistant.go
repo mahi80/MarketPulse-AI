@@ -91,7 +91,7 @@ func (s *Server) handleAssistantConversationCreate(w http.ResponseWriter, r *htt
 		s.writeAssistantError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "assistant_conversation_created", "tenant_id="+ac.Tenant.ID+" conversation_id="+conv.ID) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "assistant_conversation_created", "tenant_id="+ac.Tenant.ID+" conversation_id="+conv.ID) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"conversation": conv})
@@ -139,7 +139,7 @@ func (s *Server) handleAssistantConversationDelete(w http.ResponseWriter, r *htt
 		s.writeAssistantError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "assistant_conversation_deleted", "tenant_id="+ac.Tenant.ID+" conversation_id="+id) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "assistant_conversation_deleted", "tenant_id="+ac.Tenant.ID+" conversation_id="+id) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
@@ -167,7 +167,7 @@ func (s *Server) handleAssistantMessageSend(w http.ResponseWriter, r *http.Reque
 		s.writeAssistantError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "assistant_message_sent", "tenant_id="+ac.Tenant.ID+" conversation_id="+res.Conversation.ID+" source="+res.Source) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "assistant_message_sent", "tenant_id="+ac.Tenant.ID+" conversation_id="+res.Conversation.ID+" source="+res.Source) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
@@ -189,7 +189,7 @@ func (s *Server) handleAssistantFeedbackSubmit(w http.ResponseWriter, r *http.Re
 		s.writeAssistantError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "assistant_feedback_recorded", "tenant_id="+ac.Tenant.ID+" message_id="+fb.MessageID+" rating="+fb.Rating) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "assistant_feedback_recorded", "tenant_id="+ac.Tenant.ID+" message_id="+fb.MessageID+" rating="+fb.Rating) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"feedback": fb})
@@ -226,7 +226,7 @@ func (s *Server) handleAssistantMemoryCreate(w http.ResponseWriter, r *http.Requ
 		s.writeAssistantError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "assistant_memory_added", "tenant_id="+ac.Tenant.ID+" memory_id="+item.ID) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "assistant_memory_added", "tenant_id="+ac.Tenant.ID+" memory_id="+item.ID) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"item": item})
@@ -248,7 +248,7 @@ func (s *Server) handleAssistantMemoryUpdate(w http.ResponseWriter, r *http.Requ
 		s.writeAssistantError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "assistant_memory_updated", "tenant_id="+ac.Tenant.ID+" memory_id="+item.ID) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "assistant_memory_updated", "tenant_id="+ac.Tenant.ID+" memory_id="+item.ID) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"item": item})
@@ -264,7 +264,7 @@ func (s *Server) handleAssistantMemoryDelete(w http.ResponseWriter, r *http.Requ
 		s.writeAssistantError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "assistant_memory_deleted", "tenant_id="+ac.Tenant.ID+" memory_id="+id) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "assistant_memory_deleted", "tenant_id="+ac.Tenant.ID+" memory_id="+id) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
@@ -382,7 +382,7 @@ func (s *Server) handleAssistantTranscribe(w http.ResponseWriter, r *http.Reques
 		s.writeAssistantError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "assistant_transcribed", "tenant_id="+ac.Tenant.ID+" chars="+strconv.Itoa(len(tr.Text))) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "assistant_transcribed", "tenant_id="+ac.Tenant.ID+" chars="+strconv.Itoa(len(tr.Text))) {
 		return
 	}
 	writeJSON(w, http.StatusOK, tr)

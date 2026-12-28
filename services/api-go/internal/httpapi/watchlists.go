@@ -22,7 +22,7 @@ func (s *Server) handleWatchlistCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeWatchlistError(w, "watchlist_create_failed", "", err)
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "watchlist_created",
 		Subject: wl.ID,
@@ -65,7 +65,7 @@ func (s *Server) handleWatchlistUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeWatchlistError(w, "watchlist_update_failed", id, err)
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "watchlist_updated",
 		Subject: wl.ID,
@@ -82,7 +82,7 @@ func (s *Server) handleWatchlistDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeWatchlistError(w, "watchlist_delete_failed", id, err)
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "watchlist_deleted",
 		Subject: id,

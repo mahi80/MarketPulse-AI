@@ -49,7 +49,7 @@ func (s *Server) handleJournalCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to save journal entry"})
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "journal_entry_created",
 		Subject: in.Symbol,
@@ -103,7 +103,7 @@ func (s *Server) handleJournalUpdate(w http.ResponseWriter, r *http.Request) {
 	if in.RMultiple != nil {
 		rMult = fmt.Sprintf("%.2f", *in.RMultiple)
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "journal_entry_updated",
 		Subject: in.Symbol,
@@ -120,7 +120,7 @@ func (s *Server) handleJournalDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeJournalError(w, "journal_delete_failed", id, err)
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "journal_entry_deleted",
 		Subject: "journal",

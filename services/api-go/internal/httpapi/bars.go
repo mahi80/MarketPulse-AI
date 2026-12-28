@@ -45,7 +45,7 @@ func (s *Server) handleBarsImport(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "bars_imported",
 		Subject: symbol,

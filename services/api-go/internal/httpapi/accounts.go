@@ -158,10 +158,22 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	})
 }
 
-// appendAuditEvent is used by research handlers with an already-built event.
-func (s *Server) appendAuditEvent(w http.ResponseWriter, ev audit.Event) bool {
+// appendAuditEvent is used by handlers with an already-built event. It fills
+// trusted server-derived attribution the caller did not set: Actor from the
+// authenticated principal, TenantID from the session/workspace-bound API key,
+// and Resource from the request method and path.
+func (s *Server) appendAuditEvent(w http.ResponseWriter, r *http.Request, ev audit.Event) bool {
 	if s.audit == nil {
 		return true
+	}
+	if strings.TrimSpace(ev.Actor) == "" {
+		ev.Actor = actorFor(r)
+	}
+	if strings.TrimSpace(ev.TenantID) == "" {
+		ev.TenantID = tenantIDFor(r)
+	}
+	if strings.TrimSpace(ev.Resource) == "" && r != nil && r.URL != nil {
+		ev.Resource = r.Method + " " + r.URL.Path
 	}
 	if err := s.audit.Append(ev); err != nil {
 		if s.log != nil {
@@ -193,17 +205,10 @@ func (s *Server) appendAudit(actor, action, detail string) error {
 	return nil
 }
 
-// appendAuditOrFail writes a 500 response when the required audit event could
-// not be persisted, ensuring the caller does not report full success.
-func (s *Server) appendAuditOrFail(w http.ResponseWriter, actor, action, detail string) bool {
-	if err := s.appendAudit(actor, action, detail); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{
-			"error": "audit logging failed; operation is not confirmed successful",
-			"code":  "audit_persist_failed",
-		})
-		return false
-	}
-	return true
+// appendAuditOrFailFor persists a required audit event correlated with the
+// authenticated request's tenant and endpoint resource.
+func (s *Server) appendAuditOrFailFor(w http.ResponseWriter, r *http.Request, actor, action, detail string) bool {
+	return s.appendAuditEvent(w, r, audit.Event{Actor: actor, Action: action, Detail: detail})
 }
 
 func (s *Server) writeAccountError(w http.ResponseWriter, err error) {
@@ -305,7 +310,12 @@ func (s *Server) handleAccountRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	s.registerLimit.Success(srcKey)
 	s.registerLimit.Success(acctKey)
-	if !s.appendAuditOrFail(w, bundle.Account.User.Email, "account_registered", "tenant_id="+bundle.Account.Tenant.ID+" role=owner") {
+	if !s.appendAuditEvent(w, r, audit.Event{
+		Actor:    bundle.Account.User.Email,
+		Action:   "account_registered",
+		Detail:   "tenant_id=" + bundle.Account.Tenant.ID + " role=owner",
+		TenantID: bundle.Account.Tenant.ID,
+	}) {
 		return
 	}
 	s.setSessionCookie(w, bundle.Token, bundle.ExpiresAt)
@@ -345,7 +355,12 @@ func (s *Server) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 	s.loginLimiter.Success(srcKey)
 	s.loginLimiter.Success(acctKey)
 	s.setSessionCookie(w, bundle.Token, bundle.ExpiresAt)
-	if !s.appendAuditOrFail(w, bundle.Account.User.Email, "account_login", "tenant_id="+bundle.Account.Tenant.ID) {
+	if !s.appendAuditEvent(w, r, audit.Event{
+		Actor:    bundle.Account.User.Email,
+		Action:   "account_login",
+		Detail:   "tenant_id=" + bundle.Account.Tenant.ID,
+		TenantID: bundle.Account.Tenant.ID,
+	}) {
 		return
 	}
 	writeJSON(w, http.StatusOK, payloadForAccount(bundle.Account))
@@ -361,7 +376,7 @@ func (s *Server) handleAccountLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.clearSessionCookie(w)
-	if !s.appendAuditOrFail(w, ac.User.Email, "account_logout", "user_id="+ac.User.ID) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "account_logout", "user_id="+ac.User.ID) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"logged_out": true})
@@ -403,7 +418,12 @@ func (s *Server) handleTenantCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "tenant_created", "tenant_id="+tenant.ID+" name="+tenant.Name) {
+	if !s.appendAuditEvent(w, r, audit.Event{
+		Actor:    ac.User.Email,
+		Action:   "tenant_created",
+		Detail:   "tenant_id=" + tenant.ID + " name=" + tenant.Name,
+		TenantID: tenant.ID,
+	}) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, payloadForAccount(updated))
@@ -428,7 +448,12 @@ func (s *Server) handleTenantSwitch(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "tenant_switched", "tenant_id="+updated.Tenant.ID) {
+	if !s.appendAuditEvent(w, r, audit.Event{
+		Actor:    ac.User.Email,
+		Action:   "tenant_switched",
+		Detail:   "tenant_id=" + updated.Tenant.ID,
+		TenantID: updated.Tenant.ID,
+	}) {
 		return
 	}
 	writeJSON(w, http.StatusOK, payloadForAccount(updated))
@@ -462,7 +487,7 @@ func (s *Server) handleMemberAdd(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "member_added", "tenant_id="+ac.Tenant.ID+" user_id="+member.UserID+" role="+member.Role) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "member_added", "tenant_id="+ac.Tenant.ID+" user_id="+member.UserID+" role="+member.Role) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"member": member})
@@ -484,7 +509,7 @@ func (s *Server) handleMemberUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "member_updated", "tenant_id="+ac.Tenant.ID+" user_id="+member.UserID+" role="+member.Role) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "member_updated", "tenant_id="+ac.Tenant.ID+" user_id="+member.UserID+" role="+member.Role) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"member": member})
@@ -500,7 +525,7 @@ func (s *Server) handleMemberDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountError(w, err)
 		return
 	}
-	if !s.appendAuditOrFail(w, ac.User.Email, "member_removed", "tenant_id="+ac.Tenant.ID+" user_id="+targetID) {
+	if !s.appendAuditOrFailFor(w, r, ac.User.Email, "member_removed", "tenant_id="+ac.Tenant.ID+" user_id="+targetID) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"removed": targetID})

@@ -108,7 +108,7 @@ func (s *Server) handleWalkForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "walkforward_run",
 		Subject: "ema_cross",

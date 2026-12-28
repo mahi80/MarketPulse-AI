@@ -125,7 +125,7 @@ func (s *Server) handleInstrumentSave(w http.ResponseWriter, r *http.Request) {
 		s.writeInstrumentError(w, "instrument_save_failed", in.Symbol, err)
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "instrument_saved",
 		Subject: inst.Symbol,
@@ -146,7 +146,7 @@ func (s *Server) handleInstrumentDelete(w http.ResponseWriter, r *http.Request) 
 		s.writeInstrumentError(w, "instrument_delete_failed", symbol, err)
 		return
 	}
-	if !s.appendAuditEvent(w, audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "instrument_deleted",
 		Subject: strings.ToUpper(strings.TrimSpace(symbol)),

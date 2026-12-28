@@ -80,6 +80,10 @@ type Request struct {
 	// Actor overrides Service.Actor for the audit event and stored receipt when
 	// non-empty (for example the authenticated API-key actor).
 	Actor string
+	// TenantID is the server-derived workspace identifier supplied by the HTTP
+	// edge. It is never accepted from request bodies and may be empty for
+	// static-key/CLI deliveries with no workspace binding.
+	TenantID string
 }
 
 // SymbolReport is the per-symbol outcome of a delivery.
@@ -135,6 +139,7 @@ func (s *Service) Run(req Request) (*Report, error) {
 	if actor == "" {
 		actor = s.Actor
 	}
+	tenantID := strings.TrimSpace(req.TenantID)
 
 	m, err := ParseManifest(req.Manifest)
 	if err != nil {
@@ -280,7 +285,7 @@ func (s *Service) Run(req Request) (*Report, error) {
 				}
 				txID = id
 				jr = &Journal{
-					TxID: txID, State: JournalPrepared, Actor: actor,
+					TxID: txID, State: JournalPrepared, Actor: actor, TenantID: tenantID,
 					UpdatedAt: s.now().UTC(), Symbols: snaps,
 				}
 				if err := s.writeJournal(jr); err != nil {
@@ -335,7 +340,7 @@ func (s *Service) Run(req Request) (*Report, error) {
 				rep.Unchanged += sr.Unchanged
 				rep.Symbols = append(rep.Symbols, sr)
 			}
-			id, err := s.writeReceipt(m, files, rep, actor)
+			id, err := s.writeReceipt(m, files, rep, actor, tenantID)
 			if err != nil {
 				return rollback(err, rep.ReceiptID)
 			}
@@ -343,7 +348,7 @@ func (s *Service) Run(req Request) (*Report, error) {
 			if jr != nil {
 				jr.ReceiptID = id
 			}
-			if err := s.appendRunAudit(actor, m, rep, txID, false); err != nil {
+			if err := s.appendRunAudit(actor, tenantID, m, rep, txID, false); err != nil {
 				return rollback(err, id)
 			}
 			if jr != nil {
@@ -359,7 +364,7 @@ func (s *Service) Run(req Request) (*Report, error) {
 		}
 	}
 	if req.DryRun {
-		if err := s.appendRunAudit(actor, m, rep, "", true); err != nil {
+		if err := s.appendRunAudit(actor, tenantID, m, rep, "", true); err != nil {
 			return nil, err
 		}
 	}
@@ -368,7 +373,7 @@ func (s *Service) Run(req Request) (*Report, error) {
 
 // appendRunAudit persists the required audit event for a delivery. A failure is
 // returned so callers never report the sensitive ingestion as fully successful.
-func (s *Service) appendRunAudit(actor string, m Manifest, rep *Report, txID string, dryRun bool) error {
+func (s *Service) appendRunAudit(actor, tenantID string, m Manifest, rep *Report, txID string, dryRun bool) error {
 	if s.audit == nil {
 		return nil
 	}
@@ -381,12 +386,13 @@ func (s *Service) appendRunAudit(actor string, m Manifest, rep *Report, txID str
 		subject = m.Source
 	}
 	if err := s.audit.Append(audit.Event{
-		Actor:   actor,
-		Action:  action,
-		Subject: subject,
-		Detail: fmt.Sprintf("source=%s format=%s exchange=%s files=%d symbols=%d rows=%d inserted=%d updated=%d unchanged=%d dry_run=%t tx_id=%s",
-			m.Source, m.Format, m.Exchange, rep.Files, len(rep.Symbols), rep.RowsAccepted, rep.Inserted, rep.Updated, rep.Unchanged, dryRun, txID),
-		TxID: txID,
+		Actor:    actor,
+		Action:   action,
+		Subject:  subject,
+		Detail:   fmt.Sprintf("source=%s format=%s exchange=%s files=%d symbols=%d rows=%d inserted=%d updated=%d unchanged=%d dry_run=%t tx_id=%s", m.Source, m.Format, m.Exchange, rep.Files, len(rep.Symbols), rep.RowsAccepted, rep.Inserted, rep.Updated, rep.Unchanged, dryRun, txID),
+		TenantID: tenantID,
+		Resource: "POST /api/v1/ingestions/run",
+		TxID:     txID,
 	}); err != nil {
 		return fmt.Errorf("%w: audit append: %v", ErrStore, err)
 	}
