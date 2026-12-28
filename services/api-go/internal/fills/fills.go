@@ -40,6 +40,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/atomicfile"
 )
 
 var (
@@ -642,21 +644,12 @@ func (s *Service) importCSV(r io.Reader, source, fileName, actor string) (Import
 		}
 		raw = append(raw, '\n')
 		target := filepath.Join(s.dir, id+".json")
-		f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		created, err := atomicfile.WriteExclusive(target, raw)
 		if err != nil {
-			if os.IsExist(err) {
-				continue
-			}
-			return Import{}, fmt.Errorf("%w: create import: %v", ErrStore, err)
-		}
-		if _, err := f.Write(raw); err != nil {
-			_ = f.Close()
-			_ = os.Remove(target)
 			return Import{}, fmt.Errorf("%w: write import: %v", ErrStore, err)
 		}
-		if err := f.Close(); err != nil {
-			_ = os.Remove(target)
-			return Import{}, fmt.Errorf("%w: close import: %v", ErrStore, err)
+		if !created {
+			continue
 		}
 		return imp, nil
 	}
@@ -687,8 +680,31 @@ func (s *Service) Imports() ([]ImportSummary, error) {
 		}
 		out = append(out, imp.summary())
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ImportID > out[j].ImportID })
+	sort.Slice(out, func(i, j int) bool { return importNewer(out[i].ImportID, out[j].ImportID) })
 	return out, nil
+}
+
+// importNewer orders ids newest first: tb-<timestamp>-<digest>[-<n>] compares
+// timestamp and digest lexicographically and the collision suffix numerically.
+func importNewer(a, b string) bool {
+	pa, pb := strings.Split(a, "-"), strings.Split(b, "-")
+	if len(pa) < 3 || len(pb) < 3 {
+		return a > b
+	}
+	if pa[1] != pb[1] {
+		return pa[1] > pb[1]
+	}
+	if pa[2] != pb[2] {
+		return pa[2] > pb[2]
+	}
+	sa, sb := 1, 1
+	if len(pa) > 3 {
+		sa, _ = strconv.Atoi(pa[3])
+	}
+	if len(pb) > 3 {
+		sb, _ = strconv.Atoi(pb[3])
+	}
+	return sa > sb
 }
 
 // Import returns one stored tradebook import by id.
@@ -716,6 +732,8 @@ func (s *Service) read(id string) (Import, error) {
 	}
 	if imp.ImportID == "" {
 		imp.ImportID = id
+	} else if imp.ImportID != id {
+		return Import{}, fmt.Errorf("%w: corrupt import %s: import_id %q does not match file name", ErrStore, id, imp.ImportID)
 	}
 	if imp.Symbols == nil {
 		imp.Symbols = []string{}

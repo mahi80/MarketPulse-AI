@@ -434,3 +434,117 @@ func TestReconcileWithoutChargesWarns(t *testing.T) {
 	}
 	approx(t, "p0 net diff", rep.Pairs[0].NetDiff, 45-30, 1e-9)
 }
+
+// TestIndependentPartialFlipAndChargeFixture checks RoundTrips and Reconcile
+// against values hand-calculated from the fills below (not derived from the
+// implementation): two entry buys, two partial exits, a short flip, a cover
+// that leaves an open long, and pro-rata charge allocation with open charges
+// excluded.
+func TestIndependentPartialFlipAndChargeFixture(t *testing.T) {
+	fs := []Fill{
+		charged(10, "RELIANCE", "buy", 10, 100, 10),
+		charged(20, "RELIANCE", "buy", 5, 110, 5),
+		charged(30, "RELIANCE", "sell", 7, 120, 7),
+		charged(40, "RELIANCE", "sell", 10, 118, 10),
+		charged(50, "RELIANCE", "buy", 5, 112, 5),
+	}
+	// Cycle 1: long 15 @ weighted 1550/15 = 103.3333..., closed by sells 7
+	// and 8 (the second sell splits 8/10 to the long, 2/10 to a new short).
+	// Exit avg = (7*120 + 8*118)/15 = 1784/15 = 118.9333...; gross = 234.
+	// Charges = 10 + 5 + 7 + 8 = 30; net = 204.
+	// Cycle 2: short 2 @ 118 closed by a 2/5 slice of the buy @ 112:
+	// gross = (118-112)*2 = 12; charges = 2 (entry slice) + 2 (exit slice)
+	// = 4; net = 8. The remaining long 3 @ 112 with 3 charge units stays open.
+	// All fill charges = 37; allocated to trips = 34; open charges = 3.
+	trips, openQty, warnings := RoundTrips(fs)
+	if len(trips) != 2 || len(warnings) != 1 || openQty != 3 {
+		t.Fatalf("trips=%d openQty=%v warnings=%v", len(trips), openQty, warnings)
+	}
+	if !strings.Contains(warnings[0], "open long position") || !strings.Contains(warnings[0], "RELIANCE") {
+		t.Fatalf("open warning = %v", warnings)
+	}
+	t0, t1 := trips[0], trips[1]
+	approx(t, "t0 entry", t0.EntryPrice, 103.33333333333333, 1e-12)
+	approx(t, "t0 exit", t0.ExitPrice, 118.93333333333334, 1e-12)
+	approx(t, "t0 gross", t0.GrossPnl, 234, 1e-9)
+	approx(t, "t0 charges", t0.Charges, 30, 1e-9)
+	approx(t, "t0 net", t0.NetPnl, 204, 1e-9)
+	if t0.Side != "long" || t0.Qty != 15 || t0.EntryTs != 10 || t0.ExitTs != 40 || t0.EntryFills != 2 || t0.ExitFills != 2 {
+		t.Fatalf("t0 = %+v", t0)
+	}
+	approx(t, "t1 gross", t1.GrossPnl, 12, 1e-9)
+	approx(t, "t1 charges", t1.Charges, 4, 1e-9)
+	approx(t, "t1 net", t1.NetPnl, 8, 1e-9)
+	if t1.Side != "short" || t1.Qty != 2 || t1.EntryTs != 40 || t1.ExitTs != 50 || t1.EntryFills != 1 || t1.ExitFills != 1 {
+		t.Fatalf("t1 = %+v", t1)
+	}
+
+	expected := []engine.Trade{
+		{EntryTs: 10, EntryPrice: 103, ExitTs: 40, ExitPrice: 119, Qty: 15, GrossPnl: 240, Costs: 20, NetPnl: 220},
+		{EntryTs: 40, EntryPrice: 118, ExitTs: 50, ExitPrice: 112, Qty: 2, GrossPnl: 12, Costs: 3, NetPnl: 9},
+	}
+	runBreakdown := engine.CostBreakdown{Brokerage: 15, STT: 5, GST: 3}
+	imp := Import{ImportID: "tb-20260427T160000Z-11223344", Fills: fs, ChargesIncluded: true}
+	rep, err := Reconcile("run-1", "RELIANCE", Expected{Trades: expected, CostBreakdown: runBreakdown}, imp)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if rep.Matched != 2 || rep.UnmatchedExpected != 0 || rep.UnmatchedActual != 0 || rep.OpenQty != 3 {
+		t.Fatalf("match/open = %+v", rep)
+	}
+	if !rep.ChargesIncluded || rep.FillsWithCharges != 5 {
+		t.Fatalf("charges flags = %+v", rep)
+	}
+	p0, p1 := rep.Pairs[0], rep.Pairs[1]
+	approx(t, "p0 entry diff", p0.EntryDiff, 0.3333333333333286, 1e-12)
+	approx(t, "p0 exit diff", p0.ExitDiff, -0.06666666666666288, 1e-12)
+	approx(t, "p0 entry bps", p0.EntryDiffBps, 32.36245954692511, 1e-9)
+	approx(t, "p0 exit bps", p0.ExitDiffBps, -5.602240896358225, 1e-9)
+	approx(t, "p0 gross diff", p0.GrossDiff, -6, 1e-9)
+	approx(t, "p0 actual charges", p0.ActualCharges, 30, 1e-9)
+	approx(t, "p0 costs diff", p0.CostsDiff, 10, 1e-9)
+	approx(t, "p0 net diff", p0.NetDiff, -16, 1e-9)
+	approx(t, "p1 gross diff", p1.GrossDiff, 0, 1e-9)
+	approx(t, "p1 actual charges", p1.ActualCharges, 4, 1e-9)
+	approx(t, "p1 costs diff", p1.CostsDiff, 1, 1e-9)
+	approx(t, "p1 net diff", p1.NetDiff, -1, 1e-9)
+
+	// Quantity-weighted bps over matched pairs with weights 15 and 2.
+	approx(t, "avg entry bps", rep.AvgEntryDiffBps, 28.55511136493392, 1e-9)
+	approx(t, "avg exit bps", rep.AvgExitDiffBps, -4.943153732080787, 1e-9)
+
+	// Totals: expected gross 252 / costs 23 / net 229; actual gross 246 /
+	// allocated charges 34 / net 212; raw fill charges 37 (includes open 3).
+	approx(t, "total expected gross", rep.TotalExpectedGross, 252, 1e-9)
+	approx(t, "total actual gross", rep.TotalActualGross, 246, 1e-9)
+	approx(t, "total gross diff", rep.TotalGrossDiff, -6, 1e-9)
+	approx(t, "total expected costs", rep.TotalExpectedCosts, 23, 1e-9)
+	approx(t, "total expected net", rep.TotalExpectedNet, 229, 1e-9)
+	approx(t, "total actual charges", rep.TotalActualCharges, 34, 1e-9)
+	approx(t, "total actual net", rep.TotalActualNet, 212, 1e-9)
+	approx(t, "total net diff", rep.TotalNetDiff, -17, 1e-9)
+	approx(t, "actual fill charges", rep.ActualFillCharges, 37, 1e-9)
+	approx(t, "total charges diff", rep.TotalChargesDiff, 14, 1e-9)
+	if rep.ActualChargeBreakdown == nil || rep.ActualChargeBreakdown.Total != 37 {
+		t.Fatalf("actual breakdown = %+v", rep.ActualChargeBreakdown)
+	}
+}
+
+func TestRoundTripsProcessesSubEpsilonQuantity(t *testing.T) {
+	qty := 1e-12
+	trips, openQty, warnings := RoundTrips([]Fill{
+		charged(10, "X", "buy", qty, 10, qty),
+		charged(20, "X", "sell", qty, 11, qty),
+	})
+	if len(trips) != 1 || openQty != 0 || len(warnings) != 0 {
+		t.Fatalf("trips=%d openQty=%v warnings=%v", len(trips), openQty, warnings)
+	}
+	tr := trips[0]
+	if tr.Qty != qty || tr.EntryFills != 1 || tr.ExitFills != 1 {
+		t.Fatalf("tiny trip = %+v", tr)
+	}
+	approx(t, "tiny entry", tr.EntryPrice, 10, 1e-9)
+	approx(t, "tiny exit", tr.ExitPrice, 11, 1e-9)
+	approx(t, "tiny gross", tr.GrossPnl, qty, 1e-24)
+	approx(t, "tiny charges", tr.Charges, 2*qty, 1e-24)
+}

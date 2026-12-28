@@ -241,7 +241,7 @@ func TestNSEUDiffDeliveryLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("receipt: %v", err)
 	}
-	if rec.ReceiptID != rep.ReceiptID || rec.Actor != "api" || rec.Manifest.Source != "nse-bhavcopy-fixture" ||
+	if rec.ReceiptID != rep.ReceiptID || rec.Report.ReceiptID != rep.ReceiptID || rec.Actor != "api" || rec.Manifest.Source != "nse-bhavcopy-fixture" ||
 		rec.Report.Inserted != 3 || len(rec.Report.Symbols) != 2 || rec.IngestedAt == "" {
 		t.Fatalf("receipt content: %+v", rec)
 	}
@@ -709,5 +709,148 @@ func TestRunUsesRequestActor(t *testing.T) {
 	}
 	if !strings.Contains(auditBuf.String(), `"actor":"reader"`) || !strings.Contains(auditBuf.String(), `"action":"dataset_ingest_planned"`) {
 		t.Fatalf("dry-run audit missing request actor: %s", auditBuf.String())
+	}
+}
+
+func TestReceiptRejectsEmbeddedIDMismatch(t *testing.T) {
+	svc, _, _ := newFixture(t, nil)
+	man := baseUDiffManifest()
+	body := udiffHeader + "2026-04-27,RELIANCE,EQ,100,101,99,100,10,x\n"
+	rep, err := svc.Run(Request{Manifest: mustJSON(t, man), Files: map[string][]byte{man.Files[0].Path: []byte(body)}})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	path := filepath.Join(svc.dataDir, "ingestions", rep.ReceiptID+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec Receipt
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		t.Fatal(err)
+	}
+
+	badOuter := rec
+	badOuter.ReceiptID = "ing-19990101T000000Z-deadbeef"
+	out, _ := json.Marshal(badOuter)
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Receipt(rep.ReceiptID); !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "receipt_id") {
+		t.Fatalf("outer id mismatch err = %v", err)
+	}
+
+	badReport := rec
+	badReport.Report.ReceiptID = "ing-19990101T000000Z-deadbeef"
+	out, _ = json.Marshal(badReport)
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Receipt(rep.ReceiptID); !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "report.receipt_id") {
+		t.Fatalf("report id mismatch err = %v", err)
+	}
+}
+
+func TestReceiptSuffixesSortNumerically(t *testing.T) {
+	svc, _, _ := newFixture(t, nil)
+	fixed := time.Date(2026, 4, 28, 13, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return fixed }
+	man := baseUDiffManifest()
+	files := map[string][]byte{
+		man.Files[0].Path: []byte(udiffHeader + "2026-04-27,RELIANCE,EQ,100,101,99,100,10,x\n"),
+	}
+	var firstID string
+	for i := 1; i <= 11; i++ {
+		rep, err := svc.Run(Request{Manifest: mustJSON(t, man), Files: files})
+		if err != nil {
+			t.Fatalf("run %d: %v", i, err)
+		}
+		if i == 1 {
+			firstID = rep.ReceiptID
+		}
+	}
+	receipts, err := svc.Receipts()
+	if err != nil || len(receipts) != 11 {
+		t.Fatalf("receipts = %d err=%v, want 11", len(receipts), err)
+	}
+	wantFirst := firstID + "-11"
+	wantSecond := firstID + "-10"
+	if receipts[0].ReceiptID != wantFirst || receipts[1].ReceiptID != wantSecond || receipts[len(receipts)-1].ReceiptID != firstID {
+		t.Fatalf("receipt order = %q, %q, ..., %q", receipts[0].ReceiptID, receipts[1].ReceiptID, receipts[len(receipts)-1].ReceiptID)
+	}
+	// Atomic exclusive writes must not leave temp files in the receipt dir.
+	entries, err := os.ReadDir(filepath.Join(svc.dataDir, "ingestions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			t.Fatalf("unexpected leftover file %q", e.Name())
+		}
+	}
+}
+
+func TestDryRunApplyParityForUpdateAndInsert(t *testing.T) {
+	svc, store, _ := newFixture(t, nil)
+	man := baseUDiffManifest()
+	path := man.Files[0].Path
+	seed := udiffHeader + "2026-04-27,RELIANCE,EQ,100,101,99,100,10,x\n"
+	if _, err := svc.Run(Request{Manifest: mustJSON(t, man), Files: map[string][]byte{path: []byte(seed)}}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	before, err := store.Load("RELIANCE")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// One update (same timestamp, changed close) and one new timestamp.
+	next := udiffHeader +
+		"2026-04-27,RELIANCE,EQ,100,104,99,103.5,15,x\n" +
+		"2026-04-28,RELIANCE,EQ,104,106,103,105,20,x\n"
+	raw := mustJSON(t, man)
+	dry, err := svc.Run(Request{Manifest: raw, Files: map[string][]byte{path: []byte(next)}, DryRun: true})
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	afterDry, err := store.Load("RELIANCE")
+	if err != nil || len(afterDry) != len(before) {
+		t.Fatalf("dry run changed store: before=%d after=%d err=%v", len(before), len(afterDry), err)
+	}
+	if receipts, err := svc.Receipts(); err != nil || len(receipts) != 1 {
+		t.Fatalf("dry run wrote a receipt: %v %v", receipts, err)
+	}
+
+	apply, err := svc.Run(Request{Manifest: raw, Files: map[string][]byte{path: []byte(next)}})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if dry.ReceiptID != "" || apply.ReceiptID == "" {
+		t.Fatalf("receipt ids dry=%q apply=%q", dry.ReceiptID, apply.ReceiptID)
+	}
+	if dry.DryRun != true || apply.DryRun != false || dry.Inserted != 1 || apply.Inserted != 1 ||
+		dry.Updated != 1 || apply.Updated != 1 || dry.Unchanged != 0 || apply.Unchanged != 0 ||
+		dry.RowsAccepted != apply.RowsAccepted || len(dry.Symbols) != 1 || len(apply.Symbols) != 1 {
+		t.Fatalf("dry/apply report mismatch: dry=%+v apply=%+v", dry, apply)
+	}
+	ds, as := dry.Symbols[0], apply.Symbols[0]
+	if ds.Symbol != as.Symbol || ds.Rows != as.Rows || ds.Inserted != as.Inserted || ds.Updated != as.Updated ||
+		ds.Unchanged != as.Unchanged || ds.Total != as.Total || ds.FirstTs != as.FirstTs || ds.LastTs != as.LastTs || ds.Total != 2 {
+		t.Fatalf("dry/apply symbol mismatch: dry=%+v apply=%+v", ds, as)
+	}
+	if ds.Meta != nil || as.Meta == nil {
+		t.Fatalf("meta presence dry=%v apply=%v", ds.Meta != nil, as.Meta != nil)
+	}
+
+	// Re-running the same delivery is idempotent and predicts the same parity.
+	dry2, err := svc.Run(Request{Manifest: raw, Files: map[string][]byte{path: []byte(next)}, DryRun: true})
+	if err != nil {
+		t.Fatalf("dry rerun: %v", err)
+	}
+	apply2, err := svc.Run(Request{Manifest: raw, Files: map[string][]byte{path: []byte(next)}})
+	if err != nil {
+		t.Fatalf("apply rerun: %v", err)
+	}
+	if dry2.Unchanged != 2 || apply2.Unchanged != 2 || dry2.Inserted != 0 || apply2.Inserted != 0 || dry2.Updated != 0 || apply2.Updated != 0 {
+		t.Fatalf("rerun parity: dry=%+v apply=%+v", dry2, apply2)
 	}
 }

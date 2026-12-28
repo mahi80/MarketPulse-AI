@@ -65,6 +65,22 @@ type Store struct {
 
 func New(dir string) *Store { return &Store{dir: dir, now: time.Now} }
 
+// Tx exposes store operations while holding the store mutex for the whole
+// transaction. It lets ingestion snapshot, apply across several symbols, write
+// rollback state and restore atomically with respect to direct imports in the
+// same process. Callers must only use tx inside WithTransaction.
+type Tx struct {
+	s *Store
+}
+
+// WithTransaction runs fn while holding the store mutex. Other reads, imports
+// and rollbacks through this Store block until fn returns.
+func (s *Store) WithTransaction(fn func(tx *Tx) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fn(&Tx{s: s})
+}
+
 func (s *Store) path(symbol string) string { return filepath.Join(s.dir, symbol+".csv") }
 
 // ImportCSV parses CSV bars and merges them into the symbol's stored series
@@ -91,21 +107,42 @@ func (s *Store) ImportCSVWithMeta(symbol string, r io.Reader, in MetaInput) (Imp
 	if err != nil {
 		return ImportResult{}, err
 	}
+	var res ImportResult
+	err = s.WithTransaction(func(tx *Tx) error {
+		var err error
+		res, err = tx.importParsed(symbol, parsed, rows, in)
+		return err
+	})
+	return res, err
+}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// ImportCSVWithMeta is the transaction-scoped form of Store.ImportCSVWithMeta.
+func (tx *Tx) ImportCSVWithMeta(symbol string, r io.Reader, in MetaInput) (ImportResult, error) {
+	if !ValidSymbol(symbol) {
+		return ImportResult{}, fmt.Errorf("%w: %q", ErrInvalidSymbol, symbol)
+	}
+	if err := NormalizeMeta(&in); err != nil {
+		return ImportResult{}, err
+	}
+	parsed, rows, err := ParseCSV(r)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	return tx.importParsed(symbol, parsed, rows, in)
+}
 
+func (tx *Tx) importParsed(symbol string, parsed []engine.Bar, rows int, in MetaInput) (ImportResult, error) {
 	// Load previous provenance before touching the CSV so a corrupt metadata
 	// file fails the import without half-applying it.
 	var prev *Meta
-	if m, err := s.readMetaUnlocked(symbol); err == nil {
+	if m, err := tx.s.readMetaUnlocked(symbol); err == nil {
 		prev = m
 	} else if !errors.Is(err, ErrNotFound) {
 		return ImportResult{}, err
 	}
 
 	merged := make(map[int64]engine.Bar, len(parsed))
-	if existing, err := s.readUnlocked(symbol); err == nil {
+	if existing, err := tx.s.readUnlocked(symbol); err == nil {
 		for _, b := range existing {
 			merged[b.Ts] = b
 		}
@@ -129,7 +166,14 @@ func (s *Store) ImportCSVWithMeta(symbol string, r io.Reader, in MetaInput) (Imp
 		all = append(all, b)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].Ts < all[j].Ts })
-	fingerprint, err := s.writeUnlocked(symbol, all)
+
+	// Keep the pre-import bytes so a metadata write failure can also restore the
+	// CSV that was just replaced instead of leaving the pair inconsistent.
+	snap, err := tx.SnapshotSymbols([]string{symbol})
+	if err != nil {
+		return ImportResult{}, err
+	}
+	fingerprint, err := tx.s.writeUnlocked(symbol, all)
 	if err != nil {
 		return ImportResult{}, err
 	}
@@ -158,8 +202,11 @@ func (s *Store) ImportCSVWithMeta(symbol string, r io.Reader, in MetaInput) (Imp
 	meta.Bars = len(all)
 	meta.FirstTs = all[0].Ts
 	meta.LastTs = all[len(all)-1].Ts
-	meta.ImportedAt = s.nowTime().UTC().Format(time.RFC3339)
-	if err := s.writeMetaUnlocked(symbol, meta); err != nil {
+	meta.ImportedAt = tx.s.nowTime().UTC().Format(time.RFC3339)
+	if err := tx.s.writeMetaUnlocked(symbol, meta); err != nil {
+		if rbErr := tx.RestoreSnapshots(snap); rbErr != nil {
+			return ImportResult{}, fmt.Errorf("%w (rollback failed: %v)", err, rbErr)
+		}
 		return ImportResult{}, err
 	}
 
@@ -177,52 +224,68 @@ func (s *Store) ImportCSVWithMeta(symbol string, r io.Reader, in MetaInput) (Imp
 
 // Load returns the stored bars for symbol in ascending time order.
 func (s *Store) Load(symbol string) ([]engine.Bar, error) {
+	var out []engine.Bar
+	err := s.WithTransaction(func(tx *Tx) error {
+		var err error
+		out, err = tx.Load(symbol)
+		return err
+	})
+	return out, err
+}
+
+// Load is Load within a transaction.
+func (tx *Tx) Load(symbol string) ([]engine.Bar, error) {
 	if !ValidSymbol(symbol) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidSymbol, symbol)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.readUnlocked(symbol)
+	return tx.s.readUnlocked(symbol)
 }
 
 // Stats returns the count and time range for one symbol.
 func (s *Store) Stats(symbol string) (SymbolInfo, error) {
-	if !ValidSymbol(symbol) {
-		return SymbolInfo{}, fmt.Errorf("%w: %q", ErrInvalidSymbol, symbol)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.statsUnlocked(symbol)
+	var out SymbolInfo
+	err := s.WithTransaction(func(tx *Tx) error {
+		if !ValidSymbol(symbol) {
+			return fmt.Errorf("%w: %q", ErrInvalidSymbol, symbol)
+		}
+		var err error
+		out, err = tx.s.statsUnlocked(symbol)
+		return err
+	})
+	return out, err
 }
 
 // List returns stats for every stored symbol, sorted by symbol name.
 func (s *Store) List() ([]SymbolInfo, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	entries, err := os.ReadDir(s.dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return []SymbolInfo{}, nil
-		}
-		return nil, fmt.Errorf("bars: list store: %w", err)
-	}
-	out := make([]SymbolInfo, 0, len(entries))
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".csv") {
-			continue
-		}
-		symbol := strings.TrimSuffix(e.Name(), ".csv")
-		if !ValidSymbol(symbol) {
-			continue
-		}
-		info, err := s.statsUnlocked(symbol)
+	var out []SymbolInfo
+	err := s.WithTransaction(func(tx *Tx) error {
+		entries, err := os.ReadDir(tx.s.dir)
 		if err != nil {
-			return nil, err
+			if os.IsNotExist(err) {
+				out = []SymbolInfo{}
+				return nil
+			}
+			return fmt.Errorf("bars: list store: %w", err)
 		}
-		out = append(out, info)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Symbol < out[j].Symbol })
-	return out, nil
+		out = make([]SymbolInfo, 0, len(entries))
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".csv") {
+				continue
+			}
+			symbol := strings.TrimSuffix(e.Name(), ".csv")
+			if !ValidSymbol(symbol) {
+				continue
+			}
+			info, err := tx.s.statsUnlocked(symbol)
+			if err != nil {
+				return err
+			}
+			out = append(out, info)
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Symbol < out[j].Symbol })
+		return nil
+	})
+	return out, err
 }
 
 func (s *Store) statsUnlocked(symbol string) (SymbolInfo, error) {

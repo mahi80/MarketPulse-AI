@@ -1,6 +1,7 @@
 package fills
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -153,7 +154,7 @@ func TestImportPersistenceListAndGet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if !reflect.DeepEqual(got.Fills, first.Fills) || got.ImportedAt != first.ImportedAt {
+	if got.ImportID != first.ImportID || !reflect.DeepEqual(got.Fills, first.Fills) || got.ImportedAt != first.ImportedAt {
 		t.Fatalf("stored import mismatch: %+v", got)
 	}
 
@@ -327,5 +328,64 @@ func TestImportCSVWithActor(t *testing.T) {
 	}
 	if fallback.Actor != "api" {
 		t.Fatalf("fallback actor = %q, want api", fallback.Actor)
+	}
+}
+
+func TestImportRejectsIDMismatch(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tradebooks")
+	svc := New(dir, "api")
+	svc.now = fixedClock(time.Date(2026, 4, 27, 16, 0, 0, 0, time.UTC))
+	imp, err := svc.ImportCSV(strings.NewReader(zerodhaCSV), "", "")
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	path := filepath.Join(dir, imp.ImportID+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored Import
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	stored.ImportID = "tb-19990101T000000Z-deadbeef"
+	bad, _ := json.Marshal(stored)
+	if err := os.WriteFile(path, bad, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Import(imp.ImportID); !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "import_id") {
+		t.Fatalf("id mismatch err = %v", err)
+	}
+}
+
+func TestImportSuffixesSortNumerically(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tradebooks")
+	svc := New(dir, "api")
+	svc.now = fixedClock(time.Date(2026, 4, 27, 16, 0, 0, 0, time.UTC))
+	var firstID string
+	for i := 1; i <= 11; i++ {
+		imp, err := svc.ImportCSV(strings.NewReader(zerodhaCSV), "zerodha", "book.csv")
+		if err != nil {
+			t.Fatalf("import %d: %v", i, err)
+		}
+		if i == 1 {
+			firstID = imp.ImportID
+		}
+	}
+	list, err := svc.Imports()
+	if err != nil || len(list) != 11 {
+		t.Fatalf("imports = %d err=%v, want 11", len(list), err)
+	}
+	if list[0].ImportID != firstID+"-11" || list[1].ImportID != firstID+"-10" || list[len(list)-1].ImportID != firstID {
+		t.Fatalf("import order = %q, %q, ..., %q", list[0].ImportID, list[1].ImportID, list[len(list)-1].ImportID)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			t.Fatalf("unexpected leftover file %q", e.Name())
+		}
 	}
 }

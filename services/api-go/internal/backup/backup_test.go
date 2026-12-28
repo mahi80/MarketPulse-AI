@@ -455,3 +455,63 @@ func TestValidateArchivePathRejectsUppercaseOrTraversal(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateAuditInsideDataDirArchivedOnce(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	auditFile := filepath.Join(dataDir, "audit.jsonl")
+	writeFile(t, filepath.Join(dataDir, "bars", "NIFTY.csv"), "ts,open,high,low,close,volume\n1,2,3,4,5,6\n")
+	writeFile(t, auditFile, `{"action":"server_started"}`+"\n")
+
+	var buf bytes.Buffer
+	man, err := Create(&buf, dataDir, auditFile, Options{Now: fixedNow})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	gotPaths := make([]string, len(man.Files))
+	for i, f := range man.Files {
+		gotPaths[i] = f.Path
+	}
+	wantPaths := []string{"audit.jsonl", "data/bars/NIFTY.csv"}
+	if !reflect.DeepEqual(gotPaths, wantPaths) || man.FileCount != 2 {
+		t.Fatalf("paths = %v count=%d, want %v (audit must not be duplicated as data/audit.jsonl)", gotPaths, man.FileCount, wantPaths)
+	}
+	if _, err := Verify(bytes.NewReader(buf.Bytes())); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	dest := filepath.Join(t.TempDir(), "restored")
+	if _, err := Restore(bytes.NewReader(buf.Bytes()), dest); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	gotAudit, err := os.ReadFile(filepath.Join(dest, AuditName))
+	if err != nil || string(gotAudit) != `{"action":"server_started"}`+"\n" {
+		t.Fatalf("restored audit = %q err=%v", gotAudit, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "data", "audit.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("restored data/audit.jsonl should not exist: %v", err)
+	}
+}
+
+func TestRestoreCleansStagingOnTruncatedArchive(t *testing.T) {
+	dataDir, auditFile := sampleTree(t)
+	var buf bytes.Buffer
+	if _, err := Create(&buf, dataDir, auditFile, Options{Now: fixedNow}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	archive := buf.Bytes()
+	if len(archive) < 16 {
+		t.Fatal("archive unexpectedly small")
+	}
+	truncated := archive[:len(archive)-12]
+	parent := t.TempDir()
+	dest := filepath.Join(parent, "dest")
+	if _, err := Restore(bytes.NewReader(truncated), dest); err == nil {
+		t.Fatal("truncated restore succeeded")
+	}
+	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dest exists after truncated restore: %v", err)
+	}
+	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
+		t.Fatalf("staging dir left behind after truncated restore: %v %v", entries, err)
+	}
+}

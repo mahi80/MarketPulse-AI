@@ -120,7 +120,7 @@ func RoundTrips(fills []Fill) (trips []RoundTrip, openQty float64, warnings []st
 		for _, f := range fs {
 			unitCharge := fillChargeUnit(f)
 			qty := f.Qty
-			for qty > eps {
+			for qty > 0 {
 				if cur == nil {
 					cur = newCycle(f, qty, unitCharge*qty)
 					break
@@ -145,6 +145,9 @@ func RoundTrips(fills []Fill) (trips []RoundTrip, openQty float64, warnings []st
 				cur.exitFills++
 				cur.exitTs = f.Ts
 				qty -= take
+				if qty <= eps {
+					qty = 0 // discard floating-point residue from a split fill
+				}
 				if cur.entryQty-cur.exitQty <= eps {
 					trips = append(trips, cur.finish(sym))
 					cur = nil

@@ -9,8 +9,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/atomicfile"
 )
 
 var receiptIDRe = regexp.MustCompile(`^ing-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}(-[0-9]+)?$`)
@@ -88,6 +91,10 @@ func (s *Service) writeReceipt(m Manifest, files map[string][]byte, rep *Report,
 		if n > 1 {
 			id = fmt.Sprintf("%s-%d", base, n)
 		}
+		// Assign the id before copying the report into the persisted receipt so
+		// the embedded report.receipt_id always matches the outer id and the
+		// id returned to the caller.
+		rep.ReceiptID = id
 		rec := Receipt{
 			ReceiptID:  id,
 			IngestedAt: now.Format(time.RFC3339),
@@ -102,23 +109,13 @@ func (s *Service) writeReceipt(m Manifest, files map[string][]byte, rep *Report,
 		raw = append(raw, '\n')
 
 		target := filepath.Join(dir, id+".json")
-		f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		created, err := atomicfile.WriteExclusive(target, raw)
 		if err != nil {
-			if os.IsExist(err) {
-				continue // another delivery holds this id; try the next suffix
-			}
-			return "", fmt.Errorf("%w: create receipt: %v", ErrStore, err)
-		}
-		if _, err := f.Write(raw); err != nil {
-			_ = f.Close()
-			_ = os.Remove(target)
 			return "", fmt.Errorf("%w: write receipt: %v", ErrStore, err)
 		}
-		if err := f.Close(); err != nil {
-			_ = os.Remove(target)
-			return "", fmt.Errorf("%w: close receipt: %v", ErrStore, err)
+		if !created {
+			continue // another delivery holds this id; try the next suffix
 		}
-		rep.ReceiptID = id
 		return id, nil
 	}
 	return "", fmt.Errorf("%w: too many receipts for %s", ErrStore, base)
@@ -167,8 +164,33 @@ func (s *Service) Receipts() ([]ReceiptSummary, error) {
 			Unchanged:      rec.Report.Unchanged,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ReceiptID > out[j].ReceiptID })
+	sort.Slice(out, func(i, j int) bool { return receiptNewer(out[i].ReceiptID, out[j].ReceiptID) })
 	return out, nil
+}
+
+// receiptNewer orders receipt ids newest first: base ids are
+// ing-<timestamp>-<digest>[-<n>], so timestamps and digests compare
+// lexicographically while the collision suffix must compare numerically
+// (-10 is newer than -2).
+func receiptNewer(a, b string) bool {
+	pa, pb := strings.Split(a, "-"), strings.Split(b, "-")
+	if len(pa) < 3 || len(pb) < 3 {
+		return a > b
+	}
+	if pa[1] != pb[1] {
+		return pa[1] > pb[1]
+	}
+	if pa[2] != pb[2] {
+		return pa[2] > pb[2]
+	}
+	sa, sb := 1, 1
+	if len(pa) > 3 {
+		sa, _ = strconv.Atoi(pa[3])
+	}
+	if len(pb) > 3 {
+		sb, _ = strconv.Atoi(pb[3])
+	}
+	return sa > sb
 }
 
 // Receipt returns one stored receipt by id.
@@ -196,6 +218,11 @@ func (s *Service) readReceipt(dir, id string) (Receipt, error) {
 	}
 	if rec.ReceiptID == "" {
 		rec.ReceiptID = id
+	} else if rec.ReceiptID != id {
+		return Receipt{}, fmt.Errorf("%w: corrupt receipt %s: receipt_id %q does not match file name", ErrStore, id, rec.ReceiptID)
+	}
+	if rec.Report.ReceiptID != "" && rec.Report.ReceiptID != id {
+		return Receipt{}, fmt.Errorf("%w: corrupt receipt %s: report.receipt_id %q does not match file name", ErrStore, id, rec.Report.ReceiptID)
 	}
 	return rec, nil
 }

@@ -212,13 +212,22 @@ func (s *Store) writeMetaUnlocked(symbol string, m Meta) error {
 // Meta returns the stored provenance for symbol with defaults filled in. It
 // returns ErrNotFound when the symbol has no stored bars.
 func (s *Store) Meta(symbol string) (Meta, error) {
+	var out Meta
+	err := s.WithTransaction(func(tx *Tx) error {
+		var err error
+		out, err = tx.Meta(symbol)
+		return err
+	})
+	return out, err
+}
+
+// Meta is Meta within a transaction.
+func (tx *Tx) Meta(symbol string) (Meta, error) {
 	if !ValidSymbol(symbol) {
 		return Meta{}, fmt.Errorf("%w: %q", ErrInvalidSymbol, symbol)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, err := s.readUnlocked(symbol); err != nil {
+	if _, err := tx.s.readUnlocked(symbol); err != nil {
 		return Meta{}, err
 	}
-	return s.metaOrDefaultUnlocked(symbol)
+	return tx.s.metaOrDefaultUnlocked(symbol)
 }

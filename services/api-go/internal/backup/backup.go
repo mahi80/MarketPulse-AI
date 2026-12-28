@@ -79,7 +79,10 @@ type sourceFile struct {
 // Create streams a verified backup archive of dataDir and (when non-empty and
 // existing) auditFile to w. Files are recorded with their SHA-256 and re-hashed
 // while being written; a file that changes during the backup fails the call.
-// Symbolic links and other non-regular files inside dataDir are rejected.
+// Symbolic links and other non-regular files inside dataDir are rejected. When
+// auditFile lives inside dataDir (the container default is /data/audit.jsonl)
+// it is archived once as audit.jsonl and skipped in the data/ tree instead of
+// being duplicated under two names.
 func Create(w io.Writer, dataDir, auditFile string, opts Options) (*Manifest, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, errors.New("backup: data dir is required")
@@ -94,6 +97,14 @@ func Create(w io.Writer, dataDir, auditFile string, opts Options) (*Manifest, er
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
+	}
+	auditClean := ""
+	if strings.TrimSpace(auditFile) != "" {
+		abs, err := filepath.Abs(auditFile)
+		if err != nil {
+			return nil, fmt.Errorf("backup: audit file: %w", err)
+		}
+		auditClean = filepath.Clean(abs)
 	}
 
 	sources := make([]sourceFile, 0, 16)
@@ -129,6 +140,11 @@ func Create(w io.Writer, dataDir, auditFile string, opts Options) (*Manifest, er
 		}
 		if !d.Type().IsRegular() {
 			return fmt.Errorf("backup: %s is not a regular file", p)
+		}
+		if auditClean != "" {
+			if abs, err := filepath.Abs(p); err == nil && filepath.Clean(abs) == auditClean {
+				return nil // archived once below as audit.jsonl
+			}
 		}
 		rel, err := filepath.Rel(dataDir, p)
 		if err != nil {
@@ -400,6 +416,25 @@ func walkArchive(r io.Reader, extractRoot string) (*Manifest, error) {
 			return nil, fmt.Errorf("%w: entry %q checksum mismatch", ErrInvalidArchive, hdr.Name)
 		}
 		seen[hdr.Name] = true
+	}
+	// Drain the gzip stream so its CRC/size trailer is verified; without this a
+	// truncated archive ending after the tar EOF blocks would pass verification.
+	// Tar archives end with zero padding after the EOF marker, so any non-zero
+	// decompressed tail is unexpected data.
+	tail := make([]byte, 32*1024)
+	for {
+		n, err := gz.Read(tail)
+		for _, b := range tail[:n] {
+			if b != 0 {
+				return nil, fmt.Errorf("%w: unexpected trailing data after tar end", ErrInvalidArchive)
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: gzip: %v", ErrInvalidArchive, err)
+		}
 	}
 	if len(seen) != len(man.Files) {
 		missing := make([]string, 0)

@@ -19,20 +19,29 @@ type Snapshot struct {
 // SnapshotSymbols reads the current raw CSV and metadata files for each symbol.
 // Missing files are recorded as absent; any other read failure aborts.
 func (s *Store) SnapshotSymbols(symbols []string) ([]Snapshot, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	var out []Snapshot
+	err := s.WithTransaction(func(tx *Tx) error {
+		var err error
+		out, err = tx.SnapshotSymbols(symbols)
+		return err
+	})
+	return out, err
+}
+
+// SnapshotSymbols is SnapshotSymbols within a transaction.
+func (tx *Tx) SnapshotSymbols(symbols []string) ([]Snapshot, error) {
 	snaps := make([]Snapshot, 0, len(symbols))
 	for _, sym := range symbols {
 		if !ValidSymbol(sym) {
 			return nil, fmt.Errorf("%w: %q", ErrInvalidSymbol, sym)
 		}
 		sn := Snapshot{symbol: sym}
-		if b, err := os.ReadFile(s.path(sym)); err == nil {
+		if b, err := os.ReadFile(tx.s.path(sym)); err == nil {
 			sn.csv, sn.hasCSV = b, true
 		} else if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("bars: snapshot %s: %w", sym, err)
 		}
-		if b, err := os.ReadFile(s.metaPath(sym)); err == nil {
+		if b, err := os.ReadFile(tx.s.metaPath(sym)); err == nil {
 			sn.meta, sn.hasMeta = b, true
 		} else if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("bars: snapshot metadata %s: %w", sym, err)
@@ -46,8 +55,11 @@ func (s *Store) SnapshotSymbols(symbols []string) ([]Snapshot, error) {
 // did not exist before. It continues past individual failures and returns the
 // first error encountered.
 func (s *Store) RestoreSnapshots(snaps []Snapshot) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	return s.WithTransaction(func(tx *Tx) error { return tx.RestoreSnapshots(snaps) })
+}
+
+// RestoreSnapshots is RestoreSnapshots within a transaction.
+func (tx *Tx) RestoreSnapshots(snaps []Snapshot) error {
 	var firstErr error
 	note := func(err error) {
 		if err != nil && firstErr == nil {
@@ -55,8 +67,8 @@ func (s *Store) RestoreSnapshots(snaps []Snapshot) error {
 		}
 	}
 	for _, sn := range snaps {
-		note(s.restoreFileUnlocked(s.path(sn.symbol), sn.csv, sn.hasCSV))
-		note(s.restoreFileUnlocked(s.metaPath(sn.symbol), sn.meta, sn.hasMeta))
+		note(tx.restoreFileUnlocked(tx.s.path(sn.symbol), sn.csv, sn.hasCSV))
+		note(tx.restoreFileUnlocked(tx.s.metaPath(sn.symbol), sn.meta, sn.hasMeta))
 	}
 	if firstErr != nil {
 		return fmt.Errorf("bars: restore snapshot: %w", firstErr)
@@ -64,17 +76,17 @@ func (s *Store) RestoreSnapshots(snaps []Snapshot) error {
 	return nil
 }
 
-func (s *Store) restoreFileUnlocked(target string, data []byte, existed bool) error {
+func (tx *Tx) restoreFileUnlocked(target string, data []byte, existed bool) error {
 	if !existed {
 		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+	if err := os.MkdirAll(tx.s.dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(s.dir, filepath.Base(target)+".*.tmp")
+	tmp, err := os.CreateTemp(tx.s.dir, filepath.Base(target)+".*.tmp")
 	if err != nil {
 		return err
 	}

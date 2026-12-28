@@ -1,6 +1,10 @@
 // mp-backup creates, verifies and restores archives of the API's local
 // persistence (DATA_DIR) together with the append-only audit log.
 //
+// It does not archive the PostgreSQL accounts/assistant database (take a
+// pg_dump at the same recovery point) and is not a globally consistent snapshot
+// of live writes; stop the API or snapshot the volume while archiving.
+//
 // Usage:
 //
 //	go run ./cmd/backup create -data data -audit audit.jsonl -out backups/mp.tar.gz [-version 0.1.0]
@@ -51,6 +55,8 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  backup verify  -in ARCHIVE")
 	fmt.Fprintln(os.Stderr, "  backup restore -in ARCHIVE -dest NEW_DIR")
 	fmt.Fprintln(os.Stderr, "restored layout: DEST/data/... and DEST/audit.jsonl (run the API with DATA_DIR=DEST/data AUDIT_FILE=DEST/audit.jsonl)")
+	fmt.Fprintln(os.Stderr, "scope: file stores and audit log only; PostgreSQL accounts/assistant data needs a separate pg_dump/restore")
+	fmt.Fprintln(os.Stderr, "consistency: quiesce the API or snapshot the volume before create; archives are unencrypted/unsigned")
 }
 
 func runCreate(args []string) int {
