@@ -1,0 +1,13 @@
+.git
+.github
+**/node_modules
+**/target
+services/web/dist
+**/__pycache__
+**/*.pyc
+**/data
+backups
+*.env
+**/*.env
+services/api-go/audit.jsonl
+audit.jsonl

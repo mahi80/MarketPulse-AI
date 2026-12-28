@@ -82,6 +82,37 @@ jobs:
       - name: Build
         run: npm run build
 
+  container:
+    name: Container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build --build-arg APP_VERSION=ci -t marketpulse-ai:ci .
+      - name: Smoke run image
+        run: |
+          set -euo pipefail
+          KEY="ci-smoke-secret-0123456789"
+          docker run -d --name mp-ci \
+            -e "API_KEYS=ci-smoke:write:$KEY" \
+            -p 127.0.0.1:18080:8080 \
+            marketpulse-ai:ci
+          trap 'docker logs mp-ci || true; docker rm -f mp-ci || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/healthz >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18080/healthz | grep -q '"status":"ok"'
+          curl -fsS http://127.0.0.1:18080/ | grep -q 'id="root"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/meta)" = "401"
+          curl -fsS -H "Authorization: Bearer $KEY" http://127.0.0.1:18080/api/v1/meta \
+            | grep -q '"backtest_enabled":true'
+          curl -fsS -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+            -d '{"spot":100,"legs":[{"action":"buy","type":"call","strike":100,"premium":2,"qty":1}]}' \
+            http://127.0.0.1:18080/api/v1/payoff | grep -q '"version":"payoff-v1"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/meta)" = "401"
+          echo "container smoke OK"
+
   smoke:
     name: End-to-end smoke
     runs-on: ubuntu-latest
