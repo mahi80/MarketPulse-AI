@@ -11,6 +11,7 @@ import { PayoffPanel } from "./components/PayoffPanel";
 import { QualityPanel } from "./components/QualityPanel";
 import { ReconcilePanel } from "./components/ReconcilePanel";
 import { RegimePanel } from "./components/RegimePanel";
+import { ReviewPanel } from "./components/ReviewPanel";
 import { RunDetail } from "./components/RunDetail";
 import { RunsPanel } from "./components/RunsPanel";
 import { WalkForwardPanel } from "./components/WalkForwardPanel";
@@ -27,6 +28,7 @@ type Tab =
   | "data"
   | "ingestion"
   | "reconcile"
+  | "reviews"
   | "attribution"
   | "quality"
   | "instruments"
@@ -42,6 +44,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "data", label: "Data" },
   { id: "ingestion", label: "Ingestion" },
   { id: "reconcile", label: "Reconcile" },
+  { id: "reviews", label: "Reviews" },
   { id: "attribution", label: "Attribution" },
   { id: "quality", label: "Quality" },
   { id: "instruments", label: "Instruments" },
@@ -198,6 +201,8 @@ export default function App() {
         ) : null}
 
         {tab === "reconcile" ? <ReconcilePanel /> : null}
+
+        {tab === "reviews" ? <ReviewPanel /> : null}
 
         {tab === "attribution" ? <AttributionPanel /> : null}
 

@@ -1020,3 +1020,88 @@ export interface AttributionReport {
   assumptions: string[];
   limitations: string[];
 }
+
+// ---- Evidence-linked execution reviews ----
+
+/** Create payload: links a saved run with a stored tradebook import. */
+export interface ReviewInput {
+  run_id: string;
+  import_id: string;
+  title?: string;
+  hypothesis?: string;
+  lesson?: string;
+  tags?: string[];
+}
+
+/** Editable notes of an existing review; frozen evidence is immutable. */
+export interface ReviewNotesUpdate {
+  title?: string;
+  hypothesis?: string;
+  lesson?: string;
+  tags?: string[];
+}
+
+export interface ReviewRunMeta {
+  created_at: string;
+  strategy: string;
+  inputs_fingerprint?: string;
+}
+
+export interface ReviewImportMeta {
+  imported_at: string;
+  source?: string;
+  file_name?: string;
+  rows: number;
+  accepted: number;
+  duplicates: number;
+  charges_included: boolean;
+  total_charges: number;
+}
+
+/** Frozen server-computed reconciliation snapshot taken when the review was created. */
+export interface ReviewEvidence {
+  symbol: string;
+  run: ReviewRunMeta;
+  import: ReviewImportMeta;
+  reconcile: ReconcileReport;
+  /** SHA-256 hex of the canonical reconciliation report; verified on every read. */
+  reconcile_digest: string;
+}
+
+export interface Review {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  revision: number;
+  actor?: string;
+  run_id: string;
+  import_id: string;
+  symbol: string;
+  title: string;
+  hypothesis?: string;
+  lesson?: string;
+  tags?: string[];
+  evidence: ReviewEvidence;
+}
+
+/** List-view projection of a review (no evidence snapshot). */
+export interface ReviewSummary {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  revision: number;
+  actor?: string;
+  run_id: string;
+  import_id: string;
+  symbol: string;
+  title: string;
+  tags?: string[];
+  reconcile_version: string;
+  matched: number;
+  unmatched_expected: number;
+  unmatched_actual: number;
+  total_gross_diff: number;
+  charges_included: boolean;
+  total_net_diff: number;
+  has_lesson: boolean;
+}

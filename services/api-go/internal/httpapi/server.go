@@ -20,6 +20,7 @@ import (
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/marketcal"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/playbook"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/quality"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/reviews"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/runs"
 )
 
@@ -44,6 +45,7 @@ type Server struct {
 	fills       *fills.Service
 	runs        *runs.Store
 	journal     *journal.Store
+	reviews     *reviews.Store
 	holidays    map[string]bool
 	calendar    *marketcal.Calendar
 	instruments *instruments.Store
@@ -76,6 +78,7 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		runs:        runs.New(filepath.Join(dataDir, "runs")),
 		fills:       fills.New(filepath.Join(dataDir, "tradebooks"), "api"),
 		journal:     journal.New(filepath.Join(dataDir, "journal")),
+		reviews:     reviews.New(filepath.Join(dataDir, "reviews"), "api"),
 		holidays:    holidays,
 		calendar:    marketcal.New(holidays),
 		instruments: instruments.New(filepath.Join(dataDir, "instruments")),
@@ -148,6 +151,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/journal/{id}", s.handleJournalGet)
 	s.mux.HandleFunc("PUT /api/v1/journal/{id}", s.handleJournalUpdate)
 	s.mux.HandleFunc("DELETE /api/v1/journal/{id}", s.handleJournalDelete)
+
+	s.mux.HandleFunc("POST /api/v1/reviews", s.handleReviewCreate)
+	s.mux.HandleFunc("GET /api/v1/reviews", s.handleReviewList)
+	s.mux.HandleFunc("GET /api/v1/reviews/{id}", s.handleReviewGet)
+	s.mux.HandleFunc("PUT /api/v1/reviews/{id}", s.handleReviewUpdate)
+	s.mux.HandleFunc("DELETE /api/v1/reviews/{id}", s.handleReviewDelete)
 }
 
 // Handler returns the root handler with middleware applied.
