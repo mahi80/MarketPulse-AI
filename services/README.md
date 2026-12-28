@@ -142,9 +142,9 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `GET /healthz` | Liveness |
 | `GET /readyz` | Readiness (dependency checks land with Postgres/engine wiring) |
 | `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled`, `regime_enabled`, `walkforward_enabled`, `payoff_enabled` |
-| `POST /api/v1/bars/import?symbol=NAME` | Import CSV bars (header optional; ts epoch s/ms/µs or IST datetime; merged by ts); response includes `rows`, `inserted`, `updated`, `total`; audited as `bars_imported` |
-| `GET /api/v1/bars` | List stored symbols with count and ts range |
-| `GET /api/v1/bars/{symbol}` | All stored bars for a symbol |
+| `POST /api/v1/bars/import?symbol=NAME` | Import CSV bars (header optional; ts epoch s/ms/µs or IST datetime; merged by ts); response includes `rows`, `inserted`, `updated`, `total`, `meta`. Optional provenance params: `source`, `dataset`, `licence`, `entitlement`, `as_of` (RFC3339 or IST `YYYY-MM-DD[ HH:MM]`); omitted fields keep stored values; invalid provenance → `400`; audited as `bars_imported` (detail includes `source=`) |
+| `GET /api/v1/bars` | List stored symbols with count, ts range and `meta` (provenance; defaults when a legacy series has none) |
+| `GET /api/v1/bars/{symbol}` | All stored bars for a symbol plus its `meta` |
 | `POST /api/v1/backtests` | Run a backtest from inline `bars` **or** a stored `symbol`; persists the run; returns `{"run_id", "report"}`; audited as `backtest_run` |
 | `GET /api/v1/backtests` | List persisted run summaries, newest first |
 | `GET /api/v1/backtests/{id}` | Full persisted run (request params + report) |
@@ -168,10 +168,25 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `GET /api/v1/calendar/sessions` | Trading sessions in `?from=&to=` (defaults: today IST → +30 days) for `?exchange=` (NSE default, BSE) → `{"exchange","from","to","count","sessions":[...],"holidays":[...],"note"}`; `400` bad date / `to` before `from` / range over 366 days |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
-rewrite on merge), `DATA_DIR/runs/<id>.json`, `DATA_DIR/journal/<id>.json`,
+rewrite on merge) with `DATA_DIR/bars/<symbol>.meta.json` (dataset provenance, atomically
+written), `DATA_DIR/runs/<id>.json`, `DATA_DIR/journal/<id>.json`,
 `DATA_DIR/instruments/<SYMBOL>.json` (custom instruments; atomically written) and
 `DATA_DIR/holidays.txt` (optional exchange-holiday calendar for quality checks and the
 session calendar). Move these to Postgres/Parquet when multi-user accounts land.
+
+Dataset provenance (`internal/bars` metadata sidecar, Stage-1 data-adapter metadata):
+
+- Fields: `source`, `dataset`, `licence`, `entitlement` (free text, trimmed; limits 80 /
+  40 / 200 / 80 chars, no control characters), `as_of` (source cut-off; normalized to UTC
+  RFC3339), `imported_at` (server-stamped UTC RFC3339 on every import), `fingerprint`
+  (SHA-256 hex of the exact canonical CSV stored on disk), `bars`, `first_ts`, `last_ts`.
+- Declared on import via query params (`source=…&licence=…&entitlement=…&dataset=…&as_of=…`).
+  Omitted fields keep the previously stored value; values never declared read
+  `unspecified`. Every import (including corrections and legacy clients) refreshes
+  `imported_at`, `fingerprint` and the bar range.
+- A missing sidecar for an existing CSV returns defaults (legacy series); a corrupt
+  sidecar fails the request instead of silently resetting provenance. Invalid provenance
+  rejects the import before any data or metadata is written.
 
 Instrument master (`internal/instruments`, seed `instruments-2026.12-v1`):
 
@@ -266,7 +281,10 @@ Typical flow with stored bars:
 # 1) import a CSV (header optional; timestamps may be epoch s/ms/µs or IST "YYYY-MM-DD HH:MM")
 curl -s -X POST --data-binary @nifty_5min.csv \
   'http://localhost:8080/api/v1/bars/import?symbol=NIFTY-FUT'
-# {"symbol":"NIFTY-FUT","rows":75,"inserted":75,"updated":0,"total":75,"first_ts":1798429500,"last_ts":1798451700}
+# {"symbol":"NIFTY-FUT","rows":75,"inserted":75,"updated":0,"total":75,"first_ts":1798429500,"last_ts":1798451700,"meta":{"source":"unspecified","licence":"unspecified",...}}
+# ...or declare provenance (source/licence/timestamp/entitlement metadata):
+curl -s -X POST --data-binary @nifty_5min.csv \
+  'http://localhost:8080/api/v1/bars/import?symbol=NIFTY-FUT&source=nse-bhavcopy-eod&dataset=5m&licence=personal-research-only&entitlement=delayed-eod&as_of=2026-12-27'
 
 # 2) backtest the stored symbol
 curl -s -X POST http://localhost:8080/api/v1/backtests -H 'Content-Type: application/json' -d '{
@@ -361,7 +379,7 @@ the equity curve is a hand-rolled SVG component.
 | Regime | Evaluate `POST /api/v1/regime` for a stored symbol: playbook selection (mode, bounds, controls, rationale) + the 4-dimension regime vector with confidence/evidence + stabilized state timeline |
 | Payoff | Options strategy analyser over `POST /api/v1/payoff`: leg builder (buy/sell CE/PE, strike, premium, qty, optional IV) with presets (long call, bull call spread, short straddle, iron condor, long put) → expiry payoff SVG, net premium, max profit/loss (bounded or unbounded), breakeven chips, BSM Greeks + per-leg table, and the spot × IV scenario P&L matrix; assumptions listed |
 | Journal | Paper trade journal over `/api/v1/journal`: create/edit form (symbol, side, status, segment, strategy, confidence, entry/stop/target/qty, auto-preview 1R risk, exit + review when closed, tags, thesis/risk plan/review) and entry cards with derived realized P&L and R-multiple, plus a summary strip (open/planned/closed counts, closed win rate, total realized, avg R) |
-| Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import`, auto-fills the symbol from the filename, confirms `inserted / updated` counts; lists stored symbols with bar counts and IST range |
+| Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import` with optional provenance fields (source, dataset, licence, entitlement, as-of), auto-fills the symbol from the filename, confirms `inserted / updated` counts + source/licence/fingerprint; lists stored symbols with bar counts, IST range, source, licence/entitlement, as-of and imported-at (row tooltip shows the full SHA-256 fingerprint) |
 | Quality | Bar data health over `/api/v1/quality/bars`: per-symbol summary table (bars, cadence, intraday gaps + missing slots, missing sessions, flat bars, outliers, staleness, overall status) and an Inspect view with the full check list, gap/outlier tables, missing-session dates and assumptions |
 | Instruments | Instrument master over `/api/v1/instruments`: searchable/filterable table (seed + custom), built-in/custom badges, detail card with aliases, and an add/edit custom instrument form (index/equity/future/option with type-specific fields; built-ins return `409`). Also hosts the session calendar panel: check any date (session/holiday/weekend, hours, prev/next session) and list sessions for a date range with skipped-holiday chips |
 | Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report; JSON / CSV links download exports (`/api/v1/backtests/{id}/export`). Any displayed run (Backtest result or Runs detail) also shows Download links for run JSON, trade-log CSV and equity CSV |

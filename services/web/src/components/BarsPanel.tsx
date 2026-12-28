@@ -21,6 +21,17 @@ export function BarsPanel({ symbols, symbolsError, onImported }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
+  const [prov, setProv] = useState({
+    source: "",
+    dataset: "",
+    licence: "",
+    entitlement: "",
+    as_of: "",
+  });
+
+  function setProvField(key: keyof typeof prov, value: string) {
+    setProv((p) => ({ ...p, [key]: value }));
+  }
 
   async function handleFile(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
@@ -51,7 +62,7 @@ export function BarsPanel({ symbols, symbolsError, onImported }: Props) {
     }
     setBusy(true);
     try {
-      const res = await api.importBars(symbol.trim(), csv);
+      const res = await api.importBars(symbol.trim(), csv, prov);
       setResult(res);
       setCsv("");
       setFileName(null);
@@ -75,6 +86,61 @@ export function BarsPanel({ symbols, symbolsError, onImported }: Props) {
               value={symbol}
               placeholder="e.g. NIFTY-FUT"
               onChange={(e) => setSymbol(e.target.value)}
+              spellCheck={false}
+            />
+          </label>
+
+          <div className="field-row">
+            <label className="field">
+              <span>Source (optional)</span>
+              <input
+                type="text"
+                value={prov.source}
+                placeholder="e.g. nse-bhavcopy-eod"
+                onChange={(e) => setProvField("source", e.target.value)}
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              <span>Dataset (optional)</span>
+              <input
+                type="text"
+                value={prov.dataset}
+                placeholder="e.g. EOD / 5m / 1m"
+                onChange={(e) => setProvField("dataset", e.target.value)}
+                spellCheck={false}
+              />
+            </label>
+          </div>
+          <div className="field-row">
+            <label className="field">
+              <span>Licence (optional)</span>
+              <input
+                type="text"
+                value={prov.licence}
+                placeholder="e.g. personal-research-only"
+                onChange={(e) => setProvField("licence", e.target.value)}
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              <span>Entitlement (optional)</span>
+              <input
+                type="text"
+                value={prov.entitlement}
+                placeholder="e.g. delayed-eod"
+                onChange={(e) => setProvField("entitlement", e.target.value)}
+                spellCheck={false}
+              />
+            </label>
+          </div>
+          <label className="field">
+            <span>As-of — source cut-off (optional)</span>
+            <input
+              type="text"
+              value={prov.as_of}
+              placeholder="2026-12-27 or 2026-12-27 15:30 (IST)"
+              onChange={(e) => setProvField("as_of", e.target.value)}
               spellCheck={false}
             />
           </label>
@@ -108,6 +174,23 @@ export function BarsPanel({ symbols, symbolsError, onImported }: Props) {
               Imported {result.rows} rows for <strong>{result.symbol}</strong> —{" "}
               {result.inserted} inserted, {result.updated} updated, {result.total} bars
               stored ({fmtTs(result.first_ts)} → {fmtTs(result.last_ts)} IST).
+              {result.meta ? (
+                <>
+                  {" "}
+                  Source <strong>{result.meta.source}</strong>
+                  {result.meta.dataset ? ` (${result.meta.dataset})` : ""} · licence{" "}
+                  {result.meta.licence} · entitlement {result.meta.entitlement}
+                  {result.meta.fingerprint ? (
+                    <>
+                      {" "}
+                      · sha256{" "}
+                      <code title={result.meta.fingerprint}>
+                        {result.meta.fingerprint.slice(0, 12)}…
+                      </code>
+                    </>
+                  ) : null}
+                </>
+              ) : null}
             </div>
           ) : null}
 
@@ -119,7 +202,11 @@ export function BarsPanel({ symbols, symbolsError, onImported }: Props) {
             in any order. Timestamps: epoch seconds/ms/µs or IST datetimes like{" "}
             <code>2026-12-28 09:15</code>. Rows are merged into an existing symbol by
             timestamp — re-importing a corrected file replaces matching bars. Invalid rows
-            reject the whole file (atomic).
+            reject the whole file (atomic). Provenance is stored beside the series
+            (<code>bars/&lt;symbol&gt;.meta.json</code>) with a server-computed SHA-256
+            fingerprint of the canonical CSV and an <code>imported_at</code> stamp; omitted
+            fields keep the previously stored value, and never-declared values read{" "}
+            <code>unspecified</code>.
           </p>
         </form>
       </section>
@@ -140,21 +227,41 @@ export function BarsPanel({ symbols, symbolsError, onImported }: Props) {
                   <th className="num">Bars</th>
                   <th>First bar (IST)</th>
                   <th>Last bar (IST)</th>
+                  <th>Source</th>
+                  <th>Licence / entitlement</th>
+                  <th>As-of</th>
+                  <th>Imported (IST)</th>
                 </tr>
               </thead>
               <tbody>
-                {symbols.map((s) => (
-                  <tr key={s.symbol}>
-                    <td className="strong">{s.symbol}</td>
-                    <td className="num">{s.count}</td>
-                    <td>{fmtTs(s.first_ts)}</td>
-                    <td>{fmtTs(s.last_ts)}</td>
-                  </tr>
-                ))}
+                {symbols.map((s) => {
+                  const m = s.meta;
+                  return (
+                    <tr key={s.symbol} title={m?.fingerprint ? `sha256 ${m.fingerprint}` : undefined}>
+                      <td className="strong">{s.symbol}</td>
+                      <td className="num">{s.count}</td>
+                      <td>{fmtTs(s.first_ts)}</td>
+                      <td>{fmtTs(s.last_ts)}</td>
+                      <td>
+                        {m ? m.source : "—"}
+                        {m?.dataset ? <span className="muted"> · {m.dataset}</span> : null}
+                      </td>
+                      <td>
+                        {m ? m.licence : "—"}
+                        {m ? <span className="muted"> · {m.entitlement}</span> : null}
+                      </td>
+                      <td>{m?.as_of ? fmtDateTime(m.as_of) : "—"}</td>
+                      <td>{m?.imported_at ? fmtDateTime(m.imported_at) : "—"}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
             <div className="table-foot muted">
               Last refreshed {fmtDateTime(new Date().toISOString())}
+              {symbols.some((s) => s.meta?.fingerprint)
+                ? " · hover a row for the canonical CSV SHA-256 fingerprint"
+                : ""}
             </div>
           </div>
         )}

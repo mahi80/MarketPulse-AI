@@ -6,6 +6,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
 )
 
 func TestBarsImportListGet(t *testing.T) {
@@ -104,5 +107,111 @@ func TestBarsImportErrors(t *testing.T) {
 	// Invalid symbol on GET → 400.
 	if rec := do(t, h, http.MethodGet, "/api/v1/bars/bad%20symbol"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad get symbol: status = %d, want 400", rec.Code)
+	}
+}
+
+func TestBarsImportProvenance(t *testing.T) {
+	s, auditBuf := serverWithBacktester(t, nil)
+	h := s.Handler()
+
+	csvBody := "ts,open,high,low,close,volume\n" +
+		"1700000000,100,102,99,101,1000\n" +
+		"1700000300,101,103,100,102.5,1500\n"
+
+	importCSV := func(query string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bars/import?"+query, strings.NewReader(csvBody))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Import with full provenance.
+	rec := importCSV("symbol=NIFTY-PROV&source=nse-bhavcopy-eod&dataset=EOD&licence=personal-research-only&entitlement=delayed-eod&as_of=2026-12-27")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("provenance import: status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var res bars.ImportResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	m := res.Meta
+	if m.Source != "nse-bhavcopy-eod" || m.Dataset != "EOD" || m.Licence != "personal-research-only" ||
+		m.Entitlement != "delayed-eod" || m.AsOf != "2026-12-26T18:30:00Z" {
+		t.Fatalf("import meta = %+v", m)
+	}
+	if len(m.Fingerprint) != 64 || m.Bars != 2 || m.FirstTs != 1700000000 || m.LastTs != 1700000300 {
+		t.Fatalf("import meta computed fields = %+v", m)
+	}
+	if _, err := time.Parse(time.RFC3339, m.ImportedAt); err != nil {
+		t.Fatalf("imported_at %q not RFC3339: %v", m.ImportedAt, err)
+	}
+
+	// GET returns bars + meta.
+	rec = do(t, h, http.MethodGet, "/api/v1/bars/NIFTY-PROV")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get: status = %d", rec.Code)
+	}
+	var got struct {
+		Count int       `json:"count"`
+		Meta  bars.Meta `json:"meta"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Count != 2 || got.Meta != m {
+		t.Fatalf("get meta = %+v, want %+v", got.Meta, m)
+	}
+
+	// List entries carry meta; legacy import without params gets defaults.
+	rec = importCSV("symbol=NIFTY-PLAIN")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("plain import: status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"source":"unspecified"`) {
+		t.Fatalf("plain import missing default source: %s", rec.Body.String())
+	}
+	rec = do(t, h, http.MethodGet, "/api/v1/bars")
+	var list struct {
+		Symbols []bars.SymbolInfo `json:"symbols"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Symbols) != 2 {
+		t.Fatalf("list = %+v", list)
+	}
+	for _, sym := range list.Symbols {
+		if sym.Meta == nil {
+			t.Fatalf("list entry %s missing meta", sym.Symbol)
+		}
+		switch sym.Symbol {
+		case "NIFTY-PROV":
+			if sym.Meta.Source != "nse-bhavcopy-eod" || sym.Meta.Licence != "personal-research-only" {
+				t.Fatalf("list meta for NIFTY-PROV = %+v", sym.Meta)
+			}
+		case "NIFTY-PLAIN":
+			if sym.Meta.Source != bars.SourceUnspecified || sym.Meta.Licence != bars.LicenceUnspecified {
+				t.Fatalf("list meta for NIFTY-PLAIN = %+v", sym.Meta)
+			}
+		default:
+			t.Fatalf("unexpected symbol %s", sym.Symbol)
+		}
+	}
+
+	// Invalid provenance rejects the import.
+	if rec := importCSV("symbol=BADASOF&as_of=yesterday"); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "as_of") {
+		t.Fatalf("bad as_of: status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	long := strings.Repeat("s", 81)
+	if rec := importCSV("symbol=BADSRC&source=" + long); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "source") {
+		t.Fatalf("long source: status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if _, err := s.bars.Load("BADASOF"); err == nil {
+		t.Fatalf("rejected import should not create bars")
+	}
+
+	// Audit records the source.
+	if !strings.Contains(auditBuf.String(), "source=nse-bhavcopy-eod") {
+		t.Fatalf("audit missing source: %s", auditBuf.String())
 	}
 }

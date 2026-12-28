@@ -6,7 +6,9 @@ package bars
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +43,7 @@ type SymbolInfo struct {
 	Count   int    `json:"count"`
 	FirstTs int64  `json:"first_ts"`
 	LastTs  int64  `json:"last_ts"`
+	Meta    *Meta  `json:"meta,omitempty"`
 }
 
 type ImportResult struct {
@@ -51,24 +54,38 @@ type ImportResult struct {
 	Total    int    `json:"total"`    // bars stored for the symbol after merge
 	FirstTs  int64  `json:"first_ts"`
 	LastTs   int64  `json:"last_ts"`
+	Meta     Meta   `json:"meta"`
 }
 
 type Store struct {
 	dir string
 	mu  sync.Mutex
+	now func() time.Time
 }
 
-func New(dir string) *Store { return &Store{dir: dir} }
+func New(dir string) *Store { return &Store{dir: dir, now: time.Now} }
 
 func (s *Store) path(symbol string) string { return filepath.Join(s.dir, symbol+".csv") }
 
-// ImportCSV parses CSV bars and merges them into the symbol's stored series.
-// Rows are keyed by timestamp: an incoming row replaces a stored row with the
-// same ts, and later rows in the same upload win over earlier duplicates.
-// The file is rewritten atomically (temp file + rename).
+// ImportCSV parses CSV bars and merges them into the symbol's stored series
+// without changing previously recorded provenance metadata. Rows are keyed by
+// timestamp: an incoming row replaces a stored row with the same ts, and later
+// rows in the same upload win over earlier duplicates. The file is rewritten
+// atomically (temp file + rename).
 func (s *Store) ImportCSV(symbol string, r io.Reader) (ImportResult, error) {
+	return s.ImportCSVWithMeta(symbol, r, MetaInput{})
+}
+
+// ImportCSVWithMeta is ImportCSV plus dataset provenance (source, licence,
+// entitlement, as-of). Empty input fields preserve the stored value; fields
+// with no stored value default to "unspecified". The canonical CSV fingerprint
+// and imported_at timestamp are server-computed on every import.
+func (s *Store) ImportCSVWithMeta(symbol string, r io.Reader, in MetaInput) (ImportResult, error) {
 	if !ValidSymbol(symbol) {
 		return ImportResult{}, fmt.Errorf("%w: %q", ErrInvalidSymbol, symbol)
+	}
+	if err := NormalizeMeta(&in); err != nil {
+		return ImportResult{}, err
 	}
 	parsed, rows, err := ParseCSV(r)
 	if err != nil {
@@ -77,6 +94,15 @@ func (s *Store) ImportCSV(symbol string, r io.Reader) (ImportResult, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// Load previous provenance before touching the CSV so a corrupt metadata
+	// file fails the import without half-applying it.
+	var prev *Meta
+	if m, err := s.readMetaUnlocked(symbol); err == nil {
+		prev = m
+	} else if !errors.Is(err, ErrNotFound) {
+		return ImportResult{}, err
+	}
 
 	merged := make(map[int64]engine.Bar, len(parsed))
 	if existing, err := s.readUnlocked(symbol); err == nil {
@@ -88,8 +114,8 @@ func (s *Store) ImportCSV(symbol string, r io.Reader) (ImportResult, error) {
 	}
 	inserted, updated := 0, 0
 	for _, b := range parsed {
-		if prev, ok := merged[b.Ts]; ok {
-			if prev != b {
+		if prevBar, ok := merged[b.Ts]; ok {
+			if prevBar != b {
 				updated++ // correction: same timestamp, different OHLCV
 			}
 		} else {
@@ -103,9 +129,40 @@ func (s *Store) ImportCSV(symbol string, r io.Reader) (ImportResult, error) {
 		all = append(all, b)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].Ts < all[j].Ts })
-	if err := s.writeUnlocked(symbol, all); err != nil {
+	fingerprint, err := s.writeUnlocked(symbol, all)
+	if err != nil {
 		return ImportResult{}, err
 	}
+
+	meta := defaultMeta(symbol)
+	if prev != nil {
+		meta = *prev
+	}
+	meta.Symbol = symbol
+	if in.Source != "" {
+		meta.Source = in.Source
+	}
+	if in.Dataset != "" {
+		meta.Dataset = in.Dataset
+	}
+	if in.Licence != "" {
+		meta.Licence = in.Licence
+	}
+	if in.Entitlement != "" {
+		meta.Entitlement = in.Entitlement
+	}
+	if in.AsOf != "" {
+		meta.AsOf = in.AsOf
+	}
+	meta.Fingerprint = fingerprint
+	meta.Bars = len(all)
+	meta.FirstTs = all[0].Ts
+	meta.LastTs = all[len(all)-1].Ts
+	meta.ImportedAt = s.nowTime().UTC().Format(time.RFC3339)
+	if err := s.writeMetaUnlocked(symbol, meta); err != nil {
+		return ImportResult{}, err
+	}
+
 	return ImportResult{
 		Symbol:   symbol,
 		Rows:     rows,
@@ -114,6 +171,7 @@ func (s *Store) ImportCSV(symbol string, r io.Reader) (ImportResult, error) {
 		Total:    len(all),
 		FirstTs:  all[0].Ts,
 		LastTs:   all[len(all)-1].Ts,
+		Meta:     meta,
 	}, nil
 }
 
@@ -172,11 +230,16 @@ func (s *Store) statsUnlocked(symbol string) (SymbolInfo, error) {
 	if err != nil {
 		return SymbolInfo{}, err
 	}
+	meta, err := s.metaOrDefaultUnlocked(symbol)
+	if err != nil {
+		return SymbolInfo{}, err
+	}
 	return SymbolInfo{
 		Symbol:  symbol,
 		Count:   len(all),
 		FirstTs: all[0].Ts,
 		LastTs:  all[len(all)-1].Ts,
+		Meta:    &meta,
 	}, nil
 }
 
@@ -199,13 +262,15 @@ func (s *Store) readUnlocked(symbol string) ([]engine.Bar, error) {
 	return all, nil
 }
 
-func (s *Store) writeUnlocked(symbol string, all []engine.Bar) error {
+// writeUnlocked rewrites the symbol CSV atomically and returns the SHA-256
+// fingerprint (hex) of the exact canonical file contents written.
+func (s *Store) writeUnlocked(symbol string, all []engine.Bar) (string, error) {
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
-		return fmt.Errorf("bars: create store dir: %w", err)
+		return "", fmt.Errorf("bars: create store dir: %w", err)
 	}
 	tmp, err := os.CreateTemp(s.dir, symbol+".*.tmp")
 	if err != nil {
-		return fmt.Errorf("bars: temp file: %w", err)
+		return "", fmt.Errorf("bars: temp file: %w", err)
 	}
 	tmpName := tmp.Name()
 	defer func() {
@@ -214,30 +279,31 @@ func (s *Store) writeUnlocked(symbol string, all []engine.Bar) error {
 		}
 	}()
 
-	bw := bufio.NewWriter(tmp)
+	hash := sha256.New()
+	bw := bufio.NewWriter(io.MultiWriter(tmp, hash))
 	if _, err := bw.WriteString("ts,open,high,low,close,volume\n"); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("bars: write: %w", err)
+		return "", fmt.Errorf("bars: write: %w", err)
 	}
 	for _, b := range all {
 		if _, err := fmt.Fprintf(bw, "%d,%s,%s,%s,%s,%s\n", b.Ts,
 			f64(b.Open), f64(b.High), f64(b.Low), f64(b.Close), f64(b.Volume)); err != nil {
 			_ = tmp.Close()
-			return fmt.Errorf("bars: write: %w", err)
+			return "", fmt.Errorf("bars: write: %w", err)
 		}
 	}
 	if err := bw.Flush(); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("bars: flush: %w", err)
+		return "", fmt.Errorf("bars: flush: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("bars: close temp file: %w", err)
+		return "", fmt.Errorf("bars: close temp file: %w", err)
 	}
 	if err := os.Rename(tmpName, s.path(symbol)); err != nil {
-		return fmt.Errorf("bars: install store file: %w", err)
+		return "", fmt.Errorf("bars: install store file: %w", err)
 	}
 	tmpName = "" // renamed; nothing to clean up
-	return nil
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func f64(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }

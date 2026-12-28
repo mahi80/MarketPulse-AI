@@ -12,29 +12,44 @@ import (
 const maxBarsImportBytes = 32 << 20
 
 // handleBarsImport imports CSV bars for ?symbol=NAME. The body is the CSV
-// (header optional, see bars.ParseCSV); rows are merged by timestamp.
+// (header optional, see bars.ParseCSV); rows are merged by timestamp. Optional
+// provenance query parameters (source, dataset, licence, entitlement, as_of)
+// are validated and stored alongside the series; omitted fields keep their
+// previously stored value.
 func (s *Server) handleBarsImport(w http.ResponseWriter, r *http.Request) {
-	symbol := r.URL.Query().Get("symbol")
+	q := r.URL.Query()
+	symbol := q.Get("symbol")
 	if symbol == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "query parameter 'symbol' is required"})
 		return
 	}
+	metaIn := bars.MetaInput{
+		Source:      q.Get("source"),
+		Dataset:     q.Get("dataset"),
+		Licence:     q.Get("licence"),
+		Entitlement: q.Get("entitlement"),
+		AsOf:        q.Get("as_of"),
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBarsImportBytes)
-	res, err := s.bars.ImportCSV(symbol, r.Body)
+	res, err := s.bars.ImportCSVWithMeta(symbol, r.Body, metaIn)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		switch {
+		case errors.As(err, &tooLarge):
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "CSV body too large"})
-			return
+		case errors.Is(err, bars.ErrStore):
+			s.log.Error("bars_import_failed", "symbol", symbol, "err", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to persist bars or metadata"})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		}
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	_ = s.audit.Append(audit.Event{
 		Actor:   "api",
 		Action:  "bars_imported",
 		Subject: symbol,
-		Detail:  fmt.Sprintf("rows=%d inserted=%d updated=%d total=%d", res.Rows, res.Inserted, res.Updated, res.Total),
+		Detail:  fmt.Sprintf("rows=%d inserted=%d updated=%d total=%d source=%s", res.Rows, res.Inserted, res.Updated, res.Total, res.Meta.Source),
 	})
 	writeJSON(w, http.StatusOK, res)
 }
@@ -64,5 +79,11 @@ func (s *Server) handleBarsGet(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"symbol": symbol, "count": len(data), "bars": data})
+	meta, err := s.bars.Meta(symbol)
+	if err != nil {
+		s.log.Error("bars_meta_failed", "symbol", symbol, "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to load dataset metadata"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"symbol": symbol, "count": len(data), "bars": data, "meta": meta})
 }

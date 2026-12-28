@@ -2,6 +2,7 @@ import type {
   BacktestConfig,
   CalendarDay,
   CalendarSessionsResponse,
+  ImportMeta,
   ImportResult,
   Instrument,
   InstrumentInput,
@@ -61,12 +62,24 @@ export const api = {
   listSymbols: () =>
     request<{ symbols: SymbolInfo[] }>("/api/v1/bars").then((r) => r.symbols ?? []),
 
-  importBars: (symbol: string, csv: string) =>
-    request<ImportResult>(`/api/v1/bars/import?symbol=${encodeURIComponent(symbol)}`, {
+  importBars: (symbol: string, csv: string, meta?: ImportMeta) => {
+    const qs = new URLSearchParams({ symbol });
+    const pairs: [keyof ImportMeta, string | undefined][] = [
+      ["source", meta?.source],
+      ["dataset", meta?.dataset],
+      ["licence", meta?.licence],
+      ["entitlement", meta?.entitlement],
+      ["as_of", meta?.as_of],
+    ];
+    for (const [k, v] of pairs) {
+      if (v && v.trim()) qs.set(k, v.trim());
+    }
+    return request<ImportResult>(`/api/v1/bars/import?${qs.toString()}`, {
       method: "POST",
       headers: { "Content-Type": "text/csv" },
       body: csv,
-    }),
+    });
+  },
 
   backtest: (body: BacktestBody) =>
     request<{ run_id: string; report: Report }>("/api/v1/backtests", {

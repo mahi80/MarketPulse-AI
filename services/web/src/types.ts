@@ -7,11 +7,34 @@ export interface Bar {
   volume: number;
 }
 
+export interface DatasetMeta {
+  symbol: string;
+  source: string;
+  dataset?: string;
+  licence: string;
+  entitlement: string;
+  as_of?: string;
+  imported_at?: string;
+  fingerprint?: string;
+  bars: number;
+  first_ts: number;
+  last_ts: number;
+}
+
+export interface ImportMeta {
+  source?: string;
+  dataset?: string;
+  licence?: string;
+  entitlement?: string;
+  as_of?: string;
+}
+
 export interface SymbolInfo {
   symbol: string;
   count: number;
   first_ts: number;
   last_ts: number;
+  meta?: DatasetMeta;
 }
 
 export interface ImportResult {
@@ -22,6 +45,7 @@ export interface ImportResult {
   total: number;
   first_ts: number;
   last_ts: number;
+  meta?: DatasetMeta;
 }
 
 export type StrategyType = "ema_cross" | "buy_and_hold";
