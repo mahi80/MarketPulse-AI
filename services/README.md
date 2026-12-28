@@ -640,7 +640,7 @@ Readiness and backups (`internal/backup`, `cmd/backup`):
   when the API has no engine, which keeps `/api/v1/backtests` at `503`); `auth`
   reports whether API-key auth is enforced (`ok`) or disabled. `version` and
   `env` echo `APP_VERSION` / `APP_ENV`. `/healthz` stays liveness-only.
-- `mp-backup create -data DATA_DIR [-audit AUDIT_FILE] -out ARCHIVE [-version V]`
+- `mp-backup create -data DATA_DIR [-audit AUDIT_FILE] -out ARCHIVE [-version V] [-include-postgres] [-pg-url-env NAME] [-pg-dump-bin pg_dump] [-key-file KEYFILE]`
   writes a gzip tar archive: the first entry is `backup-manifest.json`
   (`format_version` 1, `created_at`, `app_version`, `file_count`, `total_bytes`,
   sorted `files` of `{path, size, sha256}`), followed by every regular file under
@@ -651,7 +651,7 @@ Readiness and backups (`internal/backup`, `cmd/backup`):
   (a file modified mid-backup fails the command). Symlinks and other non-regular
   entries are rejected. Output is written to a temp file and renamed; an existing
   output path is refused.
-- `mp-backup verify -in ARCHIVE` validates the whole archive without extracting:
+- `mp-backup verify -in ARCHIVE [-key-file KEYFILE]` validates the whole archive without extracting:
   manifest must be the first entry, `format_version` must be 1, counts/totals must
   match, paths may only be `audit.jsonl` or clean forward-slash `data/<rel>` paths
   (no absolute paths, backslashes, `.`/`..` segments, duplicates or the reserved
@@ -659,27 +659,38 @@ Readiness and backups (`internal/backup`, `cmd/backup`):
   SHA-256, no listed file may be missing or extra entries present, and the gzip
   stream is drained so a truncated trailer or trailing data is rejected. Failures
   wrap `backup.ErrInvalidArchive`.
-- `mp-backup restore -in ARCHIVE -dest NEW_DIR` requires a destination that does
+- `mp-backup restore -in ARCHIVE -dest NEW_DIR [-key-file KEYFILE] [-restore-postgres] [-pg-url-env NAME] [-pg-restore-bin pg_restore]` requires a destination that does
   not exist yet, streams into a sibling staging directory while checking every
   path, size and checksum, and renames it into place only after full validation;
   on failure the staging directory is removed and nothing is written outside
   `NEW_DIR`. The restored layout is `NEW_DIR/data/...` plus `NEW_DIR/audit.jsonl`,
   so the restored service runs with `DATA_DIR=NEW_DIR/data` and
-  `AUDIT_FILE=NEW_DIR/audit.jsonl`. Empty directories are not archived; empty
+  `AUDIT_FILE=NEW_DIR/audit.jsonl`. With `-restore-postgres`, `postgres.dump` must
+  be present and is restored with `pg_restore --single-transaction --exit-on-error`
+  against the database URL env. Empty directories are not archived; empty
   reviews/journal/tradebook stores are recreated on demand.
 - Every subcommand prints the archive manifest as JSON to stdout; exit codes are
   `0` ok, `1` failure, `2` usage. The CLI does not call the API and does not append
   audit events itself.
-- Backup scope and limits: archives cover only the local `DATA_DIR` stores and the
-  audit log. PostgreSQL accounts/sessions and assistant conversations/feedback/
-  memory are **not** archived — take a `pg_dump` (or managed snapshot) and the file
-  archive at the same recovery point and document both in the restore runbook.
+- Backup scope and limits: archives cover the local `DATA_DIR` stores and the
+  audit log. With `-include-postgres` (and `-pg-url-env` naming an env var holding
+  the database URL) `mp-backup` captures `pg_dump` into the archive as
+  `postgres.dump`; `restore -restore-postgres -pg-url-env NAME` applies it with
+  `pg_restore --single-transaction --exit-on-error`. Without that flag PostgreSQL
+  accounts/sessions and assistant conversations/feedback/memory are not archived:
+  take a `pg_dump`/snapshot and the file archive at the same recovery point and
+  document both in the restore runbook.
   The archive is not a globally consistent snapshot across live multi-file writes:
-  quiesce the single API writer or snapshot the volume. Archives are not encrypted
-  or signed; the SHA-256 manifest detects accidental corruption, not a malicious
-  rewrite, so store archives with the same access control and encryption as the
-  data, and keep an independently protected digest. Restore into a new destination
-  with no API process running, then restore Postgres separately.
+  quiesce the single API writer or snapshot the volume. Encryption and
+  authentication are optional via `-key-file` (32-byte raw/hex/base64 AES-256-GCM
+  key stored outside the archive). Encrypted format `MPBAE2` binds a random
+  per-archive ID, chunk index and final-chunk marker into every chunk AAD so
+  reordering, truncation, appended frames and chunks swapped between archives are
+  rejected (older encrypted archives are rejected and must be recreated).
+  Unencrypted archives are unsigned: the SHA-256 manifest detects accidental
+  corruption, not a malicious rewrite, so store them with access control/encryption
+  and an independently protected digest. Restore into a new destination with no
+  API process running; restore Postgres with the same backup/restore runbook.
 
 Example backup and recovery cycle:
 
@@ -805,6 +816,8 @@ Environment:
 | `APP_ENV` | `development` | Environment label (`production` requires `API_KEYS`) |
 | `APP_VERSION` | `0.1.0-dev` | Version exposed on `/api/v1/meta` |
 | `API_KEYS` | *(empty)* | Comma-separated `actor:scope:secret` API keys (`scope` = `read` \| `write`); empty disables auth outside production |
+| `TRUSTED_PROXIES` | *(empty)* | Comma-separated reverse-proxy IPs/CIDRs whose `X-Forwarded-For` header is trusted for client source rate limiting; empty ignores forwarded headers |
+| `ALLOW_MULTI_TENANT` | `false` | Allow multiple workspaces; file-backed research endpoints fail closed (`503`) when more than one workspace exists |
 | `AUDIT_FILE` | `audit.jsonl` | Append-only JSONL audit log |
 | `DATA_DIR` | `data` | Root for local `bars/`, `runs/`, `journal/`, `reviews/`, `watchlists/`, `tradebooks/`, `ingestions/` and `instruments/` stores and `holidays.txt` |
 | `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty â†’ backtest, regime, walk-forward, payoff and indicators endpoints return 503 |
@@ -1055,14 +1068,14 @@ migrations on startup:
 
 Security and access rules:
 
-- Passwords are never stored or logged. Hashes are `pbkdf2-sha256$<iterations>$<salt>$<key>` (16-byte salt, 32-byte key, 120,000 iterations by default) with constant-time verification; login uses a dummy hash when the email is unknown to reduce timing differences. Email is normalized/lower-cased; password length 8..256 bytes.
+- Passwords are never stored or logged. Hashes are `pbkdf2-sha256$<iterations>$<salt>$<key>` (16-byte salt, 32-byte key, 600,000 iterations by default) with constant-time verification and lazy rehash on login when iteration counts are raised; login uses a dummy hash when the email is unknown to reduce timing differences. Email is normalized/lower-cased; password length 8..256 bytes.
 - Register/login issue a random opaque session token in the HttpOnly `mp_session` cookie (`SameSite=Lax`, `Path=/`, `Secure` when `APP_ENV=production`); only its SHA-256 hash is stored in `sessions`. Logout revokes the row and clears the cookie with `Max-Age=0`. `ACCOUNT_SESSION_TTL` controls expiry.
 - Signup creates a user, an owner workspace and the first membership in one transaction; login picks the first workspace. `POST /api/v1/account/tenants` creates a workspace owned by the caller and switches the session to it; `switch-tenant` only allows workspaces the user belongs to.
 - Roles: `owner` and `admin` manage members (owners grant any role; admins grant/manage `member` and `viewer` only); `member` writes research/assistant data; `viewer` is read-only (middleware rejects state-changing `/api/*` requests with `403 viewer role is read-only`, while logout/switch-tenant/create-tenant remain allowed). Server-side guards block demoting or removing the last owner (`409`).
 - Assistant conversations, messages, feedback and saved memory are always filtered by `tenant_id` AND `user_id`; another workspace or user gets `404`. Feedback attaches only to the caller's own assistant messages; memory is private to the caller in that workspace (max 20 notes Ã— 600 runes each). In this release the legacy file-backed stores (bars, runs, journal, reviews, tradebooks, watchlists, instruments) remain shared and are **not yet tenant-scoped**; only the Postgres assistant data is workspace/user-isolated.
-- All account/member/assistant mutations emit audit events (actor = session email, action e.g. `account_registered`, `tenant_switched`, `member_added`, `assistant_message_sent` with `source=`, `assistant_feedback_recorded` with `rating=`, `assistant_memory_added/updated/deleted`); error responses never include SQL or internal errors. Audit append failures after a committed mutation are currently ignored (including in ingest), so the audit log must be monitored, rotated externally and protected; it is not a transactional outbox.
-- Authentication limits (audit baseline): `API_KEYS` are static process-level credentials (actor + `read`/`write` scope) with no key IDs, expiry, rotation, revocation endpoint, per-key usage audit or workspace scoping — changing or revoking a key requires restart and affects the whole deployment. Register/login have no rate limiting, lockout or failed-auth audit event. Passwords require at least 8 bytes and use PBKDF2-HMAC-SHA256 at 120,000 iterations (review/raise with current guidance before exposure); there is no password reset/change, email verification or MFA. The session cookie is `Secure` only when `APP_ENV` is exactly `production`, and API-key auth fails open when `API_KEYS` is unset outside production; keep `APP_ENV=production` in deployments.
-- Cross-workspace isolation gap: only Postgres accounts/memberships/sessions and assistant data are scoped by tenant/user. The file-backed stores — market data bars and provenance, backtest runs, journal, reviews, tradebooks/fills, watchlists, instruments, ingestion receipts and the audit log — are global: any authenticated account (including a viewer, which can read) or any global API key can list/read/mutate/delete them across workspaces. Do not onboard mutually untrusted workspaces until these stores are tenant-scoped or deployments are single-tenant.
+- All account/member/assistant mutations emit audit events (actor = session email, action e.g. `account_registered`, `tenant_switched`, `member_added`, `assistant_message_sent` with `source=`, `assistant_feedback_recorded` with `rating=`, `assistant_memory_added/updated/deleted`); error responses never include SQL or internal errors. Required security/audit appends fail closed (`500 audit_persist_failed` and `/readyz` reports the failure); login/registration persist their success audit before setting the session cookie and revoke any new session if the append fails. The audit log is still a local append-only JSONL without rotation, so monitor, rotate/protect it externally and treat it as not a transactional outbox.
+- Authentication controls: static `API_KEYS` (actor + `read`/`write` scope) remain process-level compatibility credentials with no key IDs, expiry, rotation, revocation endpoint, per-key usage audit or workspace scoping; changing/revoking one requires restart and affects the whole deployment. Managed PostgreSQL API keys support create/list/rotate (grace)/revoke, hashed secrets, scope checks, per-key tenant binding and usage audit. Register/login are rate-limited per source client and per account (5 failures per 15 minutes, bounded exponential lockout; limiter capped at 4096 entries, IPv6 grouped by `/64`). Set `TRUSTED_PROXIES` behind a reverse proxy so the rightmost untrusted `X-Forwarded-For` hop is used; otherwise forwarded headers are ignored. The account-wide failed-attempt bucket never rejects correct credentials, so guessing passwords cannot lock a user out; failed-auth and rate-limit events are audited without raw secrets/emails. Passwords require 8..256 bytes and use PBKDF2-HMAC-SHA256 at 600,000 iterations with lazy rehash; there is no password reset/change, email verification or MFA. The session cookie is `Secure` only when `APP_ENV` is exactly `production`, and API-key auth fails open when `API_KEYS` is unset outside production; keep `APP_ENV=production` in deployments. Rate-limit state is process-local and reset on restart.
+- Cross-workspace isolation gap: only Postgres accounts/memberships/sessions and assistant data are scoped by tenant/user. The file-backed stores — market data bars and provenance, backtest runs, journal, reviews, tradebooks/fills, watchlists, instruments, ingestion receipts and the audit log — have no tenant column/path. Single-tenant mode verifies the sole workspace and rejects mismatched/unverifiable sessions; when `ALLOW_MULTI_TENANT=true` and more than one workspace exists, all unscoped file-backed endpoints fail closed with `503 file_stores_single_tenant_only`. Workspace inventory checks are cached for 5 seconds and invalidated on registration/workspace creation. Do not onboard mutually untrusted workspaces until these stores are tenant-scoped; run one workspace per data directory/instance.
 
 ### Assistant contract (`internal/assistant` + `internal/httpapi/assistant.go`)
 
@@ -1251,18 +1264,21 @@ the Go API, the Rust `mp-engine` sidecar and the built React SPA
   `instruments/`, `ingestions/`) and the audit log. Those stores are local-disk,
   single-writer and not yet tenant-scoped, so run **exactly one** task/replica
   backed by a persistent volume (EBS/EFS) until runs and the other research stores
-  move to Postgres. Concurrency protection is process-local (`sync.Mutex` in each
-  store, ingest service, and input/output audit logger) — multiple instances,
-  rolling deploys with overlapping writers, or scale-out on shared EFS are
-  unsupported and can corrupt or lose updates. A host bind mount must be writable
+  move to Postgres. Startup acquires an OS-level single-writer lock on
+  `DATA_DIR/.write.lock` (`flock` on Unix, `LockFileEx` on Windows; the kernel
+  releases it on exit/crash) and a second API process fails closed, while each
+  store/audit logger is also serialized in process; multiple instances/rolling
+  deploys with overlapping writers or scale-out on shared EFS are unsupported.
+  A host bind mount must be writable
   by uid 10001 (`chown -R 10001:10001 <dir>`); a named Docker volume inherits
   ownership from the image. Stop the task or snapshot the volume before taking a
   consistent backup.
 - Set `DATABASE_URL` to managed Postgres (e.g. RDS) for accounts and the
   assistant. `OLLAMA_URL` and `STT_URL` point at external optional services and
-  are not bundled in this image. `mp-backup` does not dump Postgres: schedule and
-  test a separate `pg_dump`/snapshot plus restore procedure alongside the file
-  archive.
+  are not bundled in this image. `mp-backup -include-postgres` can capture and
+  `-restore-postgres` restore a `pg_dump`/`pg_restore --single-transaction` in the
+  same archive; schedule and test that procedure (or a managed snapshot) alongside
+  file backups.
 - The CI `Container image` job builds the image and smoke-tests the bundled
   SPA, auth gate and engine-backed `/api/v1/payoff`.
 
