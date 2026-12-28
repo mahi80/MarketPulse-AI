@@ -1,6 +1,9 @@
 import type {
   BacktestConfig,
   ImportResult,
+  JournalDraft,
+  JournalEntry,
+  JournalEntryResponse,
   Meta,
   PayoffResponse,
   PayoffSpec,
@@ -89,6 +92,28 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(spec),
+    }),
+
+  journalList: () =>
+    request<{ entries: JournalEntry[] }>("/api/v1/journal").then((r) => r.entries ?? []),
+
+  journalCreate: (draft: JournalDraft) =>
+    request<JournalEntryResponse>("/api/v1/journal", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    }).then((r) => r.entry),
+
+  journalUpdate: (id: string, draft: JournalDraft) =>
+    request<JournalEntryResponse>(`/api/v1/journal/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    }).then((r) => r.entry),
+
+  journalDelete: (id: string) =>
+    request<{ deleted: string }>(`/api/v1/journal/${encodeURIComponent(id)}`, {
+      method: "DELETE",
     }),
 };
 

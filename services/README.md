@@ -152,10 +152,24 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `GET /api/v1/playbooks` | Playbook registry (`registry_version` `pb-2026.12-v1` + entries) |
 | `POST /api/v1/walkforward` | Rolling walk-forward validation for `ema_cross` from inline `bars` **or** a stored `symbol`: `config` (`qty` required, plus equity/slippage/segment) + `walkforward` (`train_bars`, `test_bars`, optional `fast_grid`/`slow_grid`); returns `{"symbol","report"}`; audited as `walkforward_run` |
 | `POST /api/v1/payoff` | Options payoff and scenario analysis: `spot`, `legs` (`action` buy/sell|long/short, `type` call/put|ce/pe, `strike`, `premium`, `qty`, optional `iv`; aliases normalised), optional `price_range_pct`, `price_steps`, `days_to_expiry`, `days_passed`, `iv_shift_pct`, `rate`, `dividend_yield`; returns `{"report"}`; audited as `payoff_evaluated` |
+| `POST /api/v1/journal` | Create a paper trade-journal entry (`symbol`, `side` long/short, `thesis`, optional `status` planned/open/closed, `segment`, `strategy`, `confidence` 1–5, `entry_price`, `stop_loss`, `target`, `qty`, `planned_risk`, `exit_price`, `exit_reason`, `review`, `risk_plan`, `tags`); returns `201` `{"entry"}`; audited as `journal_entry_created` |
+| `GET /api/v1/journal` | List journal entries, newest first → `{"entries"}` |
+| `GET /api/v1/journal/{id}` | One journal entry → `{"entry"}`; `400` invalid id · `404` not found |
+| `PUT /api/v1/journal/{id}` | Replace a journal entry (same fields as create; id/created_at preserved); returns `{"entry"}`; audited as `journal_entry_updated` |
+| `DELETE /api/v1/journal/{id}` | Delete a journal entry → `{"deleted": id}`; audited as `journal_entry_deleted` |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
-rewrite on merge) and `DATA_DIR/runs/<id>.json`. Move both to Postgres/Parquet when
-multi-user accounts land.
+rewrite on merge), `DATA_DIR/runs/<id>.json` and `DATA_DIR/journal/<id>.json`. Move
+these to Postgres/Parquet when multi-user accounts land.
+
+Journal entry rules (`internal/journal`): normalized on every write — `side` long/short,
+status defaults to `planned`, `thesis` required, tags trimmed/deduped (≤10, ≤40 chars
+each), prices/qty must be > 0, `confidence` 1..5, stops/targets checked against the
+entry side (`long`: stop < entry < target; `short`: reverse). `planned_risk` is derived
+as `|entry − stop| × qty` when omitted. Marking an entry `closed` requires `exit_price`
+and fills `realized_pnl = side·(exit − entry)·qty` plus `r_multiple = realized ÷
+planned_risk`; exit fields are rejected on non-closed entries. Both are server-computed
+(any client-sent values are ignored).
 
 Middleware: panic recovery → structured request logging (`log/slog` JSON) → request ID.
 Audit: append-only JSONL event log (`internal/audit`, `AUDIT_FILE`, default `audit.jsonl`).
@@ -168,7 +182,7 @@ Environment:
 | `APP_ENV` | `development` | Environment label |
 | `APP_VERSION` | `0.1.0-dev` | Version exposed on `/api/v1/meta` |
 | `AUDIT_FILE` | `audit.jsonl` | Append-only JSONL audit log |
-| `DATA_DIR` | `data` | Root for local `bars/` and `runs/` stores |
+| `DATA_DIR` | `data` | Root for local `bars/`, `runs/` and `journal/` stores |
 | `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → backtest, regime, walk-forward and payoff endpoints return 503 |
 | `ENGINE_TIMEOUT` | `10s` | Per-call timeout for the engine process |
 
@@ -241,6 +255,23 @@ curl -s -X POST http://localhost:8080/api/v1/payoff -H 'Content-Type: applicatio
   ]
 }'
 # {"report":{"version":"payoff-v1","net_premium":300,"breakevens":[104],"max_profit":75,"max_loss":-300,"greeks":{...},"scenarios":{...},...}}
+
+# 7) log a paper trade in the journal, then close it (realized P&L / R derived server-side)
+curl -s -X POST http://localhost:8080/api/v1/journal -H 'Content-Type: application/json' -d '{
+  "symbol": "NIFTY", "side": "long", "strategy": "ORB breakout",
+  "thesis": "Opening range breakout above VWAP with volume confirmation",
+  "entry_price": 23500, "stop_loss": 23460, "target": 23620, "qty": 75,
+  "confidence": 4, "tags": ["ORB", "momentum"]
+}'
+# {"entry":{"id":"20261228T091500-ab12cd34","status":"planned","planned_risk":3000,...}}
+curl -s -X PUT http://localhost:8080/api/v1/journal/<id> -H 'Content-Type: application/json' -d '{
+  "symbol": "NIFTY", "side": "long", "status": "closed", "strategy": "ORB breakout",
+  "thesis": "Opening range breakout above VWAP with volume confirmation",
+  "entry_price": 23500, "stop_loss": 23460, "qty": 75, "exit_price": 23600,
+  "exit_reason": "target hit", "review": "Followed plan"
+}'
+# {"entry":{...,"status":"closed","realized_pnl":7500,"r_multiple":2.5}}
+curl -s http://localhost:8080/api/v1/journal
 ```
 
 Status codes on `POST /api/v1/backtests`, `POST /api/v1/regime`,
@@ -261,6 +292,7 @@ the equity curve is a hand-rolled SVG component.
 | Walk-forward | Run `POST /api/v1/walkforward` for a stored symbol (train/test bars, fast/slow EMA grids, qty, equity, slippage, segment) → OOS stat cards vs full-series buy & hold benchmark, stitched OOS equity curve, per-window parameter choices and test metrics |
 | Regime | Evaluate `POST /api/v1/regime` for a stored symbol: playbook selection (mode, bounds, controls, rationale) + the 4-dimension regime vector with confidence/evidence + stabilized state timeline |
 | Payoff | Options strategy analyser over `POST /api/v1/payoff`: leg builder (buy/sell CE/PE, strike, premium, qty, optional IV) with presets (long call, bull call spread, short straddle, iron condor, long put) → expiry payoff SVG, net premium, max profit/loss (bounded or unbounded), breakeven chips, BSM Greeks + per-leg table, and the spot × IV scenario P&L matrix; assumptions listed |
+| Journal | Paper trade journal over `/api/v1/journal`: create/edit form (symbol, side, status, segment, strategy, confidence, entry/stop/target/qty, auto-preview 1R risk, exit + review when closed, tags, thesis/risk plan/review) and entry cards with derived realized P&L and R-multiple, plus a summary strip (open/planned/closed counts, closed win rate, total realized, avg R) |
 | Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import`, auto-fills the symbol from the filename; lists stored symbols with bar counts and IST range |
 | Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report |
 
@@ -291,7 +323,7 @@ Entries are illustrative placeholders, not validated strategies or advice.
 
 - gRPC/protobuf contract between `api-go` and `engine-rs` (replacing the stdio transport)
 - Tick ingestion from broker feeds (Dhan / Angel One SmartAPI) and Parquet tick store
-- Postgres for users/runs/regime snapshots; auth, subscriptions, journal endpoints
+- Postgres for users/runs/regime snapshots; auth, subscriptions (move bars/runs/journal off JSON files)
 - Regime engine: positioning / risk-tone dimensions (need option-chain and global feeds),
   macro event calendar feed, live fast-loop orchestration + alerts, slow-loop drift
   detection / shadow & paper proposals / promotion gate — see

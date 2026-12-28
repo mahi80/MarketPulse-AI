@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
 import { BarsPanel } from "./components/BarsPanel";
 import { BacktestForm, runSubtitle } from "./components/BacktestForm";
+import { JournalPanel } from "./components/JournalPanel";
 import { PayoffPanel } from "./components/PayoffPanel";
 import { RegimePanel } from "./components/RegimePanel";
 import { RunDetail } from "./components/RunDetail";
@@ -9,13 +10,14 @@ import { RunsPanel } from "./components/RunsPanel";
 import { WalkForwardPanel } from "./components/WalkForwardPanel";
 import type { Meta, Run, SymbolInfo } from "./types";
 
-type Tab = "backtest" | "walkforward" | "regime" | "payoff" | "data" | "runs";
+type Tab = "backtest" | "walkforward" | "regime" | "payoff" | "journal" | "data" | "runs";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "backtest", label: "Backtest" },
   { id: "walkforward", label: "Walk-forward" },
   { id: "regime", label: "Regime" },
   { id: "payoff", label: "Payoff" },
+  { id: "journal", label: "Journal" },
   { id: "data", label: "Data" },
   { id: "runs", label: "Runs" },
 ];
@@ -147,6 +149,8 @@ export default function App() {
         {tab === "payoff" ? (
           <PayoffPanel enabled={meta ? meta.payoff_enabled !== false : true} />
         ) : null}
+
+        {tab === "journal" ? <JournalPanel /> : null}
 
         {tab === "runs" ? <RunsPanel version={runsVersion} /> : null}
       </main>

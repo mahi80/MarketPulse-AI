@@ -307,3 +307,56 @@ export interface PayoffReport {
 export interface PayoffResponse {
   report: PayoffReport;
 }
+
+export type JournalSide = "long" | "short";
+export type JournalStatus = "planned" | "open" | "closed";
+
+export interface JournalEntry {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  symbol: string;
+  side: JournalSide;
+  segment?: string;
+  strategy?: string;
+  status: JournalStatus;
+  thesis: string;
+  risk_plan?: string;
+  review?: string;
+  entry_price?: number;
+  stop_loss?: number;
+  target?: number;
+  qty?: number;
+  planned_risk?: number;
+  exit_price?: number;
+  exit_reason?: string;
+  realized_pnl?: number;
+  r_multiple?: number;
+  confidence?: number;
+  tags?: string[];
+}
+
+/** Create/update payload. Server derives planned_risk, realized_pnl and r_multiple. */
+export interface JournalDraft {
+  symbol: string;
+  side: JournalSide;
+  segment?: string;
+  strategy?: string;
+  status: JournalStatus;
+  thesis: string;
+  risk_plan?: string;
+  review?: string;
+  entry_price?: number;
+  stop_loss?: number;
+  target?: number;
+  qty?: number;
+  planned_risk?: number;
+  exit_price?: number;
+  exit_reason?: string;
+  confidence?: number;
+  tags?: string[];
+}
+
+export interface JournalEntryResponse {
+  entry: JournalEntry;
+}

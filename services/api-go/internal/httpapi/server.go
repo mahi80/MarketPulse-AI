@@ -12,6 +12,7 @@ import (
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/config"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/engine"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/journal"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/playbook"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/runs"
 )
@@ -33,6 +34,7 @@ type Server struct {
 	playbooks   *playbook.Registry
 	bars        *bars.Store
 	runs        *runs.Store
+	journal     *journal.Store
 	mux         *http.ServeMux
 }
 
@@ -40,7 +42,7 @@ type Server struct {
 // responds 503 until an engine is configured. When bt also implements RegimeEngine,
 // WalkForwardEngine or PayoffEngine (as *engine.Client does), POST /api/v1/regime,
 // POST /api/v1/walkforward and POST /api/v1/payoff are enabled too. Local
-// persistence (bars, runs) is rooted at cfg.DataDir (default "data").
+// persistence (bars, runs, journal) is rooted at cfg.DataDir (default "data").
 func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) *Server {
 	dataDir := cfg.DataDir
 	if dataDir == "" {
@@ -54,6 +56,7 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		playbooks: playbook.Default(),
 		bars:      bars.New(filepath.Join(dataDir, "bars")),
 		runs:      runs.New(filepath.Join(dataDir, "runs")),
+		journal:   journal.New(filepath.Join(dataDir, "journal")),
 		mux:       http.NewServeMux(),
 	}
 	if re, ok := bt.(RegimeEngine); ok {
@@ -88,6 +91,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/walkforward", s.handleWalkForward)
 
 	s.mux.HandleFunc("POST /api/v1/payoff", s.handlePayoff)
+
+	s.mux.HandleFunc("POST /api/v1/journal", s.handleJournalCreate)
+	s.mux.HandleFunc("GET /api/v1/journal", s.handleJournalList)
+	s.mux.HandleFunc("GET /api/v1/journal/{id}", s.handleJournalGet)
+	s.mux.HandleFunc("PUT /api/v1/journal/{id}", s.handleJournalUpdate)
+	s.mux.HandleFunc("DELETE /api/v1/journal/{id}", s.handleJournalDelete)
 }
 
 // Handler returns the root handler with middleware applied.
