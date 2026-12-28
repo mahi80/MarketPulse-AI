@@ -344,6 +344,9 @@ func TestBacktestV2ConfigNormalizationAndForwarding(t *testing.T) {
 	if got.Config.CostSchedule != "nse-fno-2026-04" {
 		t.Fatalf("cost_schedule = %q", got.Config.CostSchedule)
 	}
+	if got.Config.Exchange != "" || got.Config.CommodityClass != "" {
+		t.Fatalf("default market fields must stay empty: exchange=%q class=%q", got.Config.Exchange, got.Config.CommodityClass)
+	}
 	if got.Config.CostOverrides == nil || got.Config.CostOverrides.BrokeragePerOrder == nil || *got.Config.CostOverrides.BrokeragePerOrder != 0 {
 		t.Fatalf("cost_overrides not forwarded: %+v", got.Config.CostOverrides)
 	}
@@ -475,6 +478,50 @@ func TestBacktestV2ValidationErrors(t *testing.T) {
 			delete(c, "expiry")
 			c["expiry_ts"] = 150.0 // last bar ts is 200
 		},
+		"unknown exchange": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["exchange"] = "NYSE"
+		},
+		"commodity_class on nse": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["exchange"] = "NSE"
+			cfg["commodity_class"] = "agri"
+		},
+		"commodity_class on bse": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["exchange"] = "BSE"
+			cfg["commodity_class"] = "non_agri"
+		},
+		"unknown commodity class": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["exchange"] = "MCX"
+			cfg["commodity_class"] = "energy"
+		},
+		"nse schedule on mcx": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["exchange"] = "MCX"
+			cfg["cost_schedule"] = "nse-fno-2026-04"
+		},
+		"mcx schedule on nse": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["cost_schedule"] = "mcx-com-2026-04"
+		},
+		"mcx schedule on bse": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["exchange"] = "BSE"
+			cfg["cost_schedule"] = "mcx-com-agri-2026-04"
+		},
+		"agri schedule on non-agri": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["exchange"] = "MCX"
+			cfg["cost_schedule"] = "mcx-com-agri-2026-04"
+		},
+		"non-agri schedule on agri": func(m map[string]any) {
+			cfg, _ := contractCfg(m)
+			cfg["exchange"] = "MCX"
+			cfg["commodity_class"] = "agri"
+			cfg["cost_schedule"] = "mcx-com-2026-04"
+		},
 	}
 	for name, mutate := range cases {
 		body := contractBacktestBody()
@@ -493,5 +540,101 @@ func TestBacktestV2ValidationErrors(t *testing.T) {
 	}
 	if fb.calls != 0 {
 		t.Fatalf("engine must not be called on validation failures, got %d calls", fb.calls)
+	}
+}
+
+func TestBacktestMCXMarketConfigNormalizationAndForwarding(t *testing.T) {
+	fb := &fakeBacktester{report: &engine.Report{Version: "backtest-v2", FinalEquity: 200000}}
+	s, _ := serverWithBacktester(t, fb)
+
+	// MCX non-agri is the default commodity class; expiry settles at 23:30 IST.
+	body := contractBacktestBody()
+	cfg := body["config"].(map[string]any)
+	cfg["exchange"] = " mcx "
+	cfg["cost_schedule"] = " MCX-COM-2026-04 "
+	rec := postJSON(t, s.Handler(), "/api/v1/backtests", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mcx non-agri: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	got := fb.gotReq.Config
+	if got.Exchange != "MCX" || got.CommodityClass != "non_agri" || got.CostSchedule != "mcx-com-2026-04" {
+		t.Fatalf("mcx non-agri config: exchange=%q class=%q schedule=%q", got.Exchange, got.CommodityClass, got.CostSchedule)
+	}
+	if got.Contract == nil || got.Contract.Expiry != "" {
+		t.Fatalf("contract expiry not normalised: %+v", got.Contract)
+	}
+	wantNonAgri := time.Date(2026, 4, 28, 23, 30, 0, 0, marketcal.IST).Unix()
+	if got.Contract.ExpiryTs != wantNonAgri {
+		t.Fatalf("mcx non-agri expiry_ts = %d, want %d", got.Contract.ExpiryTs, wantNonAgri)
+	}
+
+	// MCX agri closes at 17:00 IST; "auto" schedule is accepted.
+	body = contractBacktestBody()
+	cfg = body["config"].(map[string]any)
+	cfg["exchange"] = "MCX"
+	cfg["commodity_class"] = " AGRI "
+	cfg["cost_schedule"] = "auto"
+	rec = postJSON(t, s.Handler(), "/api/v1/backtests", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mcx agri: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	got = fb.gotReq.Config
+	if got.Exchange != "MCX" || got.CommodityClass != "agri" || got.CostSchedule != "auto" {
+		t.Fatalf("mcx agri config: exchange=%q class=%q schedule=%q", got.Exchange, got.CommodityClass, got.CostSchedule)
+	}
+	wantAgri := time.Date(2026, 4, 28, 17, 0, 0, 0, marketcal.IST).Unix()
+	if got.Contract == nil || got.Contract.ExpiryTs != wantAgri {
+		t.Fatalf("mcx agri contract: %+v (want expiry_ts %d)", got.Contract, wantAgri)
+	}
+
+	// BSE debt/equity runs resolve to the equity+F&O market; fields normalised.
+	body = contractBacktestBody()
+	cfg = body["config"].(map[string]any)
+	cfg["exchange"] = "bse"
+	cfg["cost_schedule"] = "nse-fno-2026-04"
+	rec = postJSON(t, s.Handler(), "/api/v1/backtests", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bse: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	got = fb.gotReq.Config
+	if got.Exchange != "BSE" || got.CommodityClass != "" || got.CostSchedule != "nse-fno-2026-04" {
+		t.Fatalf("bse config: exchange=%q class=%q schedule=%q", got.Exchange, got.CommodityClass, got.CostSchedule)
+	}
+	wantEquity := time.Date(2026, 4, 28, 15, 30, 0, 0, marketcal.IST).Unix()
+	if got.Contract == nil || got.Contract.ExpiryTs != wantEquity {
+		t.Fatalf("bse contract: %+v (want expiry_ts %d)", got.Contract, wantEquity)
+	}
+}
+
+func TestBacktestMCXNonAgriExpiryAcceptsLateBars(t *testing.T) {
+	// A bar at 22:00 IST on expiry day is inside the MCX non-agri session
+	// (close 23:30) but after the NSE 15:30 close.
+	fb := &fakeBacktester{report: &engine.Report{Version: "backtest-v2"}}
+	s, _ := serverWithBacktester(t, fb)
+	expiry := time.Date(2026, 4, 28, 0, 0, 0, 0, marketcal.IST)
+	barTs := func(h, m int) int64 {
+		return time.Date(expiry.Year(), expiry.Month(), expiry.Day(), h, m, 0, 0, marketcal.IST).Unix()
+	}
+	body := map[string]any{
+		"bars": []map[string]any{
+			{"ts": barTs(10, 0), "open": 6000.0, "high": 6010.0, "low": 5990.0, "close": 6005.0, "volume": 100.0},
+			{"ts": barTs(22, 0), "open": 6005.0, "high": 6020.0, "low": 6000.0, "close": 6015.0, "volume": 120.0},
+		},
+		"strategy": map[string]any{"type": "buy_and_hold"},
+		"config": map[string]any{
+			"exchange": "MCX",
+			"segment":  "futures",
+			"contract": map[string]any{"expiry": "2026-04-28", "lots": 1, "lot_size": 100.0},
+		},
+	}
+	rec := postJSON(t, s.Handler(), "/api/v1/backtests", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mcx late bar: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	// The same bars on NSE are rejected: the 22:00 bar is past the 15:30 close.
+	body["config"].(map[string]any)["exchange"] = "NSE"
+	rec = postJSON(t, s.Handler(), "/api/v1/backtests", body)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "beyond contract expiry") {
+		t.Fatalf("nse late bar: status = %d, body = %s (want 400 beyond contract expiry)", rec.Code, rec.Body.String())
 	}
 }

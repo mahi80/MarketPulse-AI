@@ -60,7 +60,12 @@ export interface StrategySpec {
 
 export type Segment = "options" | "futures";
 
-/** Per-run overrides layered over the effective-dated NSE cost schedule. */
+/** Exchange selected for a run: NSE/BSE resolve to the equity+F&O cost market, MCX to commodities. */
+export type MarketExchange = "NSE" | "BSE" | "MCX";
+/** MCX commodity class: non-agri (bullion, energy, base metals) or agri. */
+export type CommodityClass = "non_agri" | "agri";
+
+/** Per-run overrides layered over the effective-dated NSE or MCX cost schedule. */
 export interface CostOverrides {
   brokerage_per_order?: number;
   stt_options_sell?: number;
@@ -93,6 +98,10 @@ export interface BacktestConfig {
   initial_equity?: number;
   slippage_bps?: number;
   segment?: Segment;
+  /** Exchange for the cost market (default NSE). */
+  exchange?: MarketExchange;
+  /** MCX commodity class; only valid with exchange "MCX" (default non_agri). */
+  commodity_class?: CommodityClass;
   close_at_end?: boolean;
   qty?: number;
   /** "auto" (match game plan date to schedule) or a pinned schedule id. */
@@ -134,6 +143,8 @@ export interface ExecutionSummary {
   first_ts: number;
   last_ts: number;
   segment: Segment;
+  /** Resolved cost market: equity_fno | mcx_non_agri | mcx_agri. */
+  market?: string;
   slippage_bps: number;
   close_at_end: boolean;
   max_participation_pct: number | null;
@@ -602,8 +613,8 @@ export interface QualityReport {
 
 // ---- Instrument master & session calendar ----
 
-export type InstrumentType = "index" | "equity" | "future" | "option";
-export type InstrumentExchange = "NSE" | "BSE";
+export type InstrumentType = "index" | "equity" | "future" | "option" | "commodity";
+export type InstrumentExchange = "NSE" | "BSE" | "MCX";
 export type InstrumentStatus = "active" | "inactive";
 
 export interface Instrument {
@@ -654,6 +665,8 @@ export interface InstrumentListResponse {
 
 export interface CalendarDay {
   exchange: string;
+  /** Present for MCX responses: mcx_non_agri or mcx_agri. */
+  category?: string;
   date: string;
   weekday: string;
   is_session: boolean;
@@ -676,6 +689,8 @@ export interface CalendarSession {
 
 export interface CalendarSessionsResponse {
   exchange: string;
+  /** Present for MCX responses: mcx_non_agri or mcx_agri. */
+  category?: string;
   from: string;
   to: string;
   count: number;

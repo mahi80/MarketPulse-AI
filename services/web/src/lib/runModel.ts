@@ -1,4 +1,12 @@
-import type { BacktestConfig, Run, Segment, StrategySpec, StrategyType } from "../types";
+import type {
+  BacktestConfig,
+  CommodityClass,
+  MarketExchange,
+  Run,
+  Segment,
+  StrategySpec,
+  StrategyType,
+} from "../types";
 import { fmtDateTime } from "../format";
 
 /** Raw form state captured by the Backtest tab before it is turned into an API body. */
@@ -11,6 +19,10 @@ export interface BacktestFormInput {
   initialEquity: number;
   slippageBps: number;
   segment: Segment;
+  /** NSE/BSE resolve to the equity+F&O cost market; MCX to commodity costs. */
+  exchange: MarketExchange;
+  /** MCX commodity class; ignored unless exchange is "MCX". */
+  commodityClass: CommodityClass;
   costSchedule: string;
   /** Free-text input: blank/whitespace means "unlimited" (field omitted). */
   participation: string;
@@ -44,8 +56,12 @@ export function buildBacktestBody(input: BacktestFormInput): BacktestBody {
     initial_equity: input.initialEquity,
     slippage_bps: input.slippageBps,
     segment: input.segment,
+    exchange: input.exchange,
     cost_schedule: input.costSchedule,
   };
+  if (input.exchange === "MCX") {
+    config.commodity_class = input.commodityClass;
+  }
   if (input.participation.trim() !== "") {
     config.max_participation_pct = Number(input.participation);
   }
@@ -68,7 +84,10 @@ export function runSubtitle(run: Run): string {
       ? `lots ${run.config.contract.lots ?? 1} × ${run.config.contract.lot_size ?? 0}`
       : `qty ${run.strategy.qty ?? 0}`;
   const version = run.report.version ? ` · ${run.report.version}` : "";
+  const market = run.report.execution?.market;
+  const marketTag =
+    market === "mcx_non_agri" ? " · MCX non-agri" : market === "mcx_agri" ? " · MCX agri" : "";
   return `${run.symbol ?? "inline bars"} · ${strat} · ${size} · ${run.bars} bars · ${
     run.config.segment ?? "options"
-  }${version} · run ${run.id} · ${fmtDateTime(run.created_at)}`;
+  }${marketTag}${version} · run ${run.id} · ${fmtDateTime(run.created_at)}`;
 }

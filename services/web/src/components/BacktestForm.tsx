@@ -1,15 +1,43 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, errorMessage } from "../api";
 import { buildBacktestBody } from "../lib/runModel";
-import type { Run, Segment, StrategyType, SymbolInfo } from "../types";
+import type {
+  CommodityClass,
+  MarketExchange,
+  Run,
+  Segment,
+  StrategyType,
+  SymbolInfo,
+} from "../types";
 
-const COST_SCHEDULES: { id: string; label: string }[] = [
-  { id: "auto", label: "Auto (effective-dated NSE schedule)" },
-  { id: "nse-fno-2023-04", label: "nse-fno-2023-04" },
-  { id: "nse-fno-2024-10", label: "nse-fno-2024-10" },
-  { id: "nse-fno-2026-03", label: "nse-fno-2026-03" },
-  { id: "nse-fno-2026-04", label: "nse-fno-2026-04" },
+type CostMarket = "equity_fno" | "mcx_non_agri" | "mcx_agri";
+
+const COST_SCHEDULES: { id: string; label: string; market: CostMarket }[] = [
+  { id: "auto", label: "Auto (effective-dated schedule)", market: "equity_fno" },
+  { id: "nse-fno-2023-04", label: "nse-fno-2023-04", market: "equity_fno" },
+  { id: "nse-fno-2024-10", label: "nse-fno-2024-10", market: "equity_fno" },
+  { id: "nse-fno-2026-03", label: "nse-fno-2026-03", market: "equity_fno" },
+  { id: "nse-fno-2026-04", label: "nse-fno-2026-04", market: "equity_fno" },
+  { id: "mcx-com-2026-04", label: "mcx-com-2026-04 (MCX non-agri)", market: "mcx_non_agri" },
+  { id: "mcx-com-agri-2026-04", label: "mcx-com-agri-2026-04 (MCX agri)", market: "mcx_agri" },
 ];
+
+function costMarketFor(exchange: MarketExchange, commodityClass: CommodityClass): CostMarket {
+  if (exchange !== "MCX") return "equity_fno";
+  return commodityClass === "agri" ? "mcx_agri" : "mcx_non_agri";
+}
+
+function scheduleOptions(market: CostMarket): { id: string; label: string }[] {
+  const autoLabel =
+    market === "equity_fno"
+      ? "Auto (effective-dated NSE schedule)"
+      : market === "mcx_agri"
+        ? "Auto (effective-dated MCX agri schedule)"
+        : "Auto (effective-dated MCX non-agri schedule)";
+  return COST_SCHEDULES.filter((s) => s.id === "auto" || s.market === market).map((s) =>
+    s.id === "auto" ? { id: s.id, label: autoLabel } : { id: s.id, label: s.label },
+  );
+}
 
 interface Props {
   symbols: SymbolInfo[];
@@ -26,6 +54,8 @@ export function BacktestForm({ symbols, onResult, onGoToData }: Props) {
   const [initialEquity, setInitialEquity] = useState(200000);
   const [slippageBps, setSlippageBps] = useState(1);
   const [segment, setSegment] = useState<Segment>("futures");
+  const [exchange, setExchange] = useState<MarketExchange>("NSE");
+  const [commodityClass, setCommodityClass] = useState<CommodityClass>("non_agri");
   const [costSchedule, setCostSchedule] = useState("auto");
   const [participation, setParticipation] = useState("5");
   const [contractMode, setContractMode] = useState(false);
@@ -34,6 +64,21 @@ export function BacktestForm({ symbols, onResult, onGoToData }: Props) {
   const [lotSize, setLotSize] = useState(75);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const costMarket = costMarketFor(exchange, commodityClass);
+  const scheduleChoices = scheduleOptions(costMarket);
+  const expiryCloseIST =
+    exchange === "MCX" ? (commodityClass === "agri" ? "17:00" : "23:30") : "15:30";
+
+  // Changing the market invalidates a pinned schedule from another market.
+  function changeExchange(next: MarketExchange) {
+    setExchange(next);
+    setCostSchedule("auto");
+  }
+  function changeCommodityClass(next: CommodityClass) {
+    setCommodityClass(next);
+    setCostSchedule("auto");
+  }
 
   // Keep the symbol select valid as the stored symbol list changes.
   useEffect(() => {
@@ -58,6 +103,8 @@ export function BacktestForm({ symbols, onResult, onGoToData }: Props) {
         initialEquity,
         slippageBps,
         segment,
+        exchange,
+        commodityClass,
         costSchedule,
         participation,
         contractMode,
@@ -163,10 +210,36 @@ export function BacktestForm({ symbols, onResult, onGoToData }: Props) {
           </label>
         </div>
 
+        <div className="field-row">
+          <label className="field">
+            <span>Exchange</span>
+            <select
+              value={exchange}
+              onChange={(e) => changeExchange(e.target.value as MarketExchange)}
+            >
+              <option value="NSE">NSE (equity &amp; F&amp;O)</option>
+              <option value="BSE">BSE (equity &amp; F&amp;O)</option>
+              <option value="MCX">MCX (commodities)</option>
+            </select>
+          </label>
+          {exchange === "MCX" ? (
+            <label className="field">
+              <span>Commodity class</span>
+              <select
+                value={commodityClass}
+                onChange={(e) => changeCommodityClass(e.target.value as CommodityClass)}
+              >
+                <option value="non_agri">Non-agri (bullion, energy, base metals)</option>
+                <option value="agri">Agri</option>
+              </select>
+            </label>
+          ) : null}
+        </div>
+
         <label className="field">
           <span>Cost schedule</span>
           <select value={costSchedule} onChange={(e) => setCostSchedule(e.target.value)}>
-            {COST_SCHEDULES.map((s) => (
+            {scheduleChoices.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.label}
               </option>
@@ -223,7 +296,7 @@ export function BacktestForm({ symbols, onResult, onGoToData }: Props) {
           <>
             <div className="field-row">
               <label className="field">
-                <span>Expiry (IST session close)</span>
+                <span>Expiry (settles {expiryCloseIST} IST)</span>
                 <input
                   type="date"
                   required
@@ -253,8 +326,11 @@ export function BacktestForm({ symbols, onResult, onGoToData }: Props) {
               </label>
             </div>
             <p className="hint">
-              Open positions are settled at the expiry session close. Lot-size revisions
-              keyed by date are available through the API (<code>config.contract.lot_changes</code>).
+              Open positions are settled at the expiry session close: 15:30 IST for NSE/BSE,
+              23:30 IST for MCX non-agri and 17:00 IST for MCX agri. MCX lot sizes are in
+              price-quote units (e.g. CRUDEOIL 100 bbl, GOLD 100 quote units per kg lot).
+              Lot-size revisions keyed by date are available through the API
+              (<code>config.contract.lot_changes</code>).
             </p>
           </>
         ) : null}
@@ -266,8 +342,9 @@ export function BacktestForm({ symbols, onResult, onGoToData }: Props) {
         </button>
         <p className="hint">
           Decisions on bar close execute at the next bar's open. Every fill is charged the
-          effective-dated Indian F&amp;O cost model (brokerage, STT, exchange txn, stamp duty,
-          SEBI, GST) plus adverse slippage, and is capped at the participation limit — larger
+          effective-dated cost model — NSE F&amp;O (brokerage, STT, exchange txn, stamp duty, SEBI,
+          GST) or MCX commodities (CTT on sell legs, MCX transaction charges, SEBI, GST; agri CTT
+          exempt) — plus adverse slippage, and is capped at the participation limit — larger
           orders fill across later bars. Paper-only — no orders are placed.
         </p>
       </form>

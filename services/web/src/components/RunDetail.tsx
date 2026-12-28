@@ -31,6 +31,12 @@ function Metric({ k, children }: { k: string; children: ReactNode }) {
   );
 }
 
+const MARKET_LABELS: Record<string, string> = {
+  equity_fno: "Equity & F&O (NSE/BSE)",
+  mcx_non_agri: "Commodity — MCX non-agri",
+  mcx_agri: "Commodity — MCX agri",
+};
+
 const OVERRIDE_LABELS: [keyof CostOverrides, string][] = [
   ["brokerage_per_order", "brokerage/order"],
   ["stt_options_sell", "stt_options_sell"],
@@ -183,6 +189,9 @@ export function RunDetail({ report, subtitle, runId, fingerprint }: Props) {
               </Metric>
               <Metric k="Slippage">{exec.slippage_bps} bps</Metric>
               <Metric k="Segment">{exec.segment}</Metric>
+              {exec.market ? (
+                <Metric k="Market">{MARKET_LABELS[exec.market] ?? exec.market}</Metric>
+              ) : null}
               <Metric k="Fills">
                 {exec.fills} across {report.trades.length} trade
                 {report.trades.length === 1 ? "" : "s"}

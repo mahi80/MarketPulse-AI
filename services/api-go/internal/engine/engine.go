@@ -80,6 +80,8 @@ type ConfigSpec struct {
 	Qty                 *float64       `json:"qty,omitempty"`
 	SlippageBps         *float64       `json:"slippage_bps,omitempty"`
 	Segment             string         `json:"segment,omitempty"`
+	Exchange            string         `json:"exchange,omitempty"`
+	CommodityClass      string         `json:"commodity_class,omitempty"`
 	CloseAtEnd          *bool          `json:"close_at_end,omitempty"`
 	CostSchedule        string         `json:"cost_schedule,omitempty"`
 	CostOverrides       *CostOverrides `json:"cost_overrides,omitempty"`
@@ -129,6 +131,7 @@ type ExecutionSummary struct {
 	FirstTs             int64         `json:"first_ts"`
 	LastTs              int64         `json:"last_ts"`
 	Segment             string        `json:"segment"`
+	Market              string        `json:"market"`
 	SlippageBps         float64       `json:"slippage_bps"`
 	CloseAtEnd          bool          `json:"close_at_end"`
 	MaxParticipationPct *float64      `json:"max_participation_pct"`

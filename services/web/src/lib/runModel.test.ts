@@ -12,6 +12,8 @@ function baseInput(overrides: Partial<BacktestFormInput> = {}): BacktestFormInpu
     initialEquity: 200000,
     slippageBps: 1,
     segment: "futures",
+    exchange: "NSE",
+    commodityClass: "non_agri",
     costSchedule: "auto",
     participation: "5",
     contractMode: false,
@@ -32,11 +34,42 @@ describe("buildBacktestBody", () => {
         initial_equity: 200000,
         slippage_bps: 1,
         segment: "futures",
+        exchange: "NSE",
         cost_schedule: "auto",
         max_participation_pct: 5,
       },
     });
     expect(body.config.contract).toBeUndefined();
+    expect(body.config.commodity_class).toBeUndefined();
+  });
+
+  it("sends commodity_class only for MCX runs", () => {
+    const nonAgri = buildBacktestBody(
+      baseInput({ exchange: "MCX", commodityClass: "non_agri", costSchedule: "mcx-com-2026-04" }),
+    );
+    expect(nonAgri.config.exchange).toBe("MCX");
+    expect(nonAgri.config.commodity_class).toBe("non_agri");
+    expect(nonAgri.config.cost_schedule).toBe("mcx-com-2026-04");
+
+    const agri = buildBacktestBody(
+      baseInput({
+        exchange: "MCX",
+        commodityClass: "agri",
+        contractMode: true,
+        expiry: "2026-04-28",
+        lots: 1,
+        lotSize: 100,
+        costSchedule: "mcx-com-agri-2026-04",
+      }),
+    );
+    expect(agri.config.exchange).toBe("MCX");
+    expect(agri.config.commodity_class).toBe("agri");
+    expect(agri.config.contract).toEqual({ expiry: "2026-04-28", lots: 1, lot_size: 100 });
+    expect("qty" in agri.strategy).toBe(false);
+
+    const bse = buildBacktestBody(baseInput({ exchange: "BSE", commodityClass: "agri" }));
+    expect(bse.config.exchange).toBe("BSE");
+    expect("commodity_class" in bse.config).toBe(false);
   });
 
   it("contract mode omits strategy.qty and adds config.contract", () => {
@@ -153,5 +186,44 @@ describe("runSubtitle", () => {
 
   it("labels inline-bar runs when no symbol is stored", () => {
     expect(runSubtitle(run({ symbol: undefined }))).toContain("inline bars");
+  });
+
+  it("tags commodity markets in the subtitle", () => {
+    const base = run().report;
+    const nonAgri = run({
+      config: { segment: "futures", exchange: "MCX" },
+      report: {
+        ...base,
+        execution: {
+          bars: 120,
+          first_ts: 0,
+          last_ts: 0,
+          segment: "futures",
+          market: "mcx_non_agri",
+          slippage_bps: 1,
+          close_at_end: false,
+          max_participation_pct: null,
+          cost_schedule: "auto",
+          cost_schedules_used: ["mcx-com-2026-04"],
+          cost_overrides: {},
+          fills: 0,
+        },
+      },
+    });
+    expect(runSubtitle(nonAgri)).toContain("MCX non-agri");
+
+    const agri = run({
+      config: { segment: "futures", exchange: "MCX", commodity_class: "agri" },
+      report: {
+        ...base,
+        execution: {
+          ...nonAgri.report.execution!,
+          market: "mcx_agri",
+          cost_schedules_used: ["mcx-com-agri-2026-04"],
+        },
+      },
+    });
+    expect(runSubtitle(agri)).toContain("MCX agri");
+    expect(runSubtitle(run())).not.toContain("MCX");
   });
 });

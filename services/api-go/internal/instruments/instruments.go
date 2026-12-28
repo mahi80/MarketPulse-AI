@@ -1,6 +1,7 @@
 // Package instruments is the canonical instrument master. It serves a built-in
-// seed registry of NSE/BSE indices and liquid cash equities (read-only) plus
-// user-defined contract records stored as JSON files under the data directory.
+// seed registry of NSE/BSE indices, liquid cash equities and MCX commodity
+// contracts (read-only) plus user-defined contract records stored as JSON files
+// under the data directory.
 //
 // The seed data is indicative reference metadata (symbol, exchange, ISIN, lot
 // and tick size) pinned to SeedVersion — it is not a live exchange contract
@@ -24,20 +25,23 @@ import (
 
 const (
 	// SeedVersion identifies the built-in reference data revision.
-	SeedVersion = "instruments-2026.12-v1"
+	SeedVersion = "instruments-2026.12-v2"
 
 	ExchangeNSE = "NSE"
 	ExchangeBSE = "BSE"
+	ExchangeMCX = "MCX"
 
-	TypeIndex  = "index"
-	TypeEquity = "equity"
-	TypeFuture = "future"
-	TypeOption = "option"
+	TypeIndex     = "index"
+	TypeEquity    = "equity"
+	TypeFuture    = "future"
+	TypeOption    = "option"
+	TypeCommodity = "commodity"
 
-	SegmentIndex   = "INDEX"
-	SegmentEquity  = "EQUITY"
-	SegmentFutures = "FUTURES"
-	SegmentOptions = "OPTIONS"
+	SegmentIndex     = "INDEX"
+	SegmentEquity    = "EQUITY"
+	SegmentFutures   = "FUTURES"
+	SegmentOptions   = "OPTIONS"
+	SegmentCommodity = "COMMODITY"
 
 	StatusActive   = "active"
 	StatusInactive = "inactive"
@@ -98,6 +102,8 @@ func segmentFor(typ string) (string, bool) {
 		return SegmentFutures, true
 	case TypeOption:
 		return SegmentOptions, true
+	case TypeCommodity:
+		return SegmentCommodity, true
 	default:
 		return "", false
 	}
@@ -124,16 +130,22 @@ func Normalize(in *Instrument) error {
 	}
 
 	in.Exchange = strings.ToUpper(strings.TrimSpace(in.Exchange))
-	if in.Exchange != ExchangeNSE && in.Exchange != ExchangeBSE {
-		return fmt.Errorf("%w: exchange must be NSE or BSE, got %q", ErrInvalid, in.Exchange)
+	if in.Exchange != ExchangeNSE && in.Exchange != ExchangeBSE && in.Exchange != ExchangeMCX {
+		return fmt.Errorf("%w: exchange must be NSE, BSE or MCX, got %q", ErrInvalid, in.Exchange)
 	}
 
 	in.Type = strings.ToLower(strings.TrimSpace(in.Type))
 	seg, ok := segmentFor(in.Type)
 	if !ok {
-		return fmt.Errorf("%w: type must be index, equity, future or option, got %q", ErrInvalid, in.Type)
+		return fmt.Errorf("%w: type must be index, equity, future, option or commodity, got %q", ErrInvalid, in.Type)
 	}
 	in.Segment = seg
+	if in.Type == TypeCommodity && in.Exchange != ExchangeMCX {
+		return fmt.Errorf("%w: commodity instruments must be listed on MCX, got %q", ErrInvalid, in.Exchange)
+	}
+	if (in.Type == TypeIndex || in.Type == TypeEquity) && in.Exchange == ExchangeMCX {
+		return fmt.Errorf("%w: %s instruments must be listed on NSE or BSE, got %q", ErrInvalid, in.Type, in.Exchange)
+	}
 
 	in.Currency = strings.ToUpper(strings.TrimSpace(in.Currency))
 	if in.Currency == "" {
@@ -224,6 +236,19 @@ func Normalize(in *Instrument) error {
 		}
 		if in.LotSize <= 0 {
 			return fmt.Errorf("%w: lot_size must be > 0 for options", ErrInvalid)
+		}
+	case TypeCommodity:
+		if in.Underlying != "" {
+			return fmt.Errorf("%w: underlying is only valid for future and option instruments", ErrInvalid)
+		}
+		if in.ISIN != "" {
+			return fmt.Errorf("%w: isin is only valid for equities", ErrInvalid)
+		}
+		if in.Expiry != "" || in.Strike != 0 || in.OptionType != "" {
+			return fmt.Errorf("%w: expiry, strike and option_type are only valid for derivative instruments", ErrInvalid)
+		}
+		if in.LotSize <= 0 {
+			return fmt.Errorf("%w: lot_size must be > 0 for commodity contracts", ErrInvalid)
 		}
 	}
 	if in.LotSize > maxLotSize {

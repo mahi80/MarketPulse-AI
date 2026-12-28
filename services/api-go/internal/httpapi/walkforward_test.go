@@ -243,6 +243,36 @@ func TestWalkForwardValidationErrors(t *testing.T) {
 		"bad bar":       func(m map[string]any) { m["bars"].([]map[string]any)[0]["high"] = 1.0 },
 		"unknown field": func(m map[string]any) { m["walkforwrad"] = m["walkforward"] },
 		"one bar":       func(m map[string]any) { m["bars"] = m["bars"].([]map[string]any)[:1] },
+		"bad exchange":  func(m map[string]any) { m["config"].(map[string]any)["exchange"] = "NYSE" },
+		"commodity_class on nse": func(m map[string]any) {
+			cfg := m["config"].(map[string]any)
+			cfg["exchange"] = "NSE"
+			cfg["commodity_class"] = "agri"
+		},
+		"unknown commodity class": func(m map[string]any) {
+			cfg := m["config"].(map[string]any)
+			cfg["exchange"] = "MCX"
+			cfg["commodity_class"] = "energy"
+		},
+		"nse schedule on mcx": func(m map[string]any) {
+			cfg := m["config"].(map[string]any)
+			cfg["exchange"] = "MCX"
+			cfg["cost_schedule"] = "nse-fno-2026-04"
+		},
+		"mcx schedule on nse": func(m map[string]any) {
+			m["config"].(map[string]any)["cost_schedule"] = "mcx-com-2026-04"
+		},
+		"agri schedule on non-agri": func(m map[string]any) {
+			cfg := m["config"].(map[string]any)
+			cfg["exchange"] = "MCX"
+			cfg["cost_schedule"] = "mcx-com-agri-2026-04"
+		},
+		"non-agri schedule on agri": func(m map[string]any) {
+			cfg := m["config"].(map[string]any)
+			cfg["exchange"] = "MCX"
+			cfg["commodity_class"] = "agri"
+			cfg["cost_schedule"] = "mcx-com-2026-04"
+		},
 	}
 	for name, mutate := range cases {
 		body := validWalkForwardBody()
@@ -360,5 +390,24 @@ func TestWalkForwardForwardsCostAndLiquidityConfig(t *testing.T) {
 	}
 	if got.Contract != nil {
 		t.Fatalf("contract must not be forwarded: %+v", got.Contract)
+	}
+}
+
+func TestWalkForwardForwardsMCXMarketConfig(t *testing.T) {
+	fb := &fakeWalkForwardEngine{report: wfReport()}
+	s, _ := serverWithBacktester(t, fb)
+	body := validWalkForwardBody()
+	cfg := body["config"].(map[string]any)
+	cfg["exchange"] = " mcx "
+	cfg["commodity_class"] = "AGRI"
+	cfg["cost_schedule"] = "MCX-COM-AGRI-2026-04"
+
+	rec := postJSON(t, s.Handler(), "/api/v1/walkforward", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	got := fb.gotReq.Config
+	if got.Exchange != "MCX" || got.CommodityClass != "agri" || got.CostSchedule != "mcx-com-agri-2026-04" {
+		t.Fatalf("mcx config not normalised/forwarded: exchange=%q class=%q schedule=%q", got.Exchange, got.CommodityClass, got.CostSchedule)
 	}
 }

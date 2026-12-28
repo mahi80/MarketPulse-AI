@@ -122,3 +122,96 @@ func TestParseDate(t *testing.T) {
 		}
 	}
 }
+
+func TestProfilesAndParseHHMM(t *testing.T) {
+	eq := ProfileFor(CategoryEquity)
+	if eq.PreOpenIST != "09:00" || eq.OpenIST != "09:15" || eq.CloseIST != "15:30" {
+		t.Fatalf("equity profile: %+v", eq)
+	}
+	nonAgri := ProfileFor(CategoryMcxNonAgri)
+	if nonAgri.PreOpenIST != "08:45" || nonAgri.OpenIST != "09:00" || nonAgri.CloseIST != "23:30" {
+		t.Fatalf("mcx non-agri profile: %+v", nonAgri)
+	}
+	agri := ProfileFor(CategoryMcxAgri)
+	if agri.PreOpenIST != "08:45" || agri.OpenIST != "09:00" || agri.CloseIST != "17:00" {
+		t.Fatalf("mcx agri profile: %+v", agri)
+	}
+	// Unknown categories fall back to the equity profile.
+	if got := ProfileFor(Category("bogus")); got != eq {
+		t.Fatalf("fallback profile: %+v", got)
+	}
+	// QueryValue echoes the ?category= values; equity has none.
+	if CategoryEquity.QueryValue() != "" || CategoryMcxNonAgri.QueryValue() != "non_agri" || CategoryMcxAgri.QueryValue() != "agri" {
+		t.Fatalf("QueryValue: %q %q %q", CategoryEquity.QueryValue(), CategoryMcxNonAgri.QueryValue(), CategoryMcxAgri.QueryValue())
+	}
+
+	h, m, err := ParseHHMM("23:30")
+	if err != nil || h != 23 || m != 30 {
+		t.Fatalf("ParseHHMM(23:30) = %d,%d,%v", h, m, err)
+	}
+	for _, bad := range []string{"9", "24:00", "12:60", "ab:cd", "09:15:00", "-1:00"} {
+		if _, _, err := ParseHHMM(bad); err == nil {
+			t.Errorf("ParseHHMM(%q) expected error", bad)
+		}
+	}
+}
+
+func TestSessionClosePerCategory(t *testing.T) {
+	day := mustDate(t, "2025-12-29")
+	cases := []struct {
+		cat  Category
+		want string
+	}{
+		{CategoryEquity, "2025-12-29T15:30:00+05:30"},
+		{CategoryMcxNonAgri, "2025-12-29T23:30:00+05:30"},
+		{CategoryMcxAgri, "2025-12-29T17:00:00+05:30"},
+	}
+	for _, tc := range cases {
+		got := SessionClose(tc.cat, day)
+		if got.Format(time.RFC3339) != tc.want || got.Location() != IST {
+			t.Errorf("SessionClose(%s) = %s, want %s", tc.cat, got.Format(time.RFC3339), tc.want)
+		}
+	}
+	// A timestamp later on the same IST day resolves to that day's close.
+	late := time.Date(2025, 12, 29, 21, 0, 0, 0, IST)
+	if got := SessionClose(CategoryMcxNonAgri, late); got.Format(time.RFC3339) != "2025-12-29T23:30:00+05:30" {
+		t.Errorf("SessionClose(late) = %s", got.Format(time.RFC3339))
+	}
+}
+
+func TestStatusForAndRangeForMCX(t *testing.T) {
+	cal := New(map[string]bool{"2025-12-30": true})
+
+	nonAgri := cal.StatusFor(CategoryMcxNonAgri, mustDate(t, "2025-12-29"))
+	if !nonAgri.IsSession || nonAgri.PreOpenIST != "08:45" || nonAgri.OpenIST != "09:00" || nonAgri.CloseIST != "23:30" {
+		t.Fatalf("mcx non-agri status: %+v", nonAgri)
+	}
+	agri := cal.StatusFor(CategoryMcxAgri, mustDate(t, "2025-12-29"))
+	if !agri.IsSession || agri.PreOpenIST != "08:45" || agri.OpenIST != "09:00" || agri.CloseIST != "17:00" {
+		t.Fatalf("mcx agri status: %+v", agri)
+	}
+	// Session dates and neighbours are shared with the equity calendar.
+	eq := cal.Status(mustDate(t, "2025-12-29"))
+	if agri.Date != eq.Date || agri.PrevSession != eq.PrevSession || agri.NextSession != eq.NextSession {
+		t.Fatalf("agri vs equity dates: %+v vs %+v", agri, eq)
+	}
+	hol := cal.StatusFor(CategoryMcxAgri, mustDate(t, "2025-12-30"))
+	if hol.IsSession || hol.Reason != ReasonHoliday || hol.CloseIST != "" {
+		t.Fatalf("mcx holiday status: %+v", hol)
+	}
+
+	sessions, holidays := cal.RangeFor(CategoryMcxAgri, mustDate(t, "2025-12-27"), mustDate(t, "2026-01-02"))
+	var dates []string
+	for _, s := range sessions {
+		dates = append(dates, s.Date)
+		if s.PreOpenIST != "08:45" || s.OpenIST != "09:00" || s.CloseIST != "17:00" {
+			t.Fatalf("mcx agri session hours: %+v", s)
+		}
+	}
+	if strings.Join(dates, ",") != "2025-12-29,2025-12-31,2026-01-01,2026-01-02" {
+		t.Fatalf("mcx agri sessions = %v", dates)
+	}
+	if strings.Join(holidays, ",") != "2025-12-30" {
+		t.Fatalf("mcx agri holidays = %v", holidays)
+	}
+}

@@ -181,14 +181,21 @@ export const api = {
       method: "DELETE",
     }),
 
-  calendarDay: (date?: string) =>
-    request<CalendarDay>(`/api/v1/calendar/day${date ? `?date=${encodeURIComponent(date)}` : ""}`),
+  calendarDay: (date?: string, exchange?: string, category?: string) => {
+    const sp = new URLSearchParams();
+    if (date) sp.set("date", date);
+    if (exchange) sp.set("exchange", exchange);
+    if (category) sp.set("category", category);
+    const qs = sp.toString();
+    return request<CalendarDay>(`/api/v1/calendar/day${qs ? `?${qs}` : ""}`);
+  },
 
-  calendarSessions: (params?: { from?: string; to?: string; exchange?: string }) => {
+  calendarSessions: (params?: { from?: string; to?: string; exchange?: string; category?: string }) => {
     const sp = new URLSearchParams();
     if (params?.from) sp.set("from", params.from);
     if (params?.to) sp.set("to", params.to);
     if (params?.exchange) sp.set("exchange", params.exchange);
+    if (params?.category) sp.set("category", params.category);
     const qs = sp.toString();
     return request<CalendarSessionsResponse>(`/api/v1/calendar/sessions${qs ? `?${qs}` : ""}`);
   },

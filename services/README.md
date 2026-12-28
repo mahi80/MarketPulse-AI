@@ -19,7 +19,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs 
 | Rust engine | `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked --all-targets` |
 | Go API | `gofmt -l .`, `go vet ./...`, `go test -race ./...` |
 | Web SPA | `npx tsc --noEmit`, `npm test` (vitest, `src/**/*.test.{ts,tsx}`), `npm run build` |
-| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2 and walkforward-v2 responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
+| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2 and MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
 
 Run the smoke test locally from the repo root with `bash scripts/smoke-backtest-v2.sh` (uses port `18100`; override with `SMOKE_PORT`).
 
@@ -32,8 +32,8 @@ Library crate `mp-engine` + sidecar binary `mp-engine` (`src/main.rs`):
 | `calendar` | NSE/BSE sessions, pre-open, weekly (NSE Tue / BSE Thu) & monthly expiries, holiday rollback |
 | `indicators` | SMA, EMA (SMA-seeded), RSI (Wilder), VWAP, MACD, True Range, ATR (Wilder), Bollinger Bands (population σ); golden-tested in `tests/indicators_golden.rs` against an independent JS reference (`tests/golden/indicators.json`) |
 | `greeks` | Black-Scholes-Merton price + delta/gamma/vega/theta/rho, implied volatility (Newton + bisection) |
-| `costs` | Indian F&O cost model with effective-dated NSE schedules (`nse-fno-2023-04`, `nse-fno-2024-10`, `nse-fno-2026-03`, `nse-fno-2026-04`), auto selection by fill timestamp or pinned schedule, per-run overrides, itemised breakdown (brokerage, STT, exchange txn, stamp duty, SEBI fee, GST); worked examples and rate caveats in [`architecture/BACKTEST_SPECIFICATION.md`](../architecture/BACKTEST_SPECIFICATION.md) §3 |
-| `backtest` | Event-driven bar backtester (`backtest-v2`): next-open execution (no look-ahead), adverse slippage, effective-dated cost model + overrides, liquidity-aware partial fills (`max_participation_pct`), contract lifecycle (lots × lot size, lot-size revisions by effective timestamp, expiry-day settlement), trade log, equity curve, max drawdown, `warnings` / `assumptions` / `execution` / `contract` provenance (semantics, assumptions and gaps in [`architecture/BACKTEST_SPECIFICATION.md`](../architecture/BACKTEST_SPECIFICATION.md)) |
+| `costs` | Indian F&O and MCX commodity cost model with effective-dated, market-scoped schedules (`nse-fno-2023-04`, `nse-fno-2024-10`, `nse-fno-2026-03`, `nse-fno-2026-04` for `equity_fno`; `mcx-com-2026-04` for `mcx_non_agri`; `mcx-com-agri-2026-04` for `mcx_agri`, CTT-exempt with ₹1/crore SEBI fee), auto selection by fill timestamp or pinned schedule (pinned id must match the resolved market), per-run overrides, itemised breakdown (brokerage, STT/CTT, exchange txn, stamp duty, SEBI fee, GST); worked examples and rate caveats in [`architecture/BACKTEST_SPECIFICATION.md`](../architecture/BACKTEST_SPECIFICATION.md) §3 |
+| `backtest` | Event-driven bar backtester (`backtest-v2`): next-open execution (no look-ahead), adverse slippage, effective-dated cost model + overrides, market resolution (`exchange` NSE\|BSE\|MCX + MCX-only `commodity_class` non_agri\|agri → `execution.market`), liquidity-aware partial fills (`max_participation_pct`), contract lifecycle (lots × lot size, lot-size revisions by effective timestamp, expiry-day settlement), trade log, equity curve, max drawdown, `warnings` / `assumptions` / `execution` / `contract` provenance (semantics, assumptions and gaps in [`architecture/BACKTEST_SPECIFICATION.md`](../architecture/BACKTEST_SPECIFICATION.md)) |
 | `regime` | Deterministic market-regime classifier (`regime-v1`): trend, volatility, participation, expiry-proximity dimensions with confidence, evidence, hysteresis (min dwell) and a timeline |
 | `walkforward` | Rolling-origin walk-forward harness (`walkforward-v2`): picks the best EMA `(fast, slow)` per training window by post-cost equity, scores it once on the next untouched test slice, stitches OOS curves and compares against full-series buy & hold; cost schedule, overrides and participation cap flow into every window |
 | `payoff` | Options strategy payoff (`payoff-v1`): expiry payoff grid, net premium, max profit/loss with unboundedness, breakevens, optional BSM Greeks and spot × IV scenario matrix |
@@ -61,12 +61,14 @@ without touching HTTP handlers.
  "bars": [{"ts": 1767000000, "open": 23000, "high": 23012, "low": 22994, "close": 23005, "volume": 10000}, ...],
  "strategy": {"type": "ema_cross", "fast": 9, "slow": 21, "qty": 75},   // or {"type": "buy_and_hold", "qty": 75}
  "config": {"initial_equity": 200000, "slippage_bps": 1.0, "segment": "futures", "close_at_end": true,
+            "exchange": "MCX", "commodity_class": "non_agri",      // optional; NSE|BSE|MCX; class is MCX-only
             "cost_schedule": "auto", "max_participation_pct": 5.0,
             "cost_overrides": {"brokerage_per_order": 0.0},
             "contract": {"expiry_ts": 1777370400, "lots": 1, "lot_size": 75,
                          "lot_changes": [{"from_ts": 1774981800, "lot_size": 65}]}}}
  // contract mode: omit strategy.qty (units = lots × lot_size at the signal bar ts);
- // cost_schedule = "auto" | nse-fno-2023-04 | nse-fno-2024-10 | nse-fno-2026-03 | nse-fno-2026-04
+ // cost_schedule = "auto" | nse-fno-{2023-04,2024-10,2026-03,2026-04} | mcx-com-2026-04 | mcx-com-agri-2026-04
+ // (schedules are market-scoped; a pinned id of another market is rejected)
 
 // stdout (exit 0)
 {"ok": true, "report": {"version": "backtest-v2", "engine_version": "0.1.0", "trades": [{"entry_ts": ..., "qty": ..., "gross_pnl": ..., "costs": ..., "entry_cost": ..., "exit_cost": ..., "fills": 2, "net_pnl": ...}],
@@ -74,7 +76,7 @@ without touching HTTP handlers.
   "cost_breakdown": {"brokerage": ..., "stt": ..., "exchange_txn": ..., "stamp_duty": ..., "sebi_fee": ..., "gst": ...},
   "slippage_cost": ..., "total_friction": ..., "equity_curve": [[ts, equity], ...],
   "warnings": [...], "assumptions": [...],
-  "execution": {"bars": ..., "first_ts": ..., "last_ts": ..., "segment": "futures", "slippage_bps": ..., "close_at_end": true,
+  "execution": {"bars": ..., "first_ts": ..., "last_ts": ..., "segment": "futures", "market": "equity_fno", "slippage_bps": ..., "close_at_end": true,
                 "max_participation_pct": 5.0, "cost_schedule": "auto", "cost_schedules_used": ["nse-fno-2026-04"], "cost_overrides": {...}, "fills": ...},
   "contract": null}}
 // stdout (exit 1)
@@ -165,8 +167,9 @@ Walk-forward rules (`src/walkforward.rs`, pinned to `walkforward-v2`):
   smaller slow).
 - Test windows are evaluated once each and compound (window k+1 starts from window
   k's test close); OOS curves are stitched into one curve for drawdown and returns.
-- `config.cost_schedule`, `config.cost_overrides` and `config.max_participation_pct` flow
-  into every window; `config.contract` is rejected in walk-forward mode.
+- `config.cost_schedule`, `config.cost_overrides`, `config.max_participation_pct`,
+  `config.exchange` and `config.commodity_class` flow into every window (MCX
+  walk-forwards price with the MCX schedule); `config.contract` is rejected in walk-forward mode.
 - `benchmark` is a full-series buy & hold reference (includes training periods, not
   out-of-sample). `win_rate` / `profit_factor` are `null` when undefined (no trades /
   no losing trades).
@@ -195,13 +198,13 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `POST /api/v1/bars/import?symbol=NAME` | Import CSV bars (header optional; ts epoch s/ms/µs or IST datetime; merged by ts); response includes `rows`, `inserted`, `updated`, `total`, `meta`. Optional provenance params: `source`, `dataset`, `licence`, `entitlement`, `as_of` (RFC3339 or IST `YYYY-MM-DD[ HH:MM]`); omitted fields keep stored values; invalid provenance → `400`; audited as `bars_imported` (detail includes `source=`) |
 | `GET /api/v1/bars` | List stored symbols with count, ts range and `meta` (provenance; defaults when a legacy series has none) |
 | `GET /api/v1/bars/{symbol}` | All stored bars for a symbol plus its `meta` |
-| `POST /api/v1/backtests` | Run a backtest (`backtest-v2`) from inline `bars` **or** a stored `symbol`; persists the run with `inputs_fingerprint`; returns `{"run_id", "report", "inputs_fingerprint"}`; audited as `backtest_run`. `config` accepts `initial_equity`, `slippage_bps`, `segment`, `close_at_end`, `cost_schedule` (`auto` or a schedule id), `cost_overrides` (9 optional rate fields), `max_participation_pct` (0, 100], and `contract` (`expiry` YYYY-MM-DD resolved to 15:30 IST or `expiry_ts`, `lots` 1..=100000, `lot_size`, `lot_changes` of `from`/`from_ts` + `lot_size`); contract mode requires `strategy.qty` and `config.qty` omitted and bars ending on or before expiry |
+| `POST /api/v1/backtests` | Run a backtest (`backtest-v2`) from inline `bars` **or** a stored `symbol`; persists the run with `inputs_fingerprint`; returns `{"run_id", "report", "inputs_fingerprint"}`; audited as `backtest_run`. `config` accepts `initial_equity`, `slippage_bps`, `segment`, `exchange` (`NSE` default, `BSE`, `MCX`), `commodity_class` (`non_agri` default / `agri`, MCX only), `close_at_end`, `cost_schedule` (`auto` or a market-scoped schedule id), `cost_overrides` (9 optional rate fields), `max_participation_pct` (0, 100], and `contract` (`expiry` YYYY-MM-DD resolved to the market session close — 15:30 IST equity, 23:30 IST MCX non-agri, 17:00 IST MCX agri — or `expiry_ts`, `lots` 1..=100000, `lot_size`, `lot_changes` of `from`/`from_ts` + `lot_size`); contract mode requires `strategy.qty` and `config.qty` omitted and bars ending on or before expiry; `report.execution.market` records `equity_fno` \| `mcx_non_agri` \| `mcx_agri` |
 | `GET /api/v1/backtests` | List persisted run summaries, newest first |
 | `GET /api/v1/backtests/{id}` | Full persisted run (request params + report) |
 | `GET /api/v1/backtests/{id}/export?format=json\|csv\|equity` | Download a persisted run as an attachment (`Content-Disposition`): `json` (default) = full run incl. strategy/config/report; `csv` = trade log (`trade_no, entry_ts, entry_time_ist, entry_price, exit_ts, exit_time_ist, exit_price, qty, gross_pnl, costs, net_pnl`); `equity` = equity curve (`ts, time_ist, equity`). IST columns use fixed +05:30. Unknown format → `400` |
 | `POST /api/v1/regime` | Classify the regime vector for a stored `symbol` or inline `bars` (optional `config`: `min_dwell_bars`, `confidence_threshold`, `exchange`) and select a playbook; returns `{"symbol","report","playbook"}`; audited as `regime_evaluated` |
 | `GET /api/v1/playbooks` | Playbook registry (`registry_version` `pb-2026.12-v1` + entries) |
-| `POST /api/v1/walkforward` | Rolling walk-forward validation (`walkforward-v2`) for `ema_cross` from inline `bars` **or** a stored `symbol`: `config` (`qty` required, plus equity/slippage/segment/cost_schedule/cost_overrides/max_participation_pct; `contract` rejected) + `walkforward` (`train_bars`, `test_bars`, optional `fast_grid`/`slow_grid`); returns `{"symbol","report"}`; audited as `walkforward_run` |
+| `POST /api/v1/walkforward` | Rolling walk-forward validation (`walkforward-v2`) for `ema_cross` from inline `bars` **or** a stored `symbol`: `config` (`qty` required, plus equity/slippage/segment/exchange/commodity_class/cost_schedule/cost_overrides/max_participation_pct; `contract` rejected) + `walkforward` (`train_bars`, `test_bars`, optional `fast_grid`/`slow_grid`); returns `{"symbol","report"}`; audited as `walkforward_run` |
 | `POST /api/v1/payoff` | Options payoff and scenario analysis: `spot`, `legs` (`action` buy/sell|long/short, `type` call/put|ce/pe, `strike`, `premium`, `qty`, optional `iv`; aliases normalised), optional `price_range_pct`, `price_steps`, `days_to_expiry`, `days_passed`, `iv_shift_pct`, `rate`, `dividend_yield`; returns `{"report"}`; audited as `payoff_evaluated` |
 | `POST /api/v1/indicators` | Indicator series (`indicators-v1`) for a stored `symbol` **or** inline `bars` plus 1..12 `indicators` specs: `sma`/`ema`/`rsi`/`atr` with `period` 1..=500, `bollinger` with `period` + optional `stddev` (0, 10], `macd` with optional `fast`/`slow`/`signal` (defaults 12/26/9, slow > fast), `vwap`; returns `{"symbol","report"}` with `values` aligned 1:1 to bars and `latest`; audited as `indicators_evaluated` |
 | `POST /api/v1/journal` | Create a paper trade-journal entry (`symbol`, `side` long/short, `thesis`, optional `status` planned/open/closed, `segment`, `strategy`, `confidence` 1–5, `entry_price`, `stop_loss`, `target`, `qty`, `planned_risk`, `exit_price`, `exit_reason`, `review`, `risk_plan`, `tags`); returns `201` `{"entry"}`; audited as `journal_entry_created` |
@@ -211,12 +214,12 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `DELETE /api/v1/journal/{id}` | Delete a journal entry → `{"deleted": id}`; audited as `journal_entry_deleted` |
 | `GET /api/v1/quality/bars` | Data-quality summary for every stored symbol → `{"symbols":[summary...], "evaluated_at"}` (read-only, not audited) |
 | `GET /api/v1/quality/bars/{symbol}` | Full data-quality report for one symbol (checks, intraday gaps, missing sessions, outliers, assumptions); `400` invalid symbol · `404` not in bar store |
-| `GET /api/v1/instruments` | Instrument master: built-in seed registry + custom local records → `{"instruments":[...], "count", "seed_version"}`. Filters: `q` (substring over symbol/name/ISIN/underlying/type/segment/aliases), `exchange` (NSE\|BSE), `type` (index\|equity\|future\|option), `underlying`; bad enum values → `400` |
+| `GET /api/v1/instruments` | Instrument master: built-in seed registry + custom local records → `{"instruments":[...], "count", "seed_version"}`. Filters: `q` (substring over symbol/name/ISIN/underlying/type/segment/aliases), `exchange` (NSE\|BSE\|MCX), `type` (index\|equity\|future\|option\|commodity), `underlying`; bad enum values → `400` |
 | `POST /api/v1/instruments` | Create or replace a custom instrument (validated + normalized, server-managed fields ignored) → `201` when created / `200` when replaced, `{"instrument", "created"}`; `409` built-in symbol · `400` validation; audited as `instrument_saved` |
 | `GET /api/v1/instruments/{symbol}` | One instrument (case-insensitive) → `{"instrument"}`; `400` invalid symbol · `404` not found |
 | `DELETE /api/v1/instruments/{symbol}` | Delete a custom instrument → `{"deleted": SYMBOL}`; `409` built-in (read-only) · `400` invalid · `404` not found; audited as `instrument_deleted` |
-| `GET /api/v1/calendar/day` | Session status for `?date=YYYY-MM-DD` (default today IST): `is_session`, `reason` (session/holiday/weekend), hours, `prev_session`, `next_session`, `note`; `400` bad date |
-| `GET /api/v1/calendar/sessions` | Trading sessions in `?from=&to=` (defaults: today IST → +30 days) for `?exchange=` (NSE default, BSE) → `{"exchange","from","to","count","sessions":[...],"holidays":[...],"note"}`; `400` bad date / `to` before `from` / range over 366 days |
+| `GET /api/v1/calendar/day` | Session status for `?date=YYYY-MM-DD` (default today IST) and `?exchange=` (NSE default, BSE, MCX) with `?category=` (MCX only: `non_agri` default, `agri`): `is_session`, `reason` (session/holiday/weekend), hours, `prev_session`, `next_session`, `note`, and `category` echoed for MCX (omitted for equity); `400` bad date / unknown exchange / category on non-MCX or unknown category |
+| `GET /api/v1/calendar/sessions` | Trading sessions in `?from=&to=` (defaults: today IST → +30 days) for `?exchange=` (NSE default, BSE, MCX) and MCX `?category=` → `{"exchange","category"?,"from","to","count","sessions":[...],"holidays":[...],"note"}`; `400` bad date / `to` before `from` / range over 366 days / bad exchange or category |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
 rewrite on merge) with `DATA_DIR/bars/<symbol>.meta.json` (dataset provenance, atomically
@@ -273,29 +276,41 @@ Flags: `-data` (data root containing `bars/`), `-sessions` (1..2000, default 250
 `-end` (`YYYY-MM-DD` IST, default `2026-12-24`), `-csv` (optional directory that also
 receives the generated `<SYMBOL>.csv` inputs; byte-identical to the stored CSV).
 
-Instrument master (`internal/instruments`, seed `instruments-2026.12-v1`):
+Instrument master (`internal/instruments`, seed `instruments-2026.12-v2`):
 
-- Built-in seed (read-only, 20 records): 8 cash indices with reference market lots —
+- Built-in seed (read-only, 30 records): 8 cash indices with reference market lots —
   NIFTY 65, BANKNIFTY 30, FINNIFTY 60, MIDCPNIFTY 120, NIFTYNXT50 25 (NSE); SENSEX 20,
   BANKEX 30, SENSEX50 75 (BSE) — plus 12 large-cap NSE equities (RELIANCE, TCS, HDFCBANK,
-  ICICIBANK, INFY, SBIN, BHARTIARTL, ITC, LT, AXISBANK, HINDUNILVR, SUNPHARMA) with ISINs.
+  ICICIBANK, INFY, SBIN, BHARTIARTL, ITC, LT, AXISBANK, HINDUNILVR, SUNPHARMA) with ISINs,
+  plus 10 MCX commodity futures (`exchange: MCX`, `type: commodity`) whose `lot_size` is in
+  price-quote units (so price × lot_size = contract notional): CRUDEOIL 100 (tick 1),
+  CRUDEOILM 10 (1), GOLD 100 quote units = 1 kg quoted per 10 g (1), GOLDM 10 (1),
+  SILVER 30 kg (1), SILVERM 5 kg (1), NATURALGAS 1250 mmBtu (0.1), NATGASMINI 250 (0.1),
+  COPPER 2500 kg (0.05), ZINC 5000 kg (0.05).
   Lot sizes are metadata for the 2026 contract cycle; check the exchange contract master
   before trading. Custom records can never shadow or delete a built-in symbol (`409`).
 - `POST /api/v1/instruments` normalizes and validates: symbol upper-cased (same rules as
-  bar symbols), name required (≤120 chars), exchange NSE|BSE, type
-  index|equity|future|option → derived segment INDEX|EQUITY|FUTURES|OPTIONS, currency INR
+  bar symbols), name required (≤120 chars), exchange NSE|BSE|MCX, type
+  index|equity|future|option|commodity → derived segment INDEX|EQUITY|FUTURES|OPTIONS|COMMODITY, currency INR
   only, status active|inactive (default active). Indices: lot size required, no ISIN;
   equities: ISIN optional (ISO 6166 format), lot defaults to 1, tick 0.01; futures:
   underlying + lot required, expiry optional `YYYY-MM-DD`; options: add expiry, strike > 0
-  and option_type CE|PE; derivatives default tick 0.05; aliases upper-cased, deduped,
+  and option_type CE|PE; commodities: MCX only, lot size required (quote units), no ISIN /
+  underlying / expiry / strike, tick default 0.05; index/equity are rejected on MCX and
+  commodity on NSE/BSE; derivatives default tick 0.05; aliases upper-cased, deduped,
   excluding the symbol (≤10, ≤40 chars). `source` is `seed:…` or `user`; `builtin` flags the
   seed registry; `created_at`/`updated_at` are server-stamped RFC3339 UTC (client values
   ignored).
 
 Session calendar (`internal/marketcal`): weekday sessions minus `DATA_DIR/holidays.txt`
-dates; NSE and BSE share regular hours pre-open 09:00, open 09:15, close 15:30 IST. Day
+dates. Equity/F&O (NSE and BSE): pre-open 09:00, open 09:15, close 15:30 IST. MCX
+commodities (`?exchange=MCX`, `?category=non_agri` default or `agri`): pre-open 08:45, open
+09:00; close 23:30 IST (non-agri: bullion, energy, base metals) or 17:00 IST (agri). Day
 lookups also return the nearest previous/next session (bounded look-ahead) and range
-listings cap at 366 days and report skipped weekday holidays.
+listings cap at 366 days and report skipped weekday holidays. MCX shares
+`DATA_DIR/holidays.txt`; the separate commodity holiday calendar, the US-DST 23:55 close,
+the 21:00 agri close for internationally referenceable contracts and special/partial
+sessions are not modelled.
 
 Bar quality rules (`internal/quality`, deterministic, never mutates data):
 
@@ -463,6 +478,9 @@ curl -s http://localhost:8080/api/v1/quality/bars/NIFTY-FUT
 # 9) instrument master: browse seed, filter, add a custom option, then look up calendar days
 curl -s 'http://localhost:8080/api/v1/instruments?exchange=NSE&type=index'
 curl -s 'http://localhost:8080/api/v1/instruments?q=bank'
+curl -s 'http://localhost:8080/api/v1/instruments?exchange=MCX&type=commodity'
+curl -s http://localhost:8080/api/v1/instruments/gold
+# {"instrument":{"symbol":"GOLD","exchange":"MCX","type":"commodity","lot_size":100,"tick_size":1,...}}
 curl -s -X POST http://localhost:8080/api/v1/instruments -H 'Content-Type: application/json' -d '{
   "symbol": "NIFTY-20261231-24000-CE", "name": "Nifty 24000 CE 31 Dec 2026",
   "exchange": "NSE", "type": "option", "underlying": "NIFTY",
@@ -472,6 +490,8 @@ curl -s -X POST http://localhost:8080/api/v1/instruments -H 'Content-Type: appli
 curl -s http://localhost:8080/api/v1/calendar/day?date=2026-01-26
 # {"exchange":"NSE","date":"2026-01-26","weekday":"Mon","is_session":false,"reason":"holiday",...}  (when 2026-01-26 is listed in DATA_DIR/holidays.txt)
 curl -s 'http://localhost:8080/api/v1/calendar/sessions?from=2026-12-28&to=2027-01-03'
+curl -s 'http://localhost:8080/api/v1/calendar/day?date=2026-04-27&exchange=MCX&category=agri'
+# {"exchange":"MCX","category":"agri","date":"2026-04-27","weekday":"Mon","is_session":true,"pre_open_ist":"08:45","open_ist":"09:00","close_ist":"17:00",...}
 
 # 10) compute indicator series over the stored symbol (values align 1:1 with the bars)
 curl -s -X POST http://localhost:8080/api/v1/indicators -H 'Content-Type: application/json' -d '{
@@ -497,7 +517,7 @@ the equity curve is a hand-rolled SVG component.
 
 | Tab | What it does |
 |---|---|
-| Backtest | Pick a stored symbol, strategy (`ema_cross` / `buy_and_hold`), qty (or contract mode: expiry, lots, lot size), cost schedule (`auto` or pinned), max participation % (blank = unlimited), equity, slippage, segment → runs `POST /api/v1/backtests`, then shows the persisted run: stat cards (incl. total friction), execution warnings, equity curve, trade log (with fill counts), itemised cost breakdown (brokerage/STT/exchange/stamp/SEBI/GST + slippage), execution provenance (schedule(s) used, participation cap, fills, overrides), contract details (expiry, lots × size, lot revisions, expiry settlement) and the inputs fingerprint |
+| Backtest | Pick a stored symbol, strategy (`ema_cross` / `buy_and_hold`), qty (or contract mode: expiry, lots, lot size), exchange (NSE / BSE / MCX), MCX commodity class (non-agri / agri), cost schedule (`auto` or a market-scoped pinned id — NSE or MCX schedules are offered per resolved market), max participation % (blank = unlimited), equity, slippage, segment → runs `POST /api/v1/backtests`, then shows the persisted run: stat cards (incl. total friction), execution warnings, equity curve, trade log (with fill counts), itemised cost breakdown (brokerage/STT-CTT/exchange/stamp/SEBI/GST + slippage), execution provenance (resolved market, schedule(s) used, participation cap, fills, overrides), contract details (expiry with the market settlement clock, lots × size, lot revisions, expiry settlement) and the inputs fingerprint |
 | Walk-forward | Run `POST /api/v1/walkforward` for a stored symbol (train/test bars, fast/slow EMA grids, qty, equity, slippage, segment) → OOS stat cards vs full-series buy & hold benchmark, stitched OOS equity curve, per-window parameter choices and test metrics |
 | Regime | Evaluate `POST /api/v1/regime` for a stored symbol: playbook selection (mode, bounds, controls, rationale) + the 4-dimension regime vector with confidence/evidence + stabilized state timeline |
 | Indicators | Indicator workbench over `POST /api/v1/indicators`: toggle SMA / EMA / RSI / ATR / Bollinger / MACD / VWAP with editable periods (Bollinger stddev, MACD fast/slow/signal) for a stored symbol → per-series cards with the latest value, a hand-rolled SVG multi-line sparkline aligned by bar index, and a legend with each line's latest value |
@@ -505,7 +525,7 @@ the equity curve is a hand-rolled SVG component.
 | Journal | Paper trade journal over `/api/v1/journal`: create/edit form (symbol, side, status, segment, strategy, confidence, entry/stop/target/qty, auto-preview 1R risk, exit + review when closed, tags, thesis/risk plan/review) and entry cards with derived realized P&L and R-multiple, plus a summary strip (open/planned/closed counts, closed win rate, total realized, avg R) |
 | Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import` with optional provenance fields (source, dataset, licence, entitlement, as-of), auto-fills the symbol from the filename, confirms `inserted / updated` counts + source/licence/fingerprint; lists stored symbols with bar counts, IST range, source, licence/entitlement, as-of and imported-at (row tooltip shows the full SHA-256 fingerprint) |
 | Quality | Bar data health over `/api/v1/quality/bars`: per-symbol summary table (bars, cadence, intraday gaps + missing slots, missing sessions, flat bars, outliers, staleness, overall status) and an Inspect view with the full check list, gap/outlier tables, missing-session dates and assumptions |
-| Instruments | Instrument master over `/api/v1/instruments`: searchable/filterable table (seed + custom), built-in/custom badges, detail card with aliases, and an add/edit custom instrument form (index/equity/future/option with type-specific fields; built-ins return `409`). Also hosts the session calendar panel: check any date (session/holiday/weekend, hours, prev/next session) and list sessions for a date range with skipped-holiday chips |
+| Instruments | Instrument master over `/api/v1/instruments`: searchable/filterable table (seed + custom; exchange NSE/BSE/MCX, types index/equity/future/option/commodity), built-in/custom badges, detail card with aliases, and an add/edit custom instrument form (index/equity/future/option/commodity with type-specific fields; built-ins return `409`; MCX commodity lot size in quote units). Also hosts the session calendar panel: exchange NSE/BSE/MCX + MCX category (non-agri/agri), check any date (session/holiday/weekend, hours, prev/next session) and list sessions for a date range with skipped-holiday chips |
 | Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report; JSON / CSV links download exports (`/api/v1/backtests/{id}/export`). Any displayed run (Backtest result or Runs detail) also shows Download links for run JSON, trade-log CSV and equity CSV |
 
 All timestamps render in `Asia/Kolkata`. The header shows `execution`, version,

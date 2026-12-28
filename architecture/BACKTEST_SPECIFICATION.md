@@ -2,8 +2,8 @@
 
 > **Status:** Working specification for the Stage-1 bar backtester. Sections marked **Implemented** describe behaviour pinned to code (`services/engine-rs/src/{backtest,costs,walkforward}.rs`, `services/api-go/internal/httpapi/{backtests,walkforward}.go`). Sections marked **Target policy** are required before production use and are not yet built.
 > **Report version:** `backtest-v2` (execution, costs, liquidity, contract lifecycle, provenance) and `walkforward-v2`.
-> **Market:** India — NSE F&O first (options and futures segments). Cash-equity corporate actions are specified here but not yet modelled; lot-size changes, expiry settlement and effective-dated cost schedules are modelled in v2.
-> **Rate caveat:** Default charges reflect commonly published NSE F&O rates (including the October 2024 STT change and later schedule entries) and must be verified against current exchange, SEBI and broker circulars before production use. This document is not tax advice.
+> **Market:** India — NSE/BSE equity derivatives (`exchange: NSE | BSE`, segments options and futures) and MCX commodity derivatives (`exchange: MCX`, `commodity_class: non_agri | agri`). Cash-equity corporate actions are specified here but not yet modelled; lot-size changes, expiry settlement and effective-dated cost schedules are modelled in v2.
+> **Rate caveat:** Default charges reflect commonly published NSE F&O and MCX commodity rates (including the October 2024 STT change and the 2026-04 schedule entries) and must be verified against current exchange, SEBI and broker circulars before production use. This document is not tax advice.
 > **Relationship:** Implements the "Backtest correctness gates" of [TECHNICAL_BLUEPRINT.md](TECHNICAL_BLUEPRINT.md) §10 and the Stage-1 deliverable "Backtest specification covering fees, taxes, slippage, liquidity, lot-size/contract changes, expiry handling and corporate actions as applicable" in [planning/UPDATED_EXECUTION_PLAN_2026-12-27.md](../planning/UPDATED_EXECUTION_PLAN_2026-12-27.md).
 
 ---
@@ -14,8 +14,9 @@ The backtester is a deterministic, single-instrument, long-only bar simulator ex
 `POST /api/v1/backtests` and reused by the rolling walk-forward harness (`POST /api/v1/walkforward`).
 It answers one question: given a stored (or inline) OHLCV series, a strategy and a
 cost/liquidity/slippage configuration, what would have happened to a fully-funded long position,
-including Indian F&O charges on every executed fill, liquidity-capped partial fills, and (in
-contract mode) lot-sized entries with expiry-day settlement?
+including Indian F&O and MCX commodity charges on every executed fill, liquidity-capped partial
+fills, and (in contract mode) lot-sized entries with expiry-day settlement. Supported markets
+are NSE/BSE equity derivatives and MCX commodity derivatives (non-agri or agri).
 
 Out of scope: multi-leg option structures (use the payoff engine for expiry P&L and scenario
 grids), short selling, intraday tick fills, order-book/market-impact simulation, margin and
@@ -49,8 +50,10 @@ Source: `engine-rs/src/backtest.rs`.
 | `initial_equity` | `100000` | `> 0` | Starting cash in ₹ |
 | `slippage_bps` | `0` | `0..=1000` (0–10%) | Adverse slippage per fill |
 | `segment` | `options` | `options` \| `futures` | Selects the cost schedule columns (§3) |
+| `exchange` | `NSE` | `NSE` \| `BSE` \| `MCX` | Marketplace that sets the cost schedules and session clocks (§2.8). API trims/upper-cases; empty defaults to `NSE` and is kept empty in the normalised config so legacy fingerprints are unchanged |
+| `commodity_class` | `non_agri` (MCX only) | `non_agri` \| `agri` | MCX session hours and CTT/SEBI treatment (§2.8, §3.1). Rejected with `exchange` NSE/BSE. API trims/lower-cases |
 | `close_at_end` | `true` | boolean | Force-close an open position at the final bar's close |
-| `cost_schedule` | `"auto"` | `auto` \| `nse-fno-2023-04` \| `nse-fno-2024-10` \| `nse-fno-2026-03` \| `nse-fno-2026-04` | `auto` picks the schedule in force at each fill bar's timestamp; an id pins that schedule for every fill. API trims/lower-cases the value |
+| `cost_schedule` | `"auto"` | `auto` \| `nse-fno-2023-04` \| `nse-fno-2024-10` \| `nse-fno-2026-03` \| `nse-fno-2026-04` \| `mcx-com-2026-04` \| `mcx-com-agri-2026-04` | `auto` picks the schedule in force at each fill bar's timestamp; an id pins that schedule for every fill. Schedules are market-scoped: a pinned id must belong to the resolved market (`equity_fno`, `mcx_non_agri`, `mcx_agri`), else 400 (`schedule "X" applies to market A but config resolves to B`). API trims/lower-cases the value |
 | `cost_overrides` | none | 9 optional fields, rates `0..=1`; `brokerage_per_order` `0..=1,000,000` | Layer per-run overrides on top of the selected schedule (§3.4) |
 | `max_participation_pct` | none (unlimited) | `(0, 100]` | Cap each fill at `pct% × bar.volume`; remainder carries to later bars (§2.5) |
 | `contract` | none | see below | Contract-mode sizing + expiry settlement (§2.6); forbids `config.qty` and `strategy.qty` |
@@ -59,7 +62,7 @@ Source: `engine-rs/src/backtest.rs`.
 
 | Field | Rules |
 |---|---|
-| `expiry` / `expiry_ts` | Exactly one. `expiry` is `YYYY-MM-DD`; the Go API resolves it to 15:30 IST (exchange close) on that date and stores `expiry_ts`. `expiry_ts` must be `> 0` |
+| `expiry` / `expiry_ts` | Exactly one. `expiry` is `YYYY-MM-DD`; the Go API resolves it to the session close of the resolved market on that date (`15:30` IST equity/F&O, `23:30` IST MCX non-agri, `17:00` IST MCX agri) and stores `expiry_ts`. `expiry_ts` must be `> 0` |
 | `lots` | `1..=100000` (required in practice; default 0 is rejected) |
 | `lot_size` | `> 0` (required) |
 | `lot_changes` | Optional list of `{from` \| `from_ts`, `lot_size > 0}`. Exactly one of `from` (date resolved to IST midnight epoch) or `from_ts >= 0`; `from_ts` strictly increasing; each `<= expiry_ts` |
@@ -116,8 +119,9 @@ Report fields (`backtest-v2`): `version`, `engine_version`, `trades`, `final_equ
 `warnings[]`, `assumptions[]`, `execution{...}`, `contract` (null or
 `{expiry_ts, lots, lot_size, lot_changes, expired_in_position}`).
 
-`execution` records the resolved settings: `bars`, `first_ts`, `last_ts`, `segment`,
-`slippage_bps`, `close_at_end`, `max_participation_pct` (null = unlimited), `cost_schedule`
+`execution` records the resolved settings: `bars`, `first_ts`, `last_ts`, `segment`, `market`
+(`equity_fno`, `mcx_non_agri` or `mcx_agri`), `slippage_bps`, `close_at_end`,
+`max_participation_pct` (null = unlimited), `cost_schedule`
 (`"auto"` or pinned id), `cost_schedules_used` (ids that priced at least one fill, ordered by
 effective date), `cost_overrides` (only fields that were set), `fills` (total executed fills).
 
@@ -167,7 +171,7 @@ When `max_participation_pct` is set (e.g. `5` = at most 5% of the bar's volume):
 - `"N unit(s) of a pending entry order were left unfilled at the end of data"`
 - `"open position was settled at the contract expiry session close"`
 - `"N lot-size revision(s) applied to entries by effective timestamp"`
-- `"bars start before the earliest cost schedule (nse-fno-2023-04 effective 2023-04-01); earlier rates are not modelled and the earliest schedule was applied"` (auto mode only)
+- `"bars start before the earliest cost schedule (<id> effective <date>); earlier rates are not modelled and the earliest schedule was applied"` (auto mode only; `<id>` is `nse-fno-2023-04` for equity, or the earliest MCX schedule for the resolved market — `mcx-com-2026-04` / `mcx-com-agri-2026-04`, effective 2026-04-01)
 
 ### 2.6 Contract lifecycle and expiry settlement — Implemented
 
@@ -178,8 +182,11 @@ When `max_participation_pct` is set (e.g. `5` = at most 5% of the bar's volume):
 - If the **final bar falls on the expiry date** (same IST calendar day via
   `(ts + 19800) div 86400`), any open position is force-settled at that bar's close **even when
   `close_at_end` is false**; `contract.expired_in_position` becomes `true` and a warning is
-  emitted. (If `close_at_end` is true and the data ends before expiry, the ordinary
-  end-of-data force close applies and `expired_in_position` stays `false`.)
+  emitted. `expiry_ts` for a date-based expiry is the market's session close (15:30 IST equity,
+  23:30 IST MCX non-agri, 17:00 IST MCX agri), so an MCX expiry-day bar at 22:00 IST is valid
+  while the same bar would be rejected for an NSE contract expiring that day. (If `close_at_end`
+  is true and the data ends before expiry, the ordinary end-of-data force close applies and
+  `expired_in_position` stays `false`.)
 - `contract.lot_changes` is echoed in the report. Rolling into the next expiry is not modelled.
 
 ### 2.7 Known execution idealisations
@@ -196,6 +203,36 @@ When `max_participation_pct` is set (e.g. `5` = at most 5% of the bar's volume):
 - Every report carries an `assumptions` array (at least the four core assumptions plus
   schedule/override/participation/contract-specific ones).
 
+### 2.8 Market resolution and MCX session clocks — Implemented
+
+`config.exchange` (default `NSE`) and `config.commodity_class` (MCX only, default `non_agri`)
+resolve to a cost market: NSE/BSE → `equity_fno`, MCX non-agri → `mcx_non_agri`, MCX agri →
+`mcx_agri`. The resolved market is echoed as `execution.market` and drives the cost schedules
+(§3.1), expiry resolution and the fee assumptions. Validation (Go API mirrors the engine, 400):
+
+| Input | Error |
+|---|---|
+| `exchange` not NSE/BSE/MCX | `config.exchange: unknown "<v>" (want NSE, BSE or MCX)` |
+| `commodity_class` with NSE/BSE | `config.commodity_class: "<v>" is only valid with config.exchange MCX` |
+| `commodity_class` not non_agri/agri | `config.commodity_class: unknown class "<v>" (want non_agri or agri)` |
+| pinned schedule of another market | `config.cost_schedule: schedule "<id>" applies to market <A> but config resolves to <B>` |
+
+Session clocks (IST, weekdays minus `DATA_DIR/holidays.txt`):
+
+| Market / profile | Calendar `category` | Pre-open | Open | Close |
+|---|---|---|---|---|
+| NSE, BSE equity/F&O | (omitted → `equity`) | 09:00 | 09:15 | 15:30 |
+| MCX non-agri (bullion, energy, base metals) | `non_agri` | 08:45 | 09:00 | 23:30 |
+| MCX agri | `agri` | 08:45 | 09:00 | 17:00 |
+
+The clocks are used to resolve `config.contract.expiry` (date → market session close) and are
+exposed by `GET /api/v1/calendar/day|sessions?exchange=MCX&category=non_agri|agri` (MCX
+responses echo `category`; equity responses omit the key). Bar timestamps are not otherwise
+clamped to session hours. Not modelled: the separate MCX commodity holiday calendar (MCX shares
+`DATA_DIR/holidays.txt`), the US-DST winter close (23:55 IST), the 21:00 IST close for
+internationally referenceable agri contracts, pre-open order-cancellation windows, special or
+partial sessions (e.g. Muhurat trading), and NSE Commodities.
+
 ---
 
 ## 3. Fees and taxes — Implemented (`engine-rs/src/costs.rs`)
@@ -205,7 +242,9 @@ fill**. Every fill returns an itemised breakdown (`brokerage`, `stt`, `exchange_
 `stamp_duty`, `sebi_fee`, `gst`). The report totals them into `cost_breakdown` and
 `total_costs = sum(cost_breakdown)`.
 
-### 3.1 Effective-dated NSE F&O schedules
+### 3.1 Effective-dated schedules (NSE F&O and MCX commodities)
+
+Equity derivatives — market `equity_fno` (`exchange` NSE or BSE):
 
 | Schedule id | Effective (IST) | STT options sell (% premium) | STT futures sell (% notional) | NSE txn options (% premium) | NSE txn futures (% notional) |
 |---|---|---|---|---|---|
@@ -214,20 +253,36 @@ fill**. Every fill returns an itemised breakdown (`brokerage`, `stt`, `exchange_
 | `nse-fno-2026-03` | 2026-03-01 | 0.10% | 0.02% | 0.03553% | 0.00183% |
 | `nse-fno-2026-04` | 2026-04-01 | 0.15% | 0.05% | 0.03553% | 0.00183% |
 
-Held constant across all schedules: brokerage ₹20 flat per executed fill; stamp duty 0.003%
+Held constant across all NSE schedules: brokerage ₹20 flat per executed fill; stamp duty 0.003%
 (options) / 0.002% (futures) on buys; SEBI turnover fee 0.0001% (₹10 per crore) on both sides;
 GST 18% on (brokerage + exchange txn + SEBI fee).
 
+Commodity derivatives — MCX (`exchange: MCX`, `commodity_class: non_agri` or `agri`):
+
+| Schedule id | Market | Effective (IST) | CTT options sell (% premium) | CTT futures sell (% notional) | MCX txn options (% premium) | MCX txn futures (% notional) | SEBI fee (both sides) |
+|---|---|---|---|---|---|---|---|
+| `mcx-com-2026-04` | `mcx_non_agri` | 2026-04-01 | 0.05% | 0.01% | 0.0418% | 0.0021% | 0.0001% (₹10 per crore) |
+| `mcx-com-agri-2026-04` | `mcx_agri` | 2026-04-01 | exempt (0) | exempt (0) | 0.0418% | 0.0021% | 0.000001% (₹1 per crore) |
+
+Held constant across both MCX schedules: brokerage ₹20 flat per executed fill; stamp duty
+0.003% (options) / 0.002% (futures) on buys; GST 18% on (brokerage + exchange txn + SEBI fee).
+CTT (commodity transaction tax) is sell-side only, like STT; agri commodities are CTT-exempt and
+pay the lower ₹1-per-crore SEBI fee. `segment` (`options` / `futures`) selects the premium or
+notional columns exactly as for NSE.
+
 Schedule selection:
 
-- `cost_schedule: "auto"` (default) chooses the schedule with the greatest `effective_from_ts`
+- Schedules are **market-scoped**: `equity_fno` lookups only see the four NSE schedules,
+  `mcx_non_agri` only `mcx-com-2026-04`, `mcx_agri` only `mcx-com-agri-2026-04`. `cost_schedule: "auto"` (default) chooses the schedule with the greatest `effective_from_ts`
   that is `<=` the fill bar's timestamp. `effective_from_ts` is 00:00 IST on the effective date
-  (e.g. `nse-fno-2024-10` = 1727721000). Each fill is priced individually, so a run spanning a
+  (e.g. `nse-fno-2024-10` = 1727721000, `mcx-com-2026-04` = 1774981800). Each fill is priced individually, so a run spanning a
   revision switches mid-run; `execution.cost_schedules_used` lists the schedules that priced at
   least one fill.
-- Bars before the earliest schedule (2023-04-01) are priced with the earliest schedule and
-  trigger a warning; pre-2023 tax accuracy is not claimed.
+- Bars before the earliest schedule of the resolved market (2023-04-01 for equity, 2026-04-01
+  for MCX) are priced with that market's earliest schedule and trigger a warning; earlier tax
+  accuracy is not claimed.
 - A schedule id pins that schedule for every fill (recorded in `execution.cost_schedule`).
+  Pinning a schedule that belongs to another market is rejected by both API and engine.
   `cost-schedule-id` + effective date are persisted in every report.
 
 ### 3.2 Component formulas
@@ -238,19 +293,21 @@ floored at 0. Charges are computed per executed fill.
 | Component | Options | Futures |
 |---|---|---|
 | Brokerage | ₹20 flat per fill | ₹20 flat per fill |
-| STT | sell side only: `stt_options_sell × turnover` (premium) | sell side only: `stt_futures_sell × turnover` (notional) |
-| Exchange transaction charge | both sides: `exchange_txn_options × turnover` (NSE options) | both sides: `exchange_txn_futures × turnover` (NSE futures) |
+| STT (equity) / CTT (MCX) | sell side only: `stt_options_sell × turnover` (premium) | sell side only: `stt_futures_sell × turnover` (notional) |
+| Exchange transaction charge | both sides: `exchange_txn_options × turnover` (NSE or MCX options) | both sides: `exchange_txn_futures × turnover` (NSE or MCX futures) |
 | Stamp duty | buy side only: `0.003% × turnover` | buy side only: `0.002% × turnover` |
-| SEBI turnover fee | both sides: `0.0001% × turnover` | both sides: `0.0001% × turnover` |
+| SEBI turnover fee | both sides: `sebi_fee × turnover` (₹10/crore equity and MCX non-agri; ₹1/crore MCX agri) | both sides: `sebi_fee × turnover` |
 | GST | `18% × (brokerage + exchange txn + SEBI fee)` | `18% × (brokerage + exchange txn + SEBI fee)` |
 
-Fill total = sum of the six components. STT is never charged on buy legs; stamp duty is never
-charged on sell legs; GST does not apply to STT or stamp duty in this model.
+Fill total = sum of the six components. STT/CTT is never charged on buy legs; stamp duty is
+never charged on sell legs; GST does not apply to STT/CTT or stamp duty in this model. The
+`cost_breakdown.stt` field carries STT for equity and CTT for MCX (0 for agri).
 
 Not modelled: broker-specific brokerage slabs, NSE vs BSE exchange-rate differences, IPFT,
 clearing/clearing-member charges, minimum/rounding conventions, DP charges or delivery STT for
 cash equity, margin funding interest, auto square-off fees, GST on other bases, STT on exercised
-options, and exchange penalty/price-band rejections.
+options, CTT on exercised options, NSE Commodities rates, physical-delivery charges/penalties,
+state agri cesses, and exchange penalty/price-band rejections.
 
 ### 3.3 Worked examples (independently checkable)
 
@@ -285,6 +342,26 @@ signal on bar 0 → enter at bar 1 open (100) → force close at bar 3 close (11
 `gross_pnl = (110 − 100) × 10 = 100`; entry cost = ₹24.050434; exit cost = ₹25.7124774;
 `costs = ₹49.7629114`; `net_pnl = ₹50.2370886`; `final_equity = ₹100,050.2370886`;
 `fills = 2`, `total_friction = total_costs` (no slippage).
+
+**MCX non-agri futures under `mcx-com-2026-04`** — one CRUDEOIL lot = 100 bbl; buy at ₹6,000
+(notional ₹6,00,000), sell at ₹6,100 (notional ₹6,10,000)
+(`costs::tests::mcx_non_agri_futures_and_options_match_published_rates`):
+
+| Leg | Brokerage | CTT | MCX txn | Stamp | SEBI | GST | Total |
+|---|---|---|---|---|---|---|---|
+| Buy @6,000 | 20.00 | 0 | 12.60 | 12.00 | 0.60 | 5.976 | **51.176** |
+| Sell @6,100 | 20.00 | 61.00 | 12.81 | 0 | 0.61 | 6.0156 | **100.4356** |
+
+Round-trip costs = **₹151.6116**.
+
+**MCX non-agri options under `mcx-com-2026-04`** — premium 50 × 100 = ₹5,000 buy; 80 × 100 =
+₹8,000 sell: buy leg ₹26.2221 (txn 2.09, stamp 0.15, SEBI 0.005, GST 3.9771); sell leg ₹31.55536
+(CTT 4.00, txn 3.344, SEBI 0.008, GST 4.20336); round trip **₹57.77746**.
+
+**MCX agri futures under `mcx-com-agri-2026-04`** — same buy ₹6,000 / sell ₹6,100 legs:
+CTT is 0 on both legs and the SEBI fee drops to ₹1/crore (buy 0.06, sell 0.061). Buy leg
+₹50.5388 (GST 5.8788), sell leg ₹38.78778 (GST 5.91678); round trip **₹89.32658**
+(`costs::tests::mcx_agri_schedule_exempts_ctt_and_lowers_sebi_fee`).
 
 ### 3.4 Cost overrides
 
@@ -349,7 +426,8 @@ with lot-size revisions keyed by effective timestamp, validates that bars do not
 expiry date (IST day), recording `contract.expired_in_position` and a warning. The report echoes
 the full contract spec (`expiry_ts`, `lots`, `lot_size`, `lot_changes`) and adds an assumption
 that rolling is not modelled. Date fields (`expiry`, `lot_changes[].from`) are resolved by the
-Go API to IST epochs (expiry at 15:30 IST, lot changes at 00:00 IST).
+Go API to IST epochs (expiry at the market's session close — 15:30 IST equity/F&O, 23:30 IST
+MCX non-agri, 17:00 IST MCX agri; lot changes at 00:00 IST).
 
 **Why this matters for F&O:**
 
@@ -359,9 +437,15 @@ Go API to IST epochs (expiry at 15:30 IST, lot changes at 00:00 IST).
 - A futures/options backtest must run on a single contract expiry or on an explicitly rolled
   series. A vendor "continuous" series silently hides roll gaps and roll costs; a raw stitched
   series introduces artificial price jumps on roll dates that the engine trades as market moves.
+- MCX commodity lots are quote-unit based (e.g. CRUDEOIL 100 bbl / tick ₹1, GOLD 100 g / tick
+  ₹1, SILVER 30 kg / tick ₹1, NATURALGAS 1250 mmBtu / tick ₹0.10, COPPER 2500 kg / tick ₹0.05,
+  ZINC 5000 kg / tick ₹0.05). The built-in instrument master (`instruments-2026.12-v2`, 10 MCX
+  commodities) carries these lot/tick values as reference; contract mode still takes `lots` /
+  `lot_size` explicitly and does not auto-link to the instrument master.
 
 **Not modelled (still gaps):** rollover into the next expiry/contract, physical-settlement
-mechanics for single-stock derivatives and STT on exercise/delivery, options expiry settlement
+mechanics for single-stock derivatives and MCX commodities (delivery, warehouse/penalty charges),
+STT on exercise/delivery, options expiry settlement
 to intrinsic value vs worthless (the engine settles the traded price at the expiry close, which
 for a single-option series is the premium), weekly/monthly expiry calendar special-casing,
 linking `config.contract` to the instrument master (`internal/instruments`) automatically, and
@@ -429,7 +513,9 @@ bonuses, rights issues, dividends, mergers/demergers, symbol changes, buybacks o
   the same request on the same engine build produces the same numbers bit-for-bit.
 - The Go API persists each run to `DATA_DIR/runs/<id>.json` with `id` (UTC timestamp + random
   suffix), `created_at`, `symbol` (if a stored symbol was used), bar count, `strategy`, `config`
-  (normalised: date-based contract fields resolved to epochs, cost schedule lower-cased),
+  (normalised: date-based contract fields resolved to market session-close epochs, cost schedule
+  and `commodity_class` lower-cased, `exchange` upper-cased — an omitted `exchange` stays empty
+  so pre-MCX fingerprints are unchanged),
   `inputs_fingerprint` (SHA-256 `"sha256:<hex>"` over the JSON of
   `{symbol, bars, strategy, config}` as resolved after defaults/validation) and the full
   `report`. `POST /api/v1/backtests` returns `{"run_id", "report", "inputs_fingerprint"}`.
@@ -475,9 +561,10 @@ The anti-overfitting gate for strategy parameters. Pinned to report version `wal
 - **Evaluation:** each winner is backtested once on the following test slice, starting from the
   equity the previous test window ended with (compounding); the test equity curves are stitched
   into a single out-of-sample curve used for OOS metrics.
-- **Costs and liquidity:** `config.cost_schedule`, `config.cost_overrides` and
-  `config.max_participation_pct` flow into every window's backtests (pinned schedule, overrides,
-  partial fills). `config.contract` is rejected in walk-forward mode.
+- **Costs and liquidity:** `config.cost_schedule`, `config.cost_overrides`,
+  `config.max_participation_pct`, `config.exchange` and `config.commodity_class` flow into every
+  window's backtests (pinned schedule, overrides, partial fills, MCX pricing). `config.contract`
+  is rejected in walk-forward mode.
 - **Outputs per window:** train/test metrics (`trades`, `final_equity`, `total_return_pct`,
   `max_drawdown_pct`, `total_costs`, `win_rate`, `profit_factor`), chosen `fast`/`slow`, date
   ranges; aggregate `oos`, `oos_equity_curve`, `oos_bars`, `total_bars`,
@@ -503,6 +590,9 @@ The anti-overfitting gate for strategy parameters. Pinned to report version `wal
 | Cost overrides (HTTP → engine → report) | Implemented | `main.rs::backtest_v2_wires_overrides_participation_and_pinned_schedule`; `httpapi::TestBacktestV2ConfigNormalizationAndForwarding` |
 | Liquidity-aware partial fills and warnings | Implemented | `backtest.rs::liquidity_cap_splits_entry_and_bills_each_fill`, `zero_volume_bar_carries_pending_order`, `liquidity_cap_splits_exit_across_bars`, `unfilled_entry_at_end_warns_and_keeps_cash` |
 | Lot-size changes, contract expiry settlement | Implemented | `backtest.rs::contract_lots_and_expiry_settlement`, `units_spec_lot_changes_apply_by_timestamp`, `contract_lot_change_applies_to_second_entry`, `validate_contract_rejects_bad_inputs` |
+| MCX commodity market (costs, CTT/agri exemption, market-scoped schedules, validation) | Implemented | `costs.rs::mcx_schedules_are_market_scoped`, `mcx_non_agri_futures_and_options_match_published_rates`, `mcx_agri_schedule_exempts_ctt_and_lowers_sebi_fee`; `backtest.rs::mcx_market_prices_ctt_and_agri_exemption`, `mcx_bars_before_earliest_schedule_warn_and_use_earliest_mcx`; `walkforward.rs` MCX forwarding test; `main.rs::backtest_mcx_exchange_and_commodity_class_wire_market`; `httpapi::TestBacktestMCXMarketConfigNormalizationAndForwarding`, `TestWalkForwardForwardsMCXMarketConfig`; `smoke-backtest-v2.sh` MCX hand-checks |
+| MCX session clocks (calendar categories, expiry at 23:30 / 17:00 IST, late MCX expiry-day bars) | Implemented | `marketcal::TestProfilesAndParseHHMM`, `TestSessionClosePerCategory`, `TestStatusForAndRangeForMCX`; `httpapi::TestCalendarMCXCategories`; `httpapi::TestBacktestMCXNonAgriExpiryAcceptsLateBars` |
+| Separate MCX commodity holiday calendar, US-DST 23:55 close, 21:00 agri close, NSE Commodities | Gap | §2.8 limitations |
 | Report v2 fields reconcile (`total_costs = Σ breakdown`, `total_friction`, `fills`) | Implemented | `backtest.rs::report_v2_fields_reconcile`; `main.rs::backtest_v2_report_shape_and_contract_mode` |
 | Engine/API validation (bars, strategy, config, contract dates) | Implemented | `main.rs` tests, `httpapi/backtest_test.go` (`TestBacktestV2ValidationErrors`), `httpapi/walkforward_test.go` |
 | Deterministic synthetic dataset + provenance | Implemented | `internal/synthdata` tests; WSL smoke (`seed-demo` → `/api/v1/backtests`) |
@@ -522,9 +612,12 @@ The engine emits these in `report.assumptions`; callers should treat them as bin
 1. Signals are evaluated at bar close and orders execute at the next bar open with adverse
    slippage.
 2. Single long position only: fully cash funded, with no leverage, margin or short selling.
-3. Fees follow effective-dated NSE F&O schedules selected by fill timestamp unless a schedule is
-   pinned; STT on exercised options, IPFT charges and broker-specific brokerage slabs are not
-   modelled.
+3. Fees follow effective-dated schedules selected by fill timestamp unless a schedule is pinned:
+   NSE F&O schedules (STT on sell legs; STT on exercised options, IPFT charges and
+   broker-specific brokerage slabs are not modelled) or, for `exchange: MCX`, MCX commodity
+   schedules (non-agri: CTT on sell legs, MCX transaction charges on both sides, SEBI fee ₹10 per
+   crore; agri: CTT exempt, SEBI fee ₹1 per crore; CTT on exercised options, NSE Commodities
+   rates, physical delivery and broker-specific brokerage slabs are not modelled).
 4. Cost-schedule mode (auto per fill, or pinned id), applied overrides, and liquidity rule (no
    cap, or `pct%` of bar volume with carry-over and each partial fill billed as a separate order;
    forced exits liquidate in full regardless of the cap).
