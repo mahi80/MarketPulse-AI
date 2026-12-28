@@ -823,7 +823,7 @@ mod tests {
         assert!(rep["final_equity"].as_f64().unwrap() > 0.0);
         assert!(rep["trades"].is_array());
         assert!(
-            rep["trades"].as_array().unwrap().len() >= 1,
+            !rep["trades"].as_array().unwrap().is_empty(),
             "expected at least one trade: {out}"
         );
         assert!(rep["total_costs"].as_f64().unwrap() > 0.0);

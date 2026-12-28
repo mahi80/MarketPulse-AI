@@ -844,14 +844,7 @@ fn check_backtests(b: &BacktestsFixture, rel: f64, costs_abs: f64) {
         }
         let mut strategy = FixtureStrategy { actions, units };
 
-        let mut cfg = BacktestConfig::default();
-        cfg.initial_equity = c.initial_equity;
-        cfg.qty = c.qty;
-        cfg.slippage_bps = c.slippage_bps;
-        cfg.segment = parse_segment(&c.segment);
-        cfg.market = CostMarket::parse(&c.market)
-            .unwrap_or_else(|| panic!("{label}: bad market {}", c.market));
-        cfg.cost_schedule = if c.cost_schedule == "auto" {
+        let cost_schedule = if c.cost_schedule == "auto" {
             None
         } else {
             Some(
@@ -859,10 +852,19 @@ fn check_backtests(b: &BacktestsFixture, rel: f64, costs_abs: f64) {
                     .unwrap_or_else(|| panic!("{label}: unknown schedule {}", c.cost_schedule)),
             )
         };
-        cfg.cost_overrides = c.cost_overrides.to_overrides();
-        cfg.close_at_end = c.close_at_end;
-        cfg.max_participation_pct = c.max_participation_pct;
-        cfg.contract = contract_spec;
+        let cfg = BacktestConfig {
+            initial_equity: c.initial_equity,
+            qty: c.qty,
+            slippage_bps: c.slippage_bps,
+            segment: parse_segment(&c.segment),
+            market: CostMarket::parse(&c.market)
+                .unwrap_or_else(|| panic!("{label}: bad market {}", c.market)),
+            cost_schedule,
+            cost_overrides: c.cost_overrides.to_overrides(),
+            close_at_end: c.close_at_end,
+            max_participation_pct: c.max_participation_pct,
+            contract: contract_spec,
+        };
 
         let rep = run(&case.bars, &mut strategy, &cfg);
         let exp = &case.expected;
