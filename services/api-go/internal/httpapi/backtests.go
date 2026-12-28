@@ -173,7 +173,7 @@ func (s *Server) handleBacktestRun(w http.ResponseWriter, r *http.Request) {
 		run.ID = ""
 	}
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "backtest_run",
 		Subject: req.Strategy.Type,
 		Detail:  fmt.Sprintf("run=%s symbol=%s bars=%d trades=%d version=%s", run.ID, req.Symbol, len(req.Bars), len(rep.Trades), rep.Version),

@@ -300,3 +300,32 @@ func TestImportRecordsChargesSummary(t *testing.T) {
 		t.Fatalf("plain charges = %+v", plain)
 	}
 }
+
+func TestImportCSVWithActor(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tradebooks")
+	svc := New(dir, "api")
+	svc.now = fixedClock(time.Date(2026, 4, 27, 16, 0, 0, 0, time.UTC))
+
+	imp, err := svc.ImportCSVWithActor(strings.NewReader(zerodhaCSV), "zerodha", "book.csv", " trader ")
+	if err != nil {
+		t.Fatalf("import with actor: %v", err)
+	}
+	if imp.Actor != "trader" {
+		t.Fatalf("import actor = %q, want trader", imp.Actor)
+	}
+	stored, err := svc.Import(imp.ImportID)
+	if err != nil {
+		t.Fatalf("stored import: %v", err)
+	}
+	if stored.Actor != "trader" {
+		t.Fatalf("stored actor = %q, want trader", stored.Actor)
+	}
+
+	fallback, err := svc.ImportCSVWithActor(strings.NewReader(zerodhaCSV), "zerodha", "book.csv", "  ")
+	if err != nil {
+		t.Fatalf("import fallback: %v", err)
+	}
+	if fallback.Actor != "api" {
+		t.Fatalf("fallback actor = %q, want api", fallback.Actor)
+	}
+}

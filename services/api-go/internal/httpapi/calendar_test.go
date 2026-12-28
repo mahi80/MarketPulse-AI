@@ -27,7 +27,11 @@ func serverWithHolidays(t *testing.T, content string) *Server {
 	}
 	cfg := config.Config{Env: "test", Version: "test", DataDir: dir}
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	return New(cfg, log, audit.New(&bytes.Buffer{}), nil)
+	s, err := New(cfg, log, audit.New(&bytes.Buffer{}), nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return s
 }
 
 type calendarDayBody struct {

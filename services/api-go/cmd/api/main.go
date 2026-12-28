@@ -42,9 +42,14 @@ func main() {
 		log.Warn("engine_not_configured", "hint", "set ENGINE_BIN to enable POST /api/v1/backtests")
 	}
 
+	api, err := httpapi.New(cfg, log, aud, bt)
+	if err != nil {
+		log.Error("api_config_invalid", "err", err)
+		os.Exit(1)
+	}
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           httpapi.New(cfg, log, aud, bt).Handler(),
+		Handler:           api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,

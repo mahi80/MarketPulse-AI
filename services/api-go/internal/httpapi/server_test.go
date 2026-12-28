@@ -18,7 +18,11 @@ func testServer(t *testing.T) *Server {
 	cfg := config.Config{Port: "0", Env: "test", Version: "9.9.9-test", DataDir: t.TempDir()}
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	aud := audit.New(io.Discard)
-	return New(cfg, log, aud, nil)
+	s, err := New(cfg, log, aud, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return s
 }
 
 func do(t *testing.T, h http.Handler, method, path string) *httptest.ResponseRecorder {

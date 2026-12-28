@@ -41,7 +41,11 @@ func serverWithBacktester(t *testing.T, bt Backtester) (*Server, *bytes.Buffer) 
 	cfg := config.Config{Env: "test", Version: "test", DataDir: t.TempDir()}
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	auditBuf := &bytes.Buffer{}
-	return New(cfg, log, audit.New(auditBuf), bt), auditBuf
+	s, err := New(cfg, log, audit.New(auditBuf), bt)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return s, auditBuf
 }
 
 // validBacktestBody is a minimal 4-bar request with an ema_cross(1,2) strategy

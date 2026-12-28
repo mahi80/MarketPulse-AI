@@ -72,6 +72,9 @@ type Request struct {
 	Manifest []byte
 	Files    map[string][]byte
 	DryRun   bool
+	// Actor overrides Service.Actor for the audit event and stored receipt when
+	// non-empty (for example the authenticated API-key actor).
+	Actor string
 }
 
 // SymbolReport is the per-symbol outcome of a delivery.
@@ -122,6 +125,11 @@ type Report struct {
 func (s *Service) Run(req Request) (*Report, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	actor := strings.TrimSpace(req.Actor)
+	if actor == "" {
+		actor = s.Actor
+	}
 
 	m, err := ParseManifest(req.Manifest)
 	if err != nil {
@@ -262,7 +270,7 @@ func (s *Service) Run(req Request) (*Report, error) {
 	}
 
 	if !req.DryRun {
-		id, err := s.writeReceipt(m, files, rep)
+		id, err := s.writeReceipt(m, files, rep, actor)
 		if err != nil {
 			_ = s.store.RestoreSnapshots(snaps)
 			return nil, err
@@ -279,7 +287,7 @@ func (s *Service) Run(req Request) (*Report, error) {
 			subject = m.Source
 		}
 		_ = s.audit.Append(audit.Event{
-			Actor:   s.Actor,
+			Actor:   actor,
 			Action:  action,
 			Subject: subject,
 			Detail: fmt.Sprintf("source=%s format=%s exchange=%s files=%d symbols=%d rows=%d inserted=%d updated=%d unchanged=%d dry_run=%t",

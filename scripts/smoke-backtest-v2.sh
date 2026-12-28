@@ -12,6 +12,9 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 PORT=${SMOKE_PORT:-18100}
 DATA=${SMOKE_DATA:-${TMPDIR:-/tmp}/mp-smoke-$PORT}
+AUTH_PORT=$((PORT + 1))
+AUTHDATA="$DATA/authdata"
+AUTH_PID=""
 rm -rf "$DATA"
 mkdir -p "$DATA"
 
@@ -27,7 +30,7 @@ go run ./cmd/seed-demo -data "$DATA" -sessions 250 -end 2026-12-24 > "$DATA/seed
 ENGINE_BIN="$ENGINE" PORT="$PORT" DATA_DIR="$DATA" AUDIT_FILE="$DATA/audit.jsonl" \
   APP_VERSION=0.1.0-smoke "$DATA/mp-api" > "$DATA/api.log" 2>&1 &
 API_PID=$!
-trap 'kill $API_PID 2>/dev/null || true' EXIT
+trap 'kill $API_PID ${AUTH_PID:-} 2>/dev/null || true' EXIT
 
 BASE="http://127.0.0.1:$PORT"
 ready=0
@@ -412,6 +415,72 @@ echo $? > "$BK/existing_restore.status"
 echo $? > "$BK/overwrite.status"
 set -e
 
+# 6e) API-key authentication: scoped access, actor attribution, fail-closed startup
+mkdir -p "$AUTHDATA"
+ENGINE_BIN="$ENGINE" PORT="$AUTH_PORT" DATA_DIR="$AUTHDATA" AUDIT_FILE="$AUTHDATA/audit.jsonl" \
+  APP_VERSION=0.1.0-smoke APP_ENV=test \
+  API_KEYS='reader:read:read-secret-0123456789,trader:write:write-secret-0123456789' \
+  "$DATA/mp-api" > "$AUTHDATA/api.log" 2>&1 &
+AUTH_PID=$!
+AUTH_BASE="http://127.0.0.1:$AUTH_PORT"
+auth_ready=0
+for _ in $(seq 1 60); do
+  if curl -sf "$AUTH_BASE/healthz" >/dev/null 2>&1; then auth_ready=1; break; fi
+  sleep 0.25
+done
+if [ "$auth_ready" != 1 ]; then
+  echo "authenticated API did not become ready"; cat "$AUTHDATA/api.log"; exit 1
+fi
+
+auth_get() { # path header outfile
+  local path=$1 header=$2 out=$3
+  local args=(-sS -o "$AUTHDATA/$out" -D "$AUTHDATA/$out.headers" -w '%{http_code}' "$AUTH_BASE$path")
+  if [ -n "$header" ]; then args+=(-H "$header"); fi
+  curl "${args[@]}" > "$AUTHDATA/$out.status"
+}
+auth_post_json() { # path header infile outfile
+  local path=$1 header=$2 infile=$3 out=$4
+  curl -sS -o "$AUTHDATA/$out" -D "$AUTHDATA/$out.headers" -w '%{http_code}' -X POST "$AUTH_BASE$path" \
+    -H "$header" -H 'Content-Type: application/json' --data-binary @"$AUTHDATA/$infile" > "$AUTHDATA/$out.status"
+}
+
+auth_get /healthz "" auth_health.json
+auth_get /readyz "" auth_readyz.json
+auth_get /api/v1/meta "" meta_missing.json
+auth_get /api/v1/meta "Authorization: Bearer wrong-secret-0123456789" meta_bad.json
+auth_get /api/v1/meta "Authorization: Bearer read-secret-0123456789" meta_reader.json
+auth_get /api/v1/meta "X-API-Key: write-secret-0123456789" meta_writer.json
+
+cat > "$AUTHDATA/journal.json" <<'JSON'
+{"symbol":"NIFTY","side":"long","thesis":"smoke auth attribution"}
+JSON
+auth_post_json /api/v1/journal "Authorization: Bearer read-secret-0123456789" journal.json journal_reader.json
+auth_post_json /api/v1/journal "X-API-Key: write-secret-0123456789" journal.json journal_writer.json
+
+cat > "$AUTHDATA/book.csv" <<'CSV'
+symbol,trade_type,quantity,price,trade_id,order_id,order_execution_time
+RELIANCE,buy,10,101,T1,O1,2026-04-27 09:20:05
+RELIANCE,sell,10,105.5,T2,O2,2026-04-27 15:20:05
+CSV
+curl -sS -o "$AUTHDATA/tb_import.json" -D "$AUTHDATA/tb_import.json.headers" -w '%{http_code}' \
+  -X POST "$AUTH_BASE/api/v1/tradebooks?source=smoke&file_name=book.csv" \
+  -H 'Authorization: Bearer write-secret-0123456789' -H 'Content-Type: text/csv' \
+  --data-binary @"$AUTHDATA/book.csv" > "$AUTHDATA/tb_import.json.status"
+auth_get /api/v1/tradebooks "Authorization: Bearer read-secret-0123456789" tb_list.json
+
+# Startup must fail closed: production without keys, and malformed API_KEYS.
+mkdir -p "$AUTHDATA/fail_prod" "$AUTHDATA/fail_bad"
+set +e
+timeout 5 env ENGINE_BIN="$ENGINE" APP_VERSION=0.1.0-smoke APP_ENV=production PORT="$((AUTH_PORT + 1))" \
+  DATA_DIR="$AUTHDATA/fail_prod" AUDIT_FILE="$AUTHDATA/fail_prod/audit.jsonl" \
+  "$DATA/mp-api" > "$AUTHDATA/fail_prod.out" 2>&1
+echo $? > "$AUTHDATA/fail_prod.out.status"
+timeout 5 env ENGINE_BIN="$ENGINE" APP_VERSION=0.1.0-smoke APP_ENV=test PORT="$((AUTH_PORT + 1))" \
+  DATA_DIR="$AUTHDATA/fail_bad" AUDIT_FILE="$AUTHDATA/fail_bad/audit.jsonl" \
+  API_KEYS='reader:read:short' "$DATA/mp-api" > "$AUTHDATA/fail_bad.out" 2>&1
+echo $? > "$AUTHDATA/fail_bad.out.status"
+set -e
+
 # 7) assertions
 python3 - "$DATA" <<'PY'
 import json, os, sys
@@ -441,12 +510,18 @@ def close(a, b, tol=1e-6):
     return abs(a - b) <= tol
 
 # meta + bars
-check("meta.backtest_enabled", status("meta.json") == 200 and load("meta.json").get("backtest_enabled") is True)
+meta = load("meta.json")
+check("meta.backtest_enabled", status("meta.json") == 200 and meta.get("backtest_enabled") is True)
+check("meta.auth_disabled", meta.get("auth_enabled") is False and "actor" not in meta and "scope" not in meta, str(meta))
 rdz = load("readyz.json")
+ready_checks = rdz.get("checks", [])
+ready_auth = next((c for c in ready_checks if c.get("name") == "auth"), {})
 check("readyz.ready", status("readyz.json") == 200 and rdz.get("status") == "ready"
       and rdz.get("version") == "0.1.0-smoke" and rdz.get("env") == "development"
-      and [c.get("name") for c in rdz.get("checks", [])] == ["data_dir", "audit", "engine"]
-      and all(c.get("ok") is True and c.get("status") == "ok" for c in rdz.get("checks", [])),
+      and [c.get("name") for c in ready_checks] == ["data_dir", "audit", "engine", "auth"]
+      and all(c.get("ok") is True and c.get("status") == "ok" for c in ready_checks[:3])
+      and ready_auth.get("ok") is True and ready_auth.get("status") == "disabled"
+      and "unauthenticated" in ready_auth.get("detail", ""),
       str(rdz)[:300])
 bars = load("bars.json")
 sym = {s["symbol"]: s for s in bars["symbols"]}
@@ -944,6 +1019,61 @@ check("backup.create_refuses_overwrite", status("backup/overwrite") != 0
       and "already exists" in overwrite_err, overwrite_err[:200])
 check("backup.no_staging_leftovers",
       not any(n.startswith(".mp-restore-") for n in os.listdir(os.path.join(DATA, "backup"))), "")
+
+# API-key authentication: public probes, scoped access, actor attribution, startup failures
+def text(name):
+    with open(os.path.join(DATA, name), encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+check("auth.health_public", status("authdata/auth_health.json") == 200 and load("authdata/auth_health.json").get("status") == "ok")
+auth_rdz = load("authdata/auth_readyz.json")
+auth_checks = auth_rdz.get("checks", [])
+auth_rdz_auth = next((c for c in auth_checks if c.get("name") == "auth"), {})
+check("auth.readyz_public", status("authdata/auth_readyz.json") == 200 and auth_rdz.get("status") == "ready"
+      and [c.get("name") for c in auth_checks] == ["data_dir", "audit", "engine", "auth"]
+      and all(c.get("ok") is True and c.get("status") == "ok" for c in auth_checks)
+      and auth_rdz_auth.get("detail") == "API key required", str(auth_rdz)[:300])
+missing = load("authdata/meta_missing.json")
+check("auth.missing_key_401", status("authdata/meta_missing.json") == 401
+      and missing.get("error") == "missing API key"
+      and 'www-authenticate: bearer realm="marketpulse"' in text("authdata/meta_missing.json.headers").lower(),
+      text("authdata/meta_missing.json.headers")[:200])
+bad = load("authdata/meta_bad.json")
+check("auth.bad_key_401", status("authdata/meta_bad.json") == 401 and bad.get("error") == "invalid API key"
+      and 'www-authenticate: bearer realm="marketpulse"' in text("authdata/meta_bad.json.headers").lower(),
+      str(bad))
+reader_meta = load("authdata/meta_reader.json")
+check("auth.reader_meta", status("authdata/meta_reader.json") == 200 and reader_meta.get("auth_enabled") is True
+      and reader_meta.get("actor") == "reader" and reader_meta.get("scope") == "read", str(reader_meta))
+writer_meta = load("authdata/meta_writer.json")
+check("auth.writer_meta", status("authdata/meta_writer.json") == 200
+      and writer_meta.get("actor") == "trader" and writer_meta.get("scope") == "write", str(writer_meta))
+ro_err = load("authdata/journal_reader.json")
+check("auth.read_only_403", status("authdata/journal_reader.json") == 403
+      and "API key is read-only" in ro_err.get("error", ""), str(ro_err))
+jw = load("authdata/journal_writer.json")
+check("auth.writer_journal_201", status("authdata/journal_writer.json") == 201
+      and isinstance(jw.get("entry"), dict) and jw["entry"].get("symbol") == "NIFTY", str(jw)[:200])
+tb_auth = load("authdata/tb_import.json")
+check("auth.writer_tradebook_actor", status("authdata/tb_import.json") == 200
+      and tb_auth.get("actor") == "trader" and str(tb_auth.get("import_id", "")).startswith("tb-"), str(tb_auth)[:200])
+tb_list_auth = load("authdata/tb_list.json")
+check("auth.reader_tradebook_list", status("authdata/tb_list.json") == 200
+      and any(i.get("import_id") == tb_auth.get("import_id") and i.get("actor") == "trader"
+              for i in tb_list_auth.get("imports", [])), str(tb_list_auth)[:200])
+auth_audit = text("authdata/audit.jsonl")
+check("auth.audit_actor_journal", '"action":"journal_entry_created"' in auth_audit and '"actor":"trader"' in auth_audit,
+      auth_audit[-300:])
+check("auth.audit_actor_tradebook", '"action":"tradebook_imported"' in auth_audit and '"actor":"trader"' in auth_audit,
+      auth_audit[-300:])
+combined_auth = auth_audit + text("authdata/api.log") + text("authdata/meta_reader.json") + text("authdata/journal_writer.json")
+check("auth.no_secret_leak",
+      "read-secret-0123456789" not in combined_auth and "write-secret-0123456789" not in combined_auth, "")
+check("auth.prod_requires_keys", status("authdata/fail_prod.out") not in (0, 124)
+      and "API_KEYS is required" in text("authdata/fail_prod.out"), text("authdata/fail_prod.out")[:300])
+bad_keys_out = text("authdata/fail_bad.out")
+check("auth.malformed_keys_fail_closed", status("authdata/fail_bad.out") not in (0, 124)
+      and "secret must be at least" in bad_keys_out and "reader:read:short" not in bad_keys_out, bad_keys_out[:300])
 
 print(f"\n{passes} passed, {len(fails)} failed")
 if fails:

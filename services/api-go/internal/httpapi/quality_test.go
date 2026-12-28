@@ -249,7 +249,10 @@ func TestQualityHolidaysFileRemovesSessions(t *testing.T) {
 	}
 	cfg := config.Config{Env: "test", Version: "test", DataDir: dir}
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	s := New(cfg, log, audit.New(&bytes.Buffer{}), nil)
+	s, err := New(cfg, log, audit.New(&bytes.Buffer{}), nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	h := s.Handler()
 
 	csv := `ts,open,high,low,close,volume

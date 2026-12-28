@@ -23,6 +23,9 @@ type Config struct {
 	EngineBin string
 	// EngineTimeout bounds one engine call (env: ENGINE_TIMEOUT, Go duration, default 10s).
 	EngineTimeout time.Duration
+	// APIKeys configures API-key authentication for /api/* (env: API_KEYS).
+	// Comma-separated actor:scope:secret entries; empty disables auth outside production.
+	APIKeys string
 }
 
 func Load() Config {
@@ -34,6 +37,7 @@ func Load() Config {
 		DataDir:       getenv("DATA_DIR", "data"),
 		EngineBin:     getenv("ENGINE_BIN", ""),
 		EngineTimeout: getenvDuration("ENGINE_TIMEOUT", 10*time.Second),
+		APIKeys:       getenv("API_KEYS", ""),
 	}
 }
 

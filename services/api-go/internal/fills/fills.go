@@ -547,9 +547,23 @@ const maxImportSuffix = 1000
 // ImportCSV parses a tradebook CSV, stores the normalized import and returns
 // it. source and fileName are optional provenance labels.
 func (s *Service) ImportCSV(r io.Reader, source, fileName string) (Import, error) {
+	return s.importCSV(r, source, fileName, s.Actor)
+}
+
+// ImportCSVWithActor is ImportCSV with an explicit actor recorded on the
+// stored import. An empty actor falls back to the service default.
+func (s *Service) ImportCSVWithActor(r io.Reader, source, fileName, actor string) (Import, error) {
+	return s.importCSV(r, source, fileName, actor)
+}
+
+func (s *Service) importCSV(r io.Reader, source, fileName, actor string) (Import, error) {
 	fills, rows, dupes, err := parseTradebook(r)
 	if err != nil {
 		return Import{}, err
+	}
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = s.Actor
 	}
 	source = strings.TrimSpace(source)
 	fileName = strings.TrimSpace(fileName)
@@ -597,7 +611,7 @@ func (s *Service) ImportCSV(r io.Reader, source, fileName string) (Import, error
 	imp := Import{
 		ImportID:        base,
 		ImportedAt:      now.Format(time.RFC3339),
-		Actor:           s.Actor,
+		Actor:           actor,
 		Source:          source,
 		FileName:        fileName,
 		Rows:            rows,

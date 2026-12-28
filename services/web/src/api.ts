@@ -38,11 +38,12 @@ import type {
   WalkForwardResponse,
   WalkForwardSpec,
 } from "./types";
+import { authHeaders, readApiKey } from "./lib/apiKey";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, init);
+    res = await fetch(path, { ...init, headers: authHeaders(init?.headers) });
   } catch {
     throw new Error("API unreachable — is the Go API running?");
   }
@@ -300,4 +301,53 @@ export type RunExportFormat = "json" | "csv" | "equity";
 /** Direct download URL for a persisted run (served with Content-Disposition: attachment). */
 export function runExportUrl(id: string, format: RunExportFormat): string {
   return `/api/v1/backtests/${encodeURIComponent(id)}/export?format=${format}`;
+}
+
+function exportFilename(res: Response, id: string, format: RunExportFormat): string {
+  const cd = res.headers.get("Content-Disposition") ?? "";
+  const match = /filename="?([^";]+)"?/i.exec(cd);
+  if (match && match[1]) return match[1];
+  if (format === "json") return `run-${id}.json`;
+  if (format === "equity") return `run-${id}-equity.csv`;
+  return `run-${id}-trades.csv`;
+}
+
+/**
+ * Download a run export with the stored API key attached. Direct anchor
+ * downloads cannot send Authorization headers, so authenticated deployments
+ * fetch the blob and trigger a temporary download link instead.
+ */
+export async function downloadRunExport(
+  id: string,
+  format: RunExportFormat,
+  token?: string,
+): Promise<void> {
+  const url = runExportUrl(id, format);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: authHeaders(undefined, token === undefined ? readApiKey() : token),
+    });
+  } catch {
+    throw new Error("API unreachable — is the Go API running?");
+  }
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = JSON.parse(await res.text()) as { error?: unknown };
+      if (data && data.error != null) msg = String(data.error);
+    } catch {
+      // keep HTTP status fallback
+    }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = exportFilename(res, id, format);
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(objectUrl);
 }

@@ -109,7 +109,7 @@ func (s *Server) handleWalkForward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "walkforward_run",
 		Subject: "ema_cross",
 		Detail: fmt.Sprintf("symbol=%s bars=%d windows=%d candidates=%d oos_trades=%d oos_return=%.2f%%",

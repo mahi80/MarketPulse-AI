@@ -1,5 +1,6 @@
+import { useState } from "react";
 import type { ReactNode } from "react";
-import { runExportUrl } from "../api";
+import { downloadRunExport, errorMessage, runExportUrl } from "../api";
 import { fmtNum, fmtSignedPct, fmtTs, inr } from "../format";
 import type { CostBreakdown, CostOverrides, Report } from "../types";
 import { EquityChart } from "./EquityChart";
@@ -89,6 +90,7 @@ interface Props {
 }
 
 export function RunDetail({ report, subtitle, runId, fingerprint }: Props) {
+  const [exportError, setExportError] = useState<string | null>(null);
   const retTone = report.total_return_pct >= 0 ? "up" : "down";
   const wins = report.trades.filter((t) => t.net_pnl > 0).length;
   const losses = report.trades.length - wins;
@@ -107,18 +109,49 @@ export function RunDetail({ report, subtitle, runId, fingerprint }: Props) {
         {runId ? (
           <div className="export-row">
             <span className="journal-k">Download</span>
-            <a className="btn ghost small" href={runExportUrl(runId, "json")} download>
+            <button
+              className="btn ghost small"
+              type="button"
+              data-export-url={runExportUrl(runId, "json")}
+              onClick={() => {
+                setExportError(null);
+                void downloadRunExport(runId!, "json").catch((err) =>
+                  setExportError(errorMessage(err)),
+                );
+              }}
+            >
               Run JSON
-            </a>
-            <a className="btn ghost small" href={runExportUrl(runId, "csv")} download>
+            </button>
+            <button
+              className="btn ghost small"
+              type="button"
+              data-export-url={runExportUrl(runId, "csv")}
+              onClick={() => {
+                setExportError(null);
+                void downloadRunExport(runId!, "csv").catch((err) =>
+                  setExportError(errorMessage(err)),
+                );
+              }}
+            >
               Trades CSV
-            </a>
-            <a className="btn ghost small" href={runExportUrl(runId, "equity")} download>
+            </button>
+            <button
+              className="btn ghost small"
+              type="button"
+              data-export-url={runExportUrl(runId, "equity")}
+              onClick={() => {
+                setExportError(null);
+                void downloadRunExport(runId!, "equity").catch((err) =>
+                  setExportError(errorMessage(err)),
+                );
+              }}
+            >
               Equity CSV
-            </a>
+            </button>
           </div>
         ) : null}
       </div>
+      {exportError ? <div className="alert error">{exportError}</div> : null}
       <div className="stat-grid">
         <Stat label="Final equity" value={inr(report.final_equity)} tone={retTone} />
         <Stat

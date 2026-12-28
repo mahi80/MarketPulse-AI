@@ -108,6 +108,7 @@ func (s *Server) handleReviewCreate(w http.ResponseWriter, r *http.Request) {
 		Hypothesis: req.Hypothesis,
 		Lesson:     req.Lesson,
 		Tags:       req.Tags,
+		Actor:      actorFor(r),
 	}, reviews.Evidence{
 		Symbol: run.Symbol,
 		Run: reviews.RunMeta{
@@ -137,7 +138,7 @@ func (s *Server) handleReviewCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "review_created",
 		Subject: rev.ID,
 		Detail: fmt.Sprintf("run=%s import=%s symbol=%s matched=%d charges=%t net_diff=%.2f digest=%s",
@@ -181,7 +182,7 @@ func (s *Server) handleReviewUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "review_updated",
 		Subject: rev.ID,
 		Detail: fmt.Sprintf("run=%s import=%s revision=%d lesson=%t tags=%d",
@@ -197,7 +198,7 @@ func (s *Server) handleReviewDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "review_deleted",
 		Subject: id,
 		Detail:  fmt.Sprintf("id=%s", id),

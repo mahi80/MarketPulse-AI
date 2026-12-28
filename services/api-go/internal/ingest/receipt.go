@@ -59,7 +59,7 @@ const maxReceiptSuffix = 10000
 // ingestions/ and sets rep.ReceiptID. The receipt file is reserved with an
 // exclusive create so concurrent writers can never overwrite each other. With
 // no dataDir only the id is derived.
-func (s *Service) writeReceipt(m Manifest, files map[string][]byte, rep *Report) (string, error) {
+func (s *Service) writeReceipt(m Manifest, files map[string][]byte, rep *Report, actor string) (string, error) {
 	now := s.now().UTC()
 	enc, err := json.Marshal(m)
 	if err != nil {
@@ -91,7 +91,7 @@ func (s *Service) writeReceipt(m Manifest, files map[string][]byte, rep *Report)
 		rec := Receipt{
 			ReceiptID:  id,
 			IngestedAt: now.Format(time.RFC3339),
-			Actor:      s.Actor,
+			Actor:      actor,
 			Manifest:   m,
 			Report:     *rep,
 		}
