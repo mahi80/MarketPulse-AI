@@ -3,6 +3,8 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,13 +32,49 @@ func findPGBinary(t *testing.T, name string) string {
 	return ""
 }
 
+// tempIntegrationDSN creates a fresh database for the backup round trip so the
+// dump/restore never touches tables created by concurrent integration tests.
+func tempIntegrationDSN(t *testing.T) string {
+	t.Helper()
+	raw := os.Getenv("TEST_DATABASE_URL")
+	if raw == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL backup integration test")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		t.Fatalf("TEST_DATABASE_URL must be a postgres:// URL: %v", err)
+	}
+	admin, err := sql.Open("pgx", raw)
+	if err != nil {
+		t.Fatalf("open admin: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := admin.PingContext(ctx); err != nil {
+		_ = admin.Close()
+		t.Fatalf("ping admin: %v", err)
+	}
+	name := fmt.Sprintf("mp_backup_it_%d_%d", os.Getpid(), time.Now().UnixNano())
+	if _, err := admin.ExecContext(ctx, `CREATE DATABASE `+name); err != nil {
+		_ = admin.Close()
+		t.Fatalf("create temp database: %v", err)
+	}
+	t.Cleanup(func() {
+		dropCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = admin.ExecContext(dropCtx,
+			`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, name)
+		_, _ = admin.ExecContext(dropCtx, `DROP DATABASE IF EXISTS `+name)
+		_ = admin.Close()
+	})
+	u.Path = "/" + name
+	return u.String()
+}
+
 // TestIntegrationPostgresDumpRestoreRoundTrip requires TEST_DATABASE_URL to a
 // disposable database (it creates and drops a dedicated test table).
 func TestIntegrationPostgresDumpRestoreRoundTrip(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL backup integration test")
-	}
+	dsn := tempIntegrationDSN(t)
 	dumpBin := findPGBinary(t, "pg_dump")
 	restoreBin := findPGBinary(t, "pg_restore")
 	db, err := sql.Open("pgx", dsn)
