@@ -282,6 +282,10 @@ json.dump({"run_id": sys.argv[2], "import_id": sys.argv[3]}, open(sys.argv[1], "
 PY
 post /api/v1/reconcile req_reconcile.json res_reconcile.json
 
+# 6c) regime attribution for run 1 (re-runs the regime classifier on the stored bars)
+get "/api/v1/backtests/$RUN1/attribution" run1_attribution.json
+get "/api/v1/backtests/does-not-exist/attribution" attr_missing.json
+
 # 7) assertions
 python3 - "$DATA" <<'PY'
 import json, os, sys
@@ -564,6 +568,62 @@ check("tb.reconcile_totals", close(tbrep["total_expected_gross"], tb_exp_gross)
 audit_tb = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
 check("tb.audit", '"action":"tradebook_imported"' in audit_tb and tbimp["import_id"] in audit_tb
       and '"action":"fills_reconciled"' in audit_tb and tb_run["id"] in audit_tb)
+
+# regime attribution for run 1
+att = load("run1_attribution.json")
+att_tr = tb_run["report"]["trades"]
+att_wins = sum(1 for t in att_tr if t["net_pnl"] > 0)
+att_losses = sum(1 for t in att_tr if t["net_pnl"] < 0)
+att_be = len(att_tr) - att_wins - att_losses
+check("attr.status", status("run1_attribution.json") == 200 and att.get("version") == "attribution-v1"
+      and att.get("run_id") == tb_run["id"] and att.get("symbol") == "SIMNIFTY"
+      and att.get("strategy") == "ema_cross" and att.get("regime_version") == "regime-v1"
+      and att.get("inputs_fingerprint") == tb_run.get("inputs_fingerprint"), str(att)[:300])
+check("attr.trades", att.get("trades") == len(att_tr) and att.get("attributed") == len(att_tr)
+      and att.get("wins") == att_wins and att.get("losses") == att_losses and att.get("breakeven") == att_be
+      and close(att.get("win_rate", -1), att_wins / len(att_tr))
+      and close(att.get("net_pnl", 0), sum(t["net_pnl"] for t in att_tr), 1e-3)
+      and close(att.get("costs", 0), sum(t["costs"] for t in att_tr), 1e-3), str(att)[:300])
+att_rows = att.get("trade_attribution", [])
+check("attr.strictly_before_entry", len(att_rows) == len(att_tr)
+      and all(r.get("attributed") is True and 0 < r.get("regime_ts", 0) < r.get("entry_ts", 0)
+              and r.get("trend") and r.get("volatility") and r.get("participation") and r.get("event") for r in att_rows),
+      str(att_rows[:1])[:250])
+cs = att.get("current_states", {})
+check("attr.current_states", all(isinstance(cs.get(k), str) and cs.get(k) for k in ("trend", "volatility", "participation", "event"))
+      and att.get("regime_as_of_ts", 0) > 0 and att.get("bars") == tb_run.get("bars"), str(cs)[:200])
+dims = att.get("dimensions", [])
+dim_names = [d["name"] for d in dims]
+def att_dim_ok(d):
+    bs = d["buckets"]
+    states = [b["state"] for b in bs]
+    return (states == sorted(states)
+            and sum(b["trades"] for b in bs) == att["attributed"]
+            and close(sum(b["share"] for b in bs), 1.0, 1e-9)
+            and all((b["trades"] < 10) == (b["sample_tier"] == "insufficient") for b in bs)
+            and all((10 <= b["trades"] < 30) == (b["sample_tier"] == "small") for b in bs)
+            and all((b["trades"] >= 30) == (b["sample_tier"] == "adequate") for b in bs)
+            and all(b.get("win_rate_ci", {}).get("method") == "wilson" for b in bs))
+check("attr.dimensions", dim_names == ["trend", "volatility", "participation", "event"] and all(att_dim_ok(d) for d in dims),
+      str(dim_names)[:200])
+att_th = att.get("thresholds", {})
+check("attr.thresholds", att_th.get("insufficient_below") == 10 and att_th.get("small_below") == 30
+      and att_th.get("confidence_level") == 0.95, str(att_th))
+att_ci = att.get("win_rate_ci") or {}
+att_nci = att.get("net_pnl_ci") or {}
+check("attr.intervals", att_ci.get("method") == "wilson" and att_ci.get("confidence") == 0.95
+      and 0 <= att_ci.get("low", -1) <= att_ci.get("high", 2) <= 1
+      and att_nci.get("method") == "normal" and att_nci.get("low", 1) <= att_nci.get("high", -1), str(att_ci)[:200])
+has_insuff = any(b["sample_tier"] == "insufficient" for d in dims for b in d["buckets"])
+warn_insuff = any("insufficient sample" in w for w in att.get("warnings", []))
+check("attr.sample_warnings", (not has_insuff) or warn_insuff, str(att.get("warnings"))[:250])
+att_ds = att.get("dataset") or {}
+check("attr.provenance", len(att.get("assumptions", [])) >= 5 and len(att.get("limitations", [])) >= 4
+      and isinstance(att.get("warnings"), list) and att_ds.get("symbol") == "SIMNIFTY", str(att_ds)[:200])
+check("attr.missing_run_404", status("attr_missing.json") == 404)
+audit_att = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
+check("attr.audit", '"action":"attribution_evaluated"' in audit_att and tb_run["id"] in audit_att
+      and "regime=regime-v1" in audit_att and "version=attribution-v1" in audit_att)
 
 # walk-forward
 wfr = load("res_wf.json")
