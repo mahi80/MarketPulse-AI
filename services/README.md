@@ -19,7 +19,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs 
 | Rust engine | `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked --all-targets` |
 | Go API | `gofmt -l .`, `go vet ./...`, `go test -race ./...` |
 | Web SPA | `npx tsc --noEmit`, `npm test` (vitest, `src/**/*.test.{ts,tsx}`), `npm run build` |
-| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
+| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
 
 Run the smoke test locally from the repo root with `bash scripts/smoke-backtest-v2.sh` (uses port `18100`; override with `SMOKE_PORT`).
 
@@ -202,6 +202,7 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `GET /api/v1/backtests` | List persisted run summaries, newest first |
 | `GET /api/v1/backtests/{id}` | Full persisted run (request params + report) |
 | `GET /api/v1/backtests/{id}/export?format=json\|csv\|equity` | Download a persisted run as an attachment (`Content-Disposition`): `json` (default) = full run incl. strategy/config/report; `csv` = trade log (`trade_no, entry_ts, entry_time_ist, entry_price, exit_ts, exit_time_ist, exit_price, qty, gross_pnl, costs, net_pnl`); `equity` = equity curve (`ts, time_ist, equity`). IST columns use fixed +05:30. Unknown format → `400` |
+| `GET /api/v1/backtests/{id}/attribution` | Regime attribution and review (`attribution-v1`) for a saved symbol-based run: reloads the symbol's stored bars, re-runs the regime classifier over that series and maps each trade to the most recent stabilized timeline point with `ts` strictly before its `entry_ts` (no look-ahead). Returns run/symbol/strategy/fingerprint, overall `trades`/`attributed`/`wins`/`losses`/`breakeven`, `win_rate` + 95% Wilson `win_rate_ci`, `gross_pnl`/`net_pnl`/`costs`/`avg_net_pnl` + 95% normal `net_pnl_ci`, bar/dataset provenance, `regime_version`/`regime_as_of_ts`/`current_states`, `dimensions` (`trend`, `volatility`, `participation`, `event`) with per-state `buckets` (`trades`, `wins`, `losses`, `breakeven`, `win_rate`, `win_rate_ci`, `gross_pnl`, `net_pnl`, `costs`, `avg_net_pnl`, `net_pnl_ci`, `share`, `sample_tier` `insufficient` <10 / `small` 10–29 / `adequate` ≥30), per-trade `trade_attribution`, `thresholds`, `warnings`, `assumptions`, `limitations`; `400` invalid id / run without report or symbol · `404` run or stored bars not found · `422` engine rejected · `502` engine failure · `503` regime engine not configured · `504` engine timeout; audited as `attribution_evaluated` |
 | `POST /api/v1/regime` | Classify the regime vector for a stored `symbol` or inline `bars` (optional `config`: `min_dwell_bars`, `confidence_threshold`, `exchange`) and select a playbook; returns `{"symbol","report","playbook"}`; audited as `regime_evaluated` |
 | `GET /api/v1/playbooks` | Playbook registry (`registry_version` `pb-2026.12-v1` + entries) |
 | `POST /api/v1/walkforward` | Rolling walk-forward validation (`walkforward-v2`) for `ema_cross` from inline `bars` **or** a stored `symbol`: `config` (`qty` required, plus equity/slippage/segment/exchange/commodity_class/cost_schedule/cost_overrides/max_participation_pct; `contract` rejected) + `walkforward` (`train_bars`, `test_bars`, optional `fast_grid`/`slow_grid`); returns `{"symbol","report"}`; audited as `walkforward_run` |
@@ -376,6 +377,47 @@ Broker tradebook import and fill reconciliation (`internal/fills`, Evidence Loop
   diff). Note: the "backtest expects trades on the same side/order as the broker
   fills" pairing is positional — a skipped trade shifts every later pair, which surfaces
   as large `entry_ts_diff` values and unmatched counts.
+
+Regime attribution and review (`internal/attribution`, `attribution-v1`):
+
+- `GET /api/v1/backtests/{id}/attribution` reviews a saved symbol-based run against the
+  market regime. The API reloads the symbol's stored bars, re-runs the regime classifier
+  (`engine-rs`, `regime-v1`) over that series, and joins each trade with the market
+  context that was knowable before entry. Explanatory only: observational context, never
+  a forecast, recommendation or order.
+- No look-ahead rule: a trade is attributed to the most recent stabilized timeline point
+  whose `ts` is strictly less than the trade's `entry_ts` (the backtest evaluates signals
+  at a bar close and fills at the next bar's open, so the entry bar's regime is not yet
+  observable). Trades entering at or before the first timeline point stay unattributed
+  (`attributed: false`, all state strings `unknown`) and are counted in a warning.
+  Trades after the last point use that last point — it closed before the fill.
+- Outcomes: a win is `net_pnl > 0`, a loss is `net_pnl < 0`, break-even (`net_pnl == 0`)
+  is counted separately and is not a win; `win_rate = wins / trades`. P&L and costs are
+  the run's modelled values.
+- Uncertainty: `win_rate_ci` is a two-sided 95% Wilson score interval clamped to 0..1;
+  `net_pnl_ci` is mean ± 1.96 standard errors using the sample standard deviation (needs
+  at least 2 trades, so a 1-trade bucket has `win_rate_ci` but no `net_pnl_ci`). Sample
+  tiers per bucket: `insufficient` (<10 trades), `small` (10–29), `adequate` (≥30). The
+  conventions are echoed in `thresholds` (`insufficient_below` 10, `small_below` 30,
+  `confidence_level` 0.95) and describe precision only, never tradability.
+- Dimensions: `trend`, `volatility`, `participation` and `event` in that fixed order with
+  buckets sorted by state name; `share = bucket trades / attributed trades` (0 when
+  nothing was attributed). Counts are per dimension, so a trade appears in one bucket of
+  each dimension.
+- `trade_attribution` lists every trade in run order: `index`, `entry_ts`, `exit_ts`,
+  `qty`, `gross_pnl`, `costs`, `net_pnl`, `win`, `attributed`, `regime_ts` (timeline
+  point used) and the four state strings.
+- Warnings: no trades; empty timeline; trades opened before the first regime bar; stored
+  bars differing from the run's bar count (attribution still uses the current stored
+  series); insufficient/small-sample bucket counts (e.g. `3 of 8 regime buckets have
+  fewer than 10 trades (insufficient sample); treat them as anecdotal`).
+- Evidence card: every report carries five `assumptions` (strictly-before attribution,
+  win/break-even definition, interval methods, sample tiers, observational not causal)
+  and four `limitations` (classifier-version replay sensitivity, symbol-only context,
+  wide small-sample intervals, modelled P&L vs broker fills), plus bar range and dataset
+  provenance (`bars`, `bars_first_ts`, `bars_last_ts`, `dataset`). Audited as
+  `attribution_evaluated` (subject run id, detail with symbol, trades, attributed,
+  bucket count, regime version and attribution version).
 
 Instrument master (`internal/instruments`, seed `instruments-2026.12-v2`):
 
@@ -632,6 +674,17 @@ curl -s -X POST http://localhost:8080/api/v1/reconcile -H 'Content-Type: applica
   -d '{"run_id":"<saved run id>","import_id":"tb-20260427T160000Z-1a2b3c4d"}'
 # {"version":"reconcile-v1","symbol":"RELIANCE","expected_trades":1,"actual_trades":1,"matched":1,
 #  "pairs":[{"entry_diff":1,"exit_diff":-0.25,"entry_diff_bps":...,"gross_diff":...,...}],"warnings":[...],"assumptions":[...]}
+
+# 13) regime attribution and review for a saved symbol-based run (re-runs the classifier
+#     on the stored bars; each trade uses the regime point strictly before its entry)
+curl -s http://localhost:8080/api/v1/backtests/<saved run id>/attribution
+# {"version":"attribution-v1","symbol":"RELIANCE","trades":24,"attributed":24,"wins":11,"losses":13,
+#  "win_rate":0.4583,"win_rate_ci":{"low":0.278,"high":0.651,"confidence":0.95,"method":"wilson"},...,
+#  "dimensions":[{"name":"trend","buckets":[{"state":"trend-up","trades":9,"win_rate":0.4444,
+#    "win_rate_ci":{"method":"wilson",...},"net_pnl_ci":{"method":"normal",...},"share":0.375,
+#    "sample_tier":"insufficient"}]},...],
+#  "thresholds":{"insufficient_below":10,"small_below":30,"confidence_level":0.95},
+#  "warnings":["...insufficient sample..."],"assumptions":[...],"limitations":[...]}
 ```
 
 Status codes on `POST /api/v1/backtests`, `POST /api/v1/regime`,
@@ -640,6 +693,9 @@ validation error (including unknown symbol and the walk-forward workload guard) 
 `422` engine rejected request · `502` engine process failure · `503` engine not
 configured · `504` engine timeout. Walk-forward rejects requests whose `windows ×
 candidates × window bars` exceeds 50,000,000 so a single call cannot pin the sidecar.
+`GET /api/v1/backtests/{id}/attribution` maps the same engine errors (`422` / `502` /
+`503` / `504`) and adds `400` for an invalid id or a run without a symbol, `404` when
+the run or its stored bars are missing.
 
 ## web (React + Vite + TypeScript)
 
