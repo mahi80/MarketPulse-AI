@@ -19,8 +19,8 @@ Library crate `mp-engine` + sidecar binary `mp-engine` (`src/main.rs`):
 | `calendar` | NSE/BSE sessions, pre-open, weekly (NSE Tue / BSE Thu) & monthly expiries, holiday rollback |
 | `indicators` | SMA, EMA (SMA-seeded), RSI (Wilder), VWAP, MACD, True Range, ATR (Wilder), Bollinger Bands (population σ); golden-tested in `tests/indicators_golden.rs` against an independent JS reference (`tests/golden/indicators.json`) |
 | `greeks` | Black-Scholes-Merton price + delta/gamma/vega/theta/rho, implied volatility (Newton + bisection) |
-| `costs` | Indian F&O cost model: brokerage, STT, exchange txn, stamp duty, SEBI fee, GST |
-| `backtest` | Event-driven bar backtester: next-open execution (no look-ahead), adverse slippage, full cost model, trade log, equity curve, max drawdown |
+| `costs` | Indian F&O cost model: brokerage, STT, exchange txn, stamp duty, SEBI fee, GST (worked examples and rate caveats in [`architecture/BACKTEST_SPECIFICATION.md`](../architecture/BACKTEST_SPECIFICATION.md) §3) |
+| `backtest` | Event-driven bar backtester: next-open execution (no look-ahead), adverse slippage, full cost model, trade log, equity curve, max drawdown (semantics, assumptions and gaps in [`architecture/BACKTEST_SPECIFICATION.md`](../architecture/BACKTEST_SPECIFICATION.md)) |
 | `regime` | Deterministic market-regime classifier (`regime-v1`): trend, volatility, participation, expiry-proximity dimensions with confidence, evidence, hysteresis (min dwell) and a timeline |
 | `walkforward` | Rolling-origin walk-forward harness (`walkforward-v1`): picks the best EMA `(fast, slow)` per training window by post-cost equity, scores it once on the next untouched test slice, stitches OOS curves and compares against full-series buy & hold |
 | `payoff` | Options strategy payoff (`payoff-v1`): expiry payoff grid, net premium, max profit/loss with unboundedness, breakevens, optional BSM Greeks and spot × IV scenario matrix |

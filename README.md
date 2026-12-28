@@ -436,6 +436,7 @@ Existing market research, financial product, suitability, agentic and technical 
 Supporting architecture, planning and research documents:
 
 - [Adaptive Regime Engine](architecture/ADAPTIVE_REGIME_ENGINE.md) — bounded auto-evolution: real-time regime→playbook adaptation and a gated offline learning loop.
+- [Backtest Specification](architecture/BACKTEST_SPECIFICATION.md) — execution model, Indian F&O costs/taxes, slippage, liquidity, lot-size/expiry/corporate-action policies and gaps.
 - [Technical Blueprint](architecture/TECHNICAL_BLUEPRINT.md)
 - [Agentic System Architecture](architecture/AGENTIC_SYSTEM_ARCHITECTURE.md)
 - [Macro–Micro Adaptive Intelligence Engine](architecture/MACRO_MICRO_ADAPTIVE_INTELLIGENCE_ENGINE.md)
