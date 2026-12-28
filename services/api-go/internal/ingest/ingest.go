@@ -235,47 +235,70 @@ func (s *Service) Run(req Request) (*Report, error) {
 		Entitlement: m.Entitlement,
 		AsOf:        m.AsOf,
 	}
-	var snaps []bars.Snapshot
-	if !req.DryRun {
-		snaps, err = s.store.SnapshotSymbols(symbols)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrStore, err)
-		}
-	}
-	applied := 0
-	for _, sym := range symbols {
-		rows := incoming[sym]
-		sort.Slice(rows, func(i, j int) bool { return rows[i].Ts < rows[j].Ts })
-		var sr SymbolReport
-		if req.DryRun {
-			sr, err = planSymbol(s.store, sym, rows)
-		} else {
-			sr, err = applySymbol(s.store, sym, rows, metaIn)
-		}
-		if err != nil {
-			// Include the symbol being attempted: applySymbol can fail after
-			// rewriting its CSV but before its metadata sidecar lands.
-			if !req.DryRun && applied < len(snaps) {
-				_ = s.store.RestoreSnapshots(snaps[:applied+1])
+	if req.DryRun {
+		// Hold the store transaction while planning too so the plan is measured
+		// against one stable snapshot and direct bar imports cannot interleave.
+		if err := s.store.WithTransaction(func(tx *bars.Tx) error {
+			for _, sym := range symbols {
+				rows := incoming[sym]
+				sort.Slice(rows, func(i, j int) bool { return rows[i].Ts < rows[j].Ts })
+				sr, err := planSymbol(tx, sym, rows)
+				if err != nil {
+					return err
+				}
+				rep.Inserted += sr.Inserted
+				rep.Updated += sr.Updated
+				rep.Unchanged += sr.Unchanged
+				rep.Symbols = append(rep.Symbols, sr)
 			}
+			return nil
+		}); err != nil {
 			return nil, err
 		}
-		if !req.DryRun {
-			applied++
-		}
-		rep.Inserted += sr.Inserted
-		rep.Updated += sr.Updated
-		rep.Unchanged += sr.Unchanged
-		rep.Symbols = append(rep.Symbols, sr)
-	}
-
-	if !req.DryRun {
-		id, err := s.writeReceipt(m, files, rep, actor)
-		if err != nil {
-			_ = s.store.RestoreSnapshots(snaps)
+	} else {
+		// Snapshot, apply, receipt write and any rollback all run inside one
+		// store transaction, so a concurrent direct import cannot interleave
+		// between snapshot and rollback and then be overwritten.
+		if err := s.store.WithTransaction(func(tx *bars.Tx) error {
+			snaps, err := tx.SnapshotSymbols(symbols)
+			if err != nil {
+				return fmt.Errorf("%w: %v", ErrStore, err)
+			}
+			applied := 0
+			for _, sym := range symbols {
+				rows := incoming[sym]
+				sort.Slice(rows, func(i, j int) bool { return rows[i].Ts < rows[j].Ts })
+				sr, err := applySymbol(tx, sym, rows, metaIn)
+				if err != nil {
+					// Include the symbol being attempted: applySymbol can fail after
+					// rewriting its CSV but before its metadata sidecar lands.
+					var rbErr error
+					if applied < len(snaps) {
+						rbErr = tx.RestoreSnapshots(snaps[:applied+1])
+					}
+					if rbErr != nil {
+						return fmt.Errorf("%w (rollback also failed: %v)", err, rbErr)
+					}
+					return err
+				}
+				applied++
+				rep.Inserted += sr.Inserted
+				rep.Updated += sr.Updated
+				rep.Unchanged += sr.Unchanged
+				rep.Symbols = append(rep.Symbols, sr)
+			}
+			id, err := s.writeReceipt(m, files, rep, actor)
+			if err != nil {
+				if rbErr := tx.RestoreSnapshots(snaps); rbErr != nil {
+					return fmt.Errorf("%w (rollback also failed: %v)", err, rbErr)
+				}
+				return err
+			}
+			rep.ReceiptID = id
+			return nil
+		}); err != nil {
 			return nil, err
 		}
-		rep.ReceiptID = id
 	}
 	if s.audit != nil {
 		action := "dataset_ingested"
@@ -358,14 +381,14 @@ func checkUniqueTs(name string, bs []engine.Bar) error {
 }
 
 // planSymbol computes what applying rows to symbol would do without writing.
-func planSymbol(store *bars.Store, symbol string, incoming []engine.Bar) (SymbolReport, error) {
-	existing, err := store.Load(symbol)
+func planSymbol(tx *bars.Tx, symbol string, incoming []engine.Bar) (SymbolReport, error) {
+	existing, err := tx.Load(symbol)
 	if err != nil && !errors.Is(err, bars.ErrNotFound) {
 		return SymbolReport{}, fmt.Errorf("%w: %v", ErrStore, err)
 	}
 	// Apply reads the provenance sidecar before writing; dry run must surface
 	// a corrupt sidecar too instead of predicting a success that apply fails.
-	if _, err := store.Meta(symbol); err != nil && !errors.Is(err, bars.ErrNotFound) {
+	if _, err := tx.Meta(symbol); err != nil && !errors.Is(err, bars.ErrNotFound) {
 		return SymbolReport{}, fmt.Errorf("%w: %v", ErrStore, err)
 	}
 	byTs := make(map[int64]engine.Bar, len(existing))
@@ -404,13 +427,13 @@ func planSymbol(store *bars.Store, symbol string, incoming []engine.Bar) (Symbol
 
 // applySymbol writes rows through the bar store (canonical CSV + provenance
 // metadata + fingerprint) and reports the store's merged counts.
-func applySymbol(store *bars.Store, symbol string, incoming []engine.Bar, metaIn bars.MetaInput) (SymbolReport, error) {
+func applySymbol(tx *bars.Tx, symbol string, incoming []engine.Bar, metaIn bars.MetaInput) (SymbolReport, error) {
 	var buf bytes.Buffer
 	buf.WriteString("ts,open,high,low,close,volume\n")
 	for _, b := range incoming {
 		fmt.Fprintf(&buf, "%d,%s,%s,%s,%s,%s\n", b.Ts, f64(b.Open), f64(b.High), f64(b.Low), f64(b.Close), f64(b.Volume))
 	}
-	res, err := store.ImportCSVWithMeta(symbol, &buf, metaIn)
+	res, err := tx.ImportCSVWithMeta(symbol, &buf, metaIn)
 	if err != nil {
 		if errors.Is(err, bars.ErrInvalidMeta) || errors.Is(err, bars.ErrInvalidSymbol) {
 			return SymbolReport{}, fmt.Errorf("%w: %v", ErrInvalidManifest, err)
