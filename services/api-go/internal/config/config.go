@@ -26,6 +26,18 @@ type Config struct {
 	// APIKeys configures API-key authentication for /api/* (env: API_KEYS).
 	// Comma-separated actor:scope:secret entries; empty disables auth outside production.
 	APIKeys string
+	// TrustedProxies is an optional comma-separated list of reverse-proxy IPs or
+	// CIDRs whose X-Forwarded-For header is trusted for client source resolution
+	// (env: TRUSTED_PROXIES). Empty ignores forwarded headers.
+	TrustedProxies string
+	// AllowMultiTenant enables creating more than one workspace and using the
+	// PostgreSQL tenant-scoped account/assistant APIs. When false (default) the
+	// deployment is fail-closed single-tenant: self-service registration stops
+	// once the sole workspace exists and additional workspace creation is
+	// rejected. File-backed research stores are only exposed in single-tenant
+	// mode; with AllowMultiTenant=true those endpoints fail closed with 503
+	// because files do not carry a tenant_id (env: ALLOW_MULTI_TENANT, default false).
+	AllowMultiTenant bool
 	// DatabaseURL enables PostgreSQL-backed accounts and the assistant store
 	// (env: DATABASE_URL, e.g. postgres://user:pass@host:5432/db?sslmode=disable).
 	// Empty disables /api/v1/account/* and /api/v1/assistant/* with 503.
@@ -62,6 +74,8 @@ func Load() Config {
 		EngineBin:         getenv("ENGINE_BIN", ""),
 		EngineTimeout:     getenvDuration("ENGINE_TIMEOUT", 10*time.Second),
 		APIKeys:           getenv("API_KEYS", ""),
+		TrustedProxies:    getenv("TRUSTED_PROXIES", ""),
+		AllowMultiTenant:  getenvBool("ALLOW_MULTI_TENANT", false),
 		DatabaseURL:       getenv("DATABASE_URL", ""),
 		OllamaURL:         getenv("OLLAMA_URL", ""),
 		OllamaModel:       getenv("OLLAMA_MODEL", "qwen2.5:7b"),
@@ -78,6 +92,21 @@ func getenv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func getenvBool(key string, fallback bool) bool {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return fallback
+	}
+	switch raw {
+	case "1", "true", "TRUE", "True", "yes", "YES", "on", "ON":
+		return true
+	case "0", "false", "FALSE", "False", "no", "NO", "off", "OFF":
+		return false
+	default:
+		return fallback
+	}
 }
 
 func getenvDuration(key string, fallback time.Duration) time.Duration {

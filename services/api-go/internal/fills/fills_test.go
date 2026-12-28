@@ -389,3 +389,128 @@ func TestImportSuffixesSortNumerically(t *testing.T) {
 		}
 	}
 }
+
+func TestImportListingValidatesEntriesAndReportsCorruption(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tradebooks")
+	svc := New(dir, "api")
+	svc.now = fixedClock(time.Date(2026, 4, 27, 16, 0, 0, 0, time.UTC))
+	imp, err := svc.ImportCSV(strings.NewReader(zerodhaCSV), "zerodha", "book.csv")
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	validPath := filepath.Join(dir, imp.ImportID+".json")
+	validRaw, err := os.ReadFile(validPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reset := func() {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+		if err := os.WriteFile(validPath, validRaw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name  string
+		setup func(t *testing.T)
+		want  string
+	}{
+		{"invalid filename", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, "not-an-id.json"), []byte("{}"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "not-an-id.json"},
+		{"empty json", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, imp.ImportID+".json"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "corrupt import"},
+		{"malformed json", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, imp.ImportID+".json"), []byte("{"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "corrupt import"},
+		{"missing import id", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, imp.ImportID+".json"), []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "missing import_id"},
+		{"invalid suffix one", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, imp.ImportID+"-1.json"), []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "invalid import id"},
+		{"invalid suffix leading zero", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, imp.ImportID+"-02.json"), []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "invalid import id"},
+		{"suffix above writer limit", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, imp.ImportID+"-1001.json"), []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "out of range"},
+		{"huge suffix overflow", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, imp.ImportID+"-999999999999999999999999999.json"), []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "out of range"},
+		{"symlink entry", func(t *testing.T) {
+			link := filepath.Join(dir, "tb-20260427T160000Z-deadbeef.json")
+			if err := os.Symlink(validPath, link); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+		}, "symlink not allowed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reset()
+			tc.setup(t)
+			_, err := svc.Imports()
+			if err == nil || !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Imports err = %v, want ErrStore containing %q", err, tc.want)
+			}
+		})
+	}
+	if _, err := svc.Import(imp.ImportID + "-99999999999999999999"); !errors.Is(err, ErrInvalidID) {
+		t.Fatalf("direct huge suffix err = %v", err)
+	}
+	reset()
+	if err := os.WriteFile(filepath.Join(dir, ".stale.json.123.tmp"), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := svc.Imports()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list after temp = %d err=%v", len(list), err)
+	}
+}
+
+func TestImportListingOrdersSuffixesTwoTenHundred(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tradebooks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(dir, "api")
+	base := "tb-20260427T160000Z-a1b2c3d4"
+	for _, id := range []string{base, base + "-2", base + "-10", base + "-100"} {
+		raw, _ := json.Marshal(Import{ImportID: id, Symbols: []string{"X"}, Fills: []Fill{}})
+		if err := os.WriteFile(filepath.Join(dir, id+".json"), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := svc.Imports()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{base + "-100", base + "-10", base + "-2", base}
+	if len(list) != len(want) {
+		t.Fatalf("len=%d", len(list))
+	}
+	for i := range want {
+		if list[i].ImportID != want[i] {
+			t.Fatalf("order[%d] = %s, want %s (all=%v)", i, list[i].ImportID, want[i], list)
+		}
+	}
+}

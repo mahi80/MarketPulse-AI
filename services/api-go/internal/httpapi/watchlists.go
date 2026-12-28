@@ -22,12 +22,14 @@ func (s *Server) handleWatchlistCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeWatchlistError(w, "watchlist_create_failed", "", err)
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "watchlist_created",
 		Subject: wl.ID,
 		Detail:  fmt.Sprintf("name=%q symbols=%d", wl.Name, len(wl.Symbols)),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{"watchlist": wl})
 }
 
@@ -63,12 +65,14 @@ func (s *Server) handleWatchlistUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeWatchlistError(w, "watchlist_update_failed", id, err)
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "watchlist_updated",
 		Subject: wl.ID,
 		Detail:  fmt.Sprintf("name=%q revision=%d symbols=%d", wl.Name, wl.Revision, len(wl.Symbols)),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"watchlist": wl})
 }
 
@@ -78,12 +82,14 @@ func (s *Server) handleWatchlistDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeWatchlistError(w, "watchlist_delete_failed", id, err)
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "watchlist_deleted",
 		Subject: id,
 		Detail:  fmt.Sprintf("id=%s", id),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 

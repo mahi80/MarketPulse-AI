@@ -837,8 +837,10 @@ mod tests {
     #[test]
     fn slippage_is_adverse_on_both_legs() {
         let bars = bars_from_closes(&[100.0, 100.0, 100.0], true);
-        let mut cfg = BacktestConfig::default();
-        cfg.slippage_bps = 10.0; // 0.10%
+        let cfg = BacktestConfig {
+            slippage_bps: 10.0, // 0.10%
+            ..Default::default()
+        };
         let rep = run(&bars, &mut BuyOnce, &cfg);
         let t = &rep.trades[0];
         assert!((t.entry_price - 100.0 * 1.001).abs() < 1e-9);
@@ -924,9 +926,11 @@ mod tests {
         let ts: Vec<i64> = (0..4).map(|i| 1_777_261_500 + i * 900).collect();
         let bars = ts_bars(&ts, &[6_000.0, 6_000.0, 6_050.0, 6_100.0], 100_000.0);
 
-        let mut cfg = BacktestConfig::default();
-        cfg.segment = Segment::Futures;
-        cfg.market = CostMarket::McxNonAgri;
+        let mut cfg = BacktestConfig {
+            segment: Segment::Futures,
+            market: CostMarket::McxNonAgri,
+            ..Default::default()
+        };
         let rep = run(&bars, &mut BuyOnce, &cfg);
         let t = &rep.trades[0];
         // Entry at bar1 open 6,000 (turnover 60,000); exit at bar3 close 6,100 (61,000).
@@ -988,9 +992,11 @@ mod tests {
     #[test]
     fn mcx_bars_before_earliest_schedule_warn_and_use_earliest_mcx() {
         let bars = bars_from_closes(&[100.0, 100.0, 100.0], true);
-        let mut cfg = BacktestConfig::default();
-        cfg.segment = Segment::Futures;
-        cfg.market = CostMarket::McxAgri;
+        let cfg = BacktestConfig {
+            segment: Segment::Futures,
+            market: CostMarket::McxAgri,
+            ..Default::default()
+        };
         let rep = run(&bars, &mut BuyOnce, &cfg);
         assert_eq!(
             rep.execution.cost_schedules_used,
@@ -1027,8 +1033,10 @@ mod tests {
             }
         }
         let mut strat = EnterThenExit { signaled: false };
-        let mut cfg = BacktestConfig::default();
-        cfg.segment = Segment::Futures;
+        let cfg = BacktestConfig {
+            segment: Segment::Futures,
+            ..Default::default()
+        };
         let rep = run(&bars, &mut strat, &cfg);
         assert_eq!(rep.execution.cost_schedule, "auto");
         assert_eq!(
@@ -1071,8 +1079,10 @@ mod tests {
         let apr26 = find_schedule("nse-fno-2026-04").unwrap().effective_from_ts;
         let ts = [apr26 - 1_000, apr26 - 1, apr26, apr26 + 1];
         let bars = ts_bars(&ts, &[100.0, 100.0, 100.0, 100.0], 1_000.0);
-        let mut cfg = BacktestConfig::default();
-        cfg.cost_schedule = Some(find_schedule("nse-fno-2026-03").unwrap());
+        let cfg = BacktestConfig {
+            cost_schedule: Some(find_schedule("nse-fno-2026-03").unwrap()),
+            ..Default::default()
+        };
         let rep = run(&bars, &mut BuyOnce, &cfg);
         assert_eq!(rep.execution.cost_schedule, "nse-fno-2026-03");
         assert_eq!(rep.execution.cost_schedules_used, vec!["nse-fno-2026-03"]);
@@ -1087,10 +1097,12 @@ mod tests {
         assert!(rep.total_costs < default_rep.total_costs);
         assert!((rep.cost_breakdown.stt - default_rep.cost_breakdown.stt).abs() > 0.0);
 
-        let mut cheap = BacktestConfig::default();
-        cheap.cost_overrides = CostOverrides {
-            brokerage_per_order: Some(0.0),
-            ..CostOverrides::default()
+        let cheap = BacktestConfig {
+            cost_overrides: CostOverrides {
+                brokerage_per_order: Some(0.0),
+                ..CostOverrides::default()
+            },
+            ..Default::default()
         };
         let cheap_rep = run(&bars, &mut BuyOnce, &cheap);
         assert_eq!(
@@ -1119,8 +1131,10 @@ mod tests {
                 b
             })
             .collect();
-        let mut cfg = BacktestConfig::default();
-        cfg.max_participation_pct = Some(5.0);
+        let cfg = BacktestConfig {
+            max_participation_pct: Some(5.0),
+            ..Default::default()
+        };
         let rep = run(&bars, &mut BuyOnce, &cfg);
         assert_eq!(rep.trades.len(), 1);
         let t = &rep.trades[0];
@@ -1145,8 +1159,10 @@ mod tests {
         let ts = [1_000, 1_300, 1_600, 1_900];
         let mut bars = ts_bars(&ts, &[100.0, 100.0, 100.0, 100.0], 100.0);
         bars[1].volume = 0.0;
-        let mut cfg = BacktestConfig::default();
-        cfg.max_participation_pct = Some(10.0); // 10 units on normal bars, 0 on the zero-volume bar
+        let cfg = BacktestConfig {
+            max_participation_pct: Some(10.0), // 10 units on normal bars, 0 on the zero-volume bar
+            ..Default::default()
+        };
         let rep = run(&bars, &mut BuyOnce, &cfg);
         let t = &rep.trades[0];
         assert_eq!(t.qty, 10.0);
@@ -1186,8 +1202,10 @@ mod tests {
                 None
             }
         }
-        let mut cfg = BacktestConfig::default();
-        cfg.max_participation_pct = Some(5.0);
+        let cfg = BacktestConfig {
+            max_participation_pct: Some(5.0),
+            ..Default::default()
+        };
         // Entry 6 units: bar1 (2), bar2 (2), bar3 (2) → filled at bar3 open.
         // Exit signal at idx2 is ignored because position existed? At idx2 close, position
         // exists (4 units filled) → Exit cancels the remaining 2-unit entry and starts exiting.
@@ -1214,8 +1232,10 @@ mod tests {
                 b
             })
             .collect::<Vec<_>>();
-        let mut cfg = BacktestConfig::default();
-        cfg.max_participation_pct = Some(5.0);
+        let cfg = BacktestConfig {
+            max_participation_pct: Some(5.0),
+            ..Default::default()
+        };
         let rep = run(&bars, &mut BuyOnce, &cfg);
         assert!(rep.trades.is_empty());
         assert_eq!(rep.final_equity, cfg.initial_equity);
@@ -1234,14 +1254,16 @@ mod tests {
     fn contract_lots_and_expiry_settlement() {
         let bars = bars_from_closes(&[100.0, 102.0, 105.0, 110.0], true);
         let expiry_ts = bars.last().unwrap().ts;
-        let mut cfg = BacktestConfig::default();
-        cfg.close_at_end = false;
-        cfg.contract = Some(ContractSpec {
-            expiry_ts,
-            lots: 2,
-            lot_size: 50.0,
-            lot_changes: vec![],
-        });
+        let cfg = BacktestConfig {
+            close_at_end: false,
+            contract: Some(ContractSpec {
+                expiry_ts,
+                lots: 2,
+                lot_size: 50.0,
+                lot_changes: vec![],
+            }),
+            ..Default::default()
+        };
         validate_contract(&bars, cfg.contract.as_ref().unwrap()).unwrap();
 
         // Strategy ordering the contract quantity (2 lots × 50 = 100 units).
@@ -1342,16 +1364,18 @@ mod tests {
         let mut strat = TwoEntries {
             units: units.clone(),
         };
-        let mut cfg = BacktestConfig::default();
-        cfg.contract = Some(ContractSpec {
-            expiry_ts: ts[6],
-            lots: 1,
-            lot_size: 50.0,
-            lot_changes: vec![LotChange {
-                from_ts: ts[4],
-                lot_size: 100.0,
-            }],
-        });
+        let cfg = BacktestConfig {
+            contract: Some(ContractSpec {
+                expiry_ts: ts[6],
+                lots: 1,
+                lot_size: 50.0,
+                lot_changes: vec![LotChange {
+                    from_ts: ts[4],
+                    lot_size: 100.0,
+                }],
+            }),
+            ..Default::default()
+        };
         validate_contract(&bars, cfg.contract.as_ref().unwrap()).unwrap();
         let rep = run(&bars, &mut strat, &cfg);
         assert_eq!(rep.trades.len(), 2);

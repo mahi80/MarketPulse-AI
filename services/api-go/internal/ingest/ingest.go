@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,6 +54,12 @@ type Service struct {
 	now     func() time.Time
 	mu      sync.Mutex
 
+	// journalWriteHook is a test seam for failure injection into journal writes.
+	journalWriteHook func(Journal) error
+	// afterSymbolApplyHook is a test seam invoked after each symbol is applied
+	// (and before the receipt is written); subprocess crash tests terminate here.
+	afterSymbolApplyHook func(symbol string)
+
 	// Actor is recorded on audit events and receipts ("api" or "cli").
 	Actor string
 }
@@ -75,6 +83,10 @@ type Request struct {
 	// Actor overrides Service.Actor for the audit event and stored receipt when
 	// non-empty (for example the authenticated API-key actor).
 	Actor string
+	// TenantID is the server-derived workspace identifier supplied by the HTTP
+	// edge. It is never accepted from request bodies and may be empty for
+	// static-key/CLI deliveries with no workspace binding.
+	TenantID string
 }
 
 // SymbolReport is the per-symbol outcome of a delivery.
@@ -130,6 +142,7 @@ func (s *Service) Run(req Request) (*Report, error) {
 	if actor == "" {
 		actor = s.Actor
 	}
+	tenantID := strings.TrimSpace(req.TenantID)
 
 	m, err := ParseManifest(req.Manifest)
 	if err != nil {
@@ -256,68 +269,146 @@ func (s *Service) Run(req Request) (*Report, error) {
 			return nil, err
 		}
 	} else {
-		// Snapshot, apply, receipt write and any rollback all run inside one
-		// store transaction, so a concurrent direct import cannot interleave
-		// between snapshot and rollback and then be overwritten.
+		// Snapshot, durable journal, apply, receipt write, audit and any
+		// rollback all run inside one store transaction, so a concurrent
+		// direct import cannot interleave between snapshot and rollback.
+		// The journal is persisted before any bar file is touched so startup
+		// recovery can roll back an interrupted delivery idempotently.
 		if err := s.store.WithTransaction(func(tx *bars.Tx) error {
 			snaps, err := tx.SnapshotSymbols(symbols)
 			if err != nil {
 				return fmt.Errorf("%w: %v", ErrStore, err)
 			}
-			applied := 0
+			var jr *Journal
+			txID := ""
+			if s.dataDir != "" {
+				id, idErr := newTxID(s.now())
+				if idErr != nil {
+					return fmt.Errorf("%w: %v", ErrStore, idErr)
+				}
+				txID = id
+				jr = &Journal{
+					TxID: txID, State: JournalPrepared, Actor: actor, TenantID: tenantID,
+					UpdatedAt: s.now().UTC(), Symbols: snaps,
+				}
+				if err := s.writeJournal(jr); err != nil {
+					return fmt.Errorf("%w: journal prepared: %v", ErrStore, err)
+				}
+				jr.State = JournalApplying
+				jr.UpdatedAt = s.now().UTC()
+				if err := s.writeJournal(jr); err != nil {
+					return fmt.Errorf("%w: journal applying: %v", ErrStore, err)
+				}
+			}
+
+			rollback := func(cause error, receiptID string) error {
+				if jr != nil {
+					jr.State = JournalRollingBack
+					jr.ReceiptID = receiptID
+					jr.Error = cause.Error()
+					jr.UpdatedAt = s.now().UTC()
+					_ = s.writeJournal(jr)
+				}
+				if receiptID != "" && s.dataDir != "" {
+					_ = os.Remove(filepath.Join(s.receiptDir(), receiptID+".json"))
+				}
+				if rbErr := restoreAndVerify(tx, snaps); rbErr != nil {
+					if jr != nil {
+						jr.State = JournalRecoveryRequired
+						jr.Error = fmt.Sprintf("%v; rollback failed: %v", cause, rbErr)
+						jr.UpdatedAt = s.now().UTC()
+						_ = s.writeJournal(jr)
+					}
+					return fmt.Errorf("%w (rollback also failed: %v)", cause, rbErr)
+				}
+				if jr != nil {
+					jr.State = JournalRolledBack
+					jr.UpdatedAt = s.now().UTC()
+					if jErr := s.writeJournal(jr); jErr != nil {
+						return fmt.Errorf("%w (journal rolled-back update failed: %v)", cause, jErr)
+					}
+				}
+				return cause
+			}
+
 			for _, sym := range symbols {
 				rows := incoming[sym]
 				sort.Slice(rows, func(i, j int) bool { return rows[i].Ts < rows[j].Ts })
 				sr, err := applySymbol(tx, sym, rows, metaIn)
 				if err != nil {
-					// Include the symbol being attempted: applySymbol can fail after
-					// rewriting its CSV but before its metadata sidecar lands.
-					var rbErr error
-					if applied < len(snaps) {
-						rbErr = tx.RestoreSnapshots(snaps[:applied+1])
-					}
-					if rbErr != nil {
-						return fmt.Errorf("%w (rollback also failed: %v)", err, rbErr)
-					}
-					return err
+					return rollback(err, "")
 				}
-				applied++
 				rep.Inserted += sr.Inserted
 				rep.Updated += sr.Updated
 				rep.Unchanged += sr.Unchanged
 				rep.Symbols = append(rep.Symbols, sr)
-			}
-			id, err := s.writeReceipt(m, files, rep, actor)
-			if err != nil {
-				if rbErr := tx.RestoreSnapshots(snaps); rbErr != nil {
-					return fmt.Errorf("%w (rollback also failed: %v)", err, rbErr)
+				if s.afterSymbolApplyHook != nil {
+					s.afterSymbolApplyHook(sym)
 				}
-				return err
+			}
+			id, err := s.writeReceipt(m, files, rep, actor, tenantID)
+			if err != nil {
+				return rollback(err, rep.ReceiptID)
 			}
 			rep.ReceiptID = id
+			if jr != nil {
+				// Persist the receipt id while still APPLYING so crash recovery
+				// removes this receipt if the delivery never reaches COMMITTED.
+				jr.ReceiptID = id
+				jr.UpdatedAt = s.now().UTC()
+				if err := s.writeJournal(jr); err != nil {
+					return rollback(fmt.Errorf("%w: journal receipt recorded: %v", ErrStore, err), id)
+				}
+			}
+			if err := s.appendRunAudit(actor, tenantID, m, rep, txID, false); err != nil {
+				return rollback(err, id)
+			}
+			if jr != nil {
+				jr.State = JournalCommitted
+				jr.UpdatedAt = s.now().UTC()
+				if err := s.writeJournal(jr); err != nil {
+					return rollback(fmt.Errorf("%w: journal committed: %v", ErrStore, err), id)
+				}
+			}
 			return nil
 		}); err != nil {
 			return nil, err
 		}
 	}
-	if s.audit != nil {
-		action := "dataset_ingested"
-		if req.DryRun {
-			action = "dataset_ingest_planned"
+	if req.DryRun {
+		if err := s.appendRunAudit(actor, tenantID, m, rep, "", true); err != nil {
+			return nil, err
 		}
-		subject := rep.ReceiptID
-		if subject == "" {
-			subject = m.Source
-		}
-		_ = s.audit.Append(audit.Event{
-			Actor:   actor,
-			Action:  action,
-			Subject: subject,
-			Detail: fmt.Sprintf("source=%s format=%s exchange=%s files=%d symbols=%d rows=%d inserted=%d updated=%d unchanged=%d dry_run=%t",
-				m.Source, m.Format, m.Exchange, rep.Files, len(rep.Symbols), rep.RowsAccepted, rep.Inserted, rep.Updated, rep.Unchanged, req.DryRun),
-		})
 	}
 	return rep, nil
+}
+
+// appendRunAudit persists the required audit event for a delivery. A failure is
+// returned so callers never report the sensitive ingestion as fully successful.
+func (s *Service) appendRunAudit(actor, tenantID string, m Manifest, rep *Report, txID string, dryRun bool) error {
+	if s.audit == nil {
+		return nil
+	}
+	action := "dataset_ingested"
+	if dryRun {
+		action = "dataset_ingest_planned"
+	}
+	subject := rep.ReceiptID
+	if subject == "" {
+		subject = m.Source
+	}
+	if err := s.audit.Append(audit.Event{
+		Actor:    actor,
+		Action:   action,
+		Subject:  subject,
+		Detail:   fmt.Sprintf("source=%s format=%s exchange=%s files=%d symbols=%d rows=%d inserted=%d updated=%d unchanged=%d dry_run=%t tx_id=%s", m.Source, m.Format, m.Exchange, rep.Files, len(rep.Symbols), rep.RowsAccepted, rep.Inserted, rep.Updated, rep.Unchanged, dryRun, txID),
+		TenantID: tenantID,
+		Resource: "POST /api/v1/ingestions/run",
+		TxID:     txID,
+	}); err != nil {
+		return fmt.Errorf("%w: audit append: %v", ErrStore, err)
+	}
+	return nil
 }
 
 func categoryFor(exchange, class string) marketcal.Category {

@@ -329,9 +329,8 @@ mod tests {
         assert!(s[33].is_some());
         assert!(h[33].is_some());
         for i in 0..values.len() {
-            match (m[i], s[i], h[i]) {
-                (Some(mv), Some(sv), Some(hv)) => assert!((mv - sv - hv).abs() < 1e-12),
-                _ => {}
+            if let (Some(mv), Some(sv), Some(hv)) = (m[i], s[i], h[i]) {
+                assert!((mv - sv - hv).abs() < 1e-12);
             }
         }
     }

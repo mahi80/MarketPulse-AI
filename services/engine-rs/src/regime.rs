@@ -596,8 +596,10 @@ mod tests {
     fn long_min_dwell_prevents_any_switch_from_warmup() {
         let closes: Vec<f64> = (0..80).map(|i| 100.0 + 0.5 * i as f64).collect();
         let bars = bars_from(&closes, &[], 1_798_429_500, 300);
-        let mut cfg = RegimeConfig::default();
-        cfg.min_dwell_bars = 1000;
+        let cfg = RegimeConfig {
+            min_dwell_bars: 1000,
+            ..Default::default()
+        };
         let rep = nse(&bars, &cfg);
         // Warm-up starts in uncertain, which can never be left with such a long dwell.
         assert_eq!(rep.snapshot.state("trend"), "uncertain");
@@ -609,8 +611,10 @@ mod tests {
         let mut vols = vec![1000.0; 60];
         vols[59] = 3000.0;
         let bars = bars_from(&closes, &vols, 1_798_429_500, 300);
-        let mut cfg = RegimeConfig::default();
-        cfg.min_dwell_bars = 1;
+        let cfg = RegimeConfig {
+            min_dwell_bars: 1,
+            ..Default::default()
+        };
         let rep = nse(&bars, &cfg);
         let part = rep
             .snapshot
@@ -626,8 +630,10 @@ mod tests {
         let mut vols = vec![1000.0; 60];
         vols[59] = 300.0;
         let bars = bars_from(&closes, &vols, 1_798_429_500, 300);
-        let mut cfg = RegimeConfig::default();
-        cfg.min_dwell_bars = 1;
+        let cfg = RegimeConfig {
+            min_dwell_bars: 1,
+            ..Default::default()
+        };
         let rep = nse(&bars, &cfg);
         assert_eq!(rep.snapshot.state("participation"), "thin");
     }

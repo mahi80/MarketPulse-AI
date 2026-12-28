@@ -199,11 +199,15 @@ func (s *Store) writeMetaUnlocked(symbol string, m Meta) error {
 		_ = tmp.Close()
 		return fmt.Errorf("%w: write metadata for %s: %v", ErrStore, symbol, err)
 	}
+	if err := s.syncFile(tmp); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("%w: sync metadata for %s: %w", ErrStore, symbol, err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("%w: close metadata temp file: %v", ErrStore, err)
 	}
-	if err := os.Rename(tmpName, s.metaPath(symbol)); err != nil {
-		return fmt.Errorf("%w: install metadata file: %v", ErrStore, err)
+	if err := s.renameFile(tmpName, s.metaPath(symbol)); err != nil {
+		return fmt.Errorf("%w: install metadata file: %w", ErrStore, err)
 	}
 	tmpName = ""
 	return nil

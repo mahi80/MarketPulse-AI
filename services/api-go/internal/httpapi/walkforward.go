@@ -108,13 +108,17 @@ func (s *Server) handleWalkForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "walkforward_run",
 		Subject: "ema_cross",
 		Detail: fmt.Sprintf("symbol=%s bars=%d windows=%d candidates=%d oos_trades=%d oos_return=%.2f%%",
 			engReq.Symbol, len(engReq.Bars), len(rep.Windows), rep.CandidatesPerWindow, rep.OOS.Trades, rep.OOS.TotalReturnPct),
-	})
+	}) {
+
+		return
+
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"symbol": engReq.Symbol, "report": rep})
 }
 

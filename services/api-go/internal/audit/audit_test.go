@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -75,5 +77,66 @@ func TestAppendConcurrentKeepsLinesIntact(t *testing.T) {
 	}
 	if count != n {
 		t.Fatalf("want %d events, got %d", n, count)
+	}
+}
+
+type shortWriter struct {
+	limit int
+	wrote bytes.Buffer
+}
+
+func (w *shortWriter) Write(p []byte) (int, error) {
+	if len(p) > w.limit {
+		p = p[:w.limit]
+	}
+	n, _ := w.wrote.Write(p)
+	return n, nil
+}
+
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write(p []byte) (int, error) { return len(p) / 2, w.err }
+
+type zeroWriter struct{}
+
+func (zeroWriter) Write([]byte) (int, error) { return 0, nil }
+
+func TestAppendSurfacesShortWriteAndPersistsFailureState(t *testing.T) {
+	l := New(&shortWriter{limit: 7})
+	if err := l.Append(Event{Actor: "a", Action: "b"}); err != nil {
+		t.Fatalf("short writer that accepts progress should resume: %v", err)
+	}
+	if !l.Healthy() || l.FailureCount() != 0 {
+		t.Fatalf("healthy=%v failures=%d", l.Healthy(), l.FailureCount())
+	}
+
+	z := New(zeroWriter{})
+	if err := z.Append(Event{Actor: "a", Action: "b"}); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("zero writer err = %v, want ErrShortWrite", err)
+	}
+	if z.Healthy() || z.FailureCount() != 1 || z.LastError() == nil || z.LastFailure().IsZero() {
+		t.Fatalf("failure state not recorded: healthy=%v failures=%d last=%v at=%v", z.Healthy(), z.FailureCount(), z.LastError(), z.LastFailure())
+	}
+}
+
+func TestAppendSurfacesWriteErrorAndRemainsUnhealthyAfterSuccess(t *testing.T) {
+	boom := errors.New("disk full")
+	f := failingWriter{err: boom}
+	l := New(f)
+	if err := l.Append(Event{Actor: "a", Action: "b"}); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want %v", err, boom)
+	}
+	if l.Healthy() || l.FailureCount() != 1 {
+		t.Fatalf("healthy=%v failures=%d", l.Healthy(), l.FailureCount())
+	}
+	// Swap to a working writer; the failure must remain sticky for readiness.
+	l.mu.Lock()
+	l.w = io.Discard
+	l.mu.Unlock()
+	if err := l.Append(Event{Actor: "a", Action: "c"}); err != nil {
+		t.Fatalf("append after repair: %v", err)
+	}
+	if l.Healthy() || l.FailureCount() != 1 {
+		t.Fatalf("failure state cleared unexpectedly: healthy=%v failures=%d", l.Healthy(), l.FailureCount())
 	}
 }

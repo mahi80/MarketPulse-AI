@@ -31,6 +31,7 @@ func serverWithHolidays(t *testing.T, content string) *Server {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
 

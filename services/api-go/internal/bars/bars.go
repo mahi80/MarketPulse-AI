@@ -29,6 +29,7 @@ var (
 	symbolRe         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
 	ErrInvalidSymbol = errors.New("bars: invalid symbol")
 	ErrNotFound      = errors.New("bars: symbol not found")
+	ErrCorrupt       = errors.New("bars: corrupt store")
 )
 
 // IST is India Standard Time. India observes no DST, so a fixed +05:30 zone is exact
@@ -61,9 +62,27 @@ type Store struct {
 	dir string
 	mu  sync.Mutex
 	now func() time.Time
+
+	// Test seams for failure injection. Nil means the real OS operation.
+	syncFileHook   func(*os.File) error
+	renameFileHook func(oldpath, newpath string) error
 }
 
 func New(dir string) *Store { return &Store{dir: dir, now: time.Now} }
+
+func (s *Store) syncFile(f *os.File) error {
+	if s.syncFileHook != nil {
+		return s.syncFileHook(f)
+	}
+	return f.Sync()
+}
+
+func (s *Store) renameFile(oldpath, newpath string) error {
+	if s.renameFileHook != nil {
+		return s.renameFileHook(oldpath, newpath)
+	}
+	return os.Rename(oldpath, newpath)
+}
 
 // Tx exposes store operations while holding the store mutex for the whole
 // transaction. It lets ingestion snapshot, apply across several symbols, write
@@ -272,6 +291,9 @@ func (s *Store) List() ([]SymbolInfo, error) {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".csv") {
 				continue
 			}
+			if e.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%w: symlink store file %q", ErrCorrupt, e.Name())
+			}
 			symbol := strings.TrimSuffix(e.Name(), ".csv")
 			if !ValidSymbol(symbol) {
 				continue
@@ -317,10 +339,10 @@ func (s *Store) readUnlocked(symbol string) ([]engine.Bar, error) {
 	defer f.Close()
 	all, _, err := ParseCSV(f)
 	if err != nil {
-		return nil, fmt.Errorf("bars: corrupt store file for %s: %w", symbol, err)
+		return nil, fmt.Errorf("%w: store file for %s: %v", ErrCorrupt, symbol, err)
 	}
 	if len(all) == 0 {
-		return nil, fmt.Errorf("bars: empty store file for %s", symbol)
+		return nil, fmt.Errorf("%w: empty store file for %s", ErrCorrupt, symbol)
 	}
 	return all, nil
 }
@@ -359,10 +381,14 @@ func (s *Store) writeUnlocked(symbol string, all []engine.Bar) (string, error) {
 		_ = tmp.Close()
 		return "", fmt.Errorf("bars: flush: %w", err)
 	}
+	if err := s.syncFile(tmp); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("bars: sync temp file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("bars: close temp file: %w", err)
 	}
-	if err := os.Rename(tmpName, s.path(symbol)); err != nil {
+	if err := s.renameFile(tmpName, s.path(symbol)); err != nil {
 		return "", fmt.Errorf("bars: install store file: %w", err)
 	}
 	tmpName = "" // renamed; nothing to clean up

@@ -45,12 +45,14 @@ func (s *Server) handleBarsImport(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	_ = s.audit.Append(audit.Event{
+	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:   actorFor(r),
 		Action:  "bars_imported",
 		Subject: symbol,
 		Detail:  fmt.Sprintf("rows=%d inserted=%d updated=%d total=%d source=%s", res.Rows, res.Inserted, res.Updated, res.Total, res.Meta.Source),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -58,7 +60,11 @@ func (s *Server) handleBarsList(w http.ResponseWriter, r *http.Request) {
 	list, err := s.bars.List()
 	if err != nil {
 		s.log.Error("bars_list_failed", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to list stored symbols"})
+		body := map[string]any{"error": "failed to list stored symbols"}
+		if errors.Is(err, bars.ErrCorrupt) {
+			body["code"] = "store_corrupt"
+		}
+		writeJSON(w, http.StatusInternalServerError, body)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"symbols": list})
@@ -73,6 +79,9 @@ func (s *Server) handleBarsGet(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		case errors.Is(err, bars.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": fmt.Sprintf("symbol %q not found", symbol)})
+		case errors.Is(err, bars.ErrCorrupt):
+			s.log.Error("bars_get_corrupt", "symbol", symbol, "err", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "stored bars are corrupt", "code": "store_corrupt"})
 		default:
 			s.log.Error("bars_get_failed", "symbol", symbol, "err", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to load bars"})

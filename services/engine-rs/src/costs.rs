@@ -441,11 +441,11 @@ mod tests {
             }
             assert_ne!(w[0].id, w[1].id);
         }
-        for i in 0..COST_SCHEDULES.len() {
+        for (i, schedule) in COST_SCHEDULES.iter().enumerate() {
             for j in (i + 2)..COST_SCHEDULES.len() {
                 assert!(
-                    !(COST_SCHEDULES[i].market == COST_SCHEDULES[j].market
-                        && COST_SCHEDULES[j - 1].market != COST_SCHEDULES[i].market),
+                    !(schedule.market == COST_SCHEDULES[j].market
+                        && COST_SCHEDULES[j - 1].market != schedule.market),
                     "a market's schedules must be contiguous"
                 );
             }

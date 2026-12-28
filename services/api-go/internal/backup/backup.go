@@ -26,6 +26,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/atomicfile"
 )
 
 const (
@@ -37,6 +39,8 @@ const (
 	DataPrefix = "data/"
 	// AuditName is the archive entry for the audit log when present.
 	AuditName = "audit.jsonl"
+	// PostgresDumpName is the archive entry for a coordinated pg_dump file.
+	PostgresDumpName = "postgres.dump"
 
 	maxManifestBytes = 64 << 20
 	maxArchiveFiles  = 200000
@@ -52,6 +56,10 @@ type Options struct {
 	AppVersion string
 	// Now overrides the manifest timestamp (defaults to time.Now UTC).
 	Now time.Time
+	// PostgresDump optionally points to a pg_dump custom-format file captured
+	// at the same quiesced point as the file store (API stopped / single-writer
+	// lock free). It is stored as postgres.dump in the archive.
+	PostgresDump string
 }
 
 // FileEntry is one payload file recorded in the manifest.
@@ -69,6 +77,8 @@ type Manifest struct {
 	FileCount     int         `json:"file_count"`
 	TotalBytes    int64       `json:"total_bytes"`
 	Files         []FileEntry `json:"files"`
+	// PostgresDump records the coordinated database dump entry when present.
+	PostgresDump *FileEntry `json:"postgres_dump,omitempty"`
 }
 
 type sourceFile struct {
@@ -106,6 +116,14 @@ func Create(w io.Writer, dataDir, auditFile string, opts Options) (*Manifest, er
 		}
 		auditClean = filepath.Clean(abs)
 	}
+	pgDumpClean := ""
+	if strings.TrimSpace(opts.PostgresDump) != "" {
+		abs, err := filepath.Abs(opts.PostgresDump)
+		if err != nil {
+			return nil, fmt.Errorf("backup: postgres dump: %w", err)
+		}
+		pgDumpClean = filepath.Clean(abs)
+	}
 
 	sources := make([]sourceFile, 0, 16)
 	addSource := func(fsPath, archivePath string) error {
@@ -141,12 +159,19 @@ func Create(w io.Writer, dataDir, auditFile string, opts Options) (*Manifest, er
 		if !d.Type().IsRegular() {
 			return fmt.Errorf("backup: %s is not a regular file", p)
 		}
-		if auditClean != "" {
-			if abs, err := filepath.Abs(p); err == nil && filepath.Clean(abs) == auditClean {
+		if abs, err := filepath.Abs(p); err == nil {
+			clean := filepath.Clean(abs)
+			if auditClean != "" && clean == auditClean {
 				return nil // archived once below as audit.jsonl
+			}
+			if pgDumpClean != "" && clean == pgDumpClean {
+				return nil // archived once below as postgres.dump
 			}
 		}
 		rel, err := filepath.Rel(dataDir, p)
+		if isTransientFile(p, rel) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -173,6 +198,18 @@ func Create(w io.Writer, dataDir, auditFile string, opts Options) (*Manifest, er
 		}
 	}
 
+	pgEntry := (*FileEntry)(nil)
+	if pgDumpClean != "" {
+		if err := addSource(pgDumpClean, PostgresDumpName); err != nil {
+			return nil, fmt.Errorf("backup: postgres dump: %w", err)
+		}
+		if len(sources) == 0 || sources[len(sources)-1].entry.Path != PostgresDumpName {
+			return nil, errors.New("backup: postgres dump was not registered")
+		}
+		e := sources[len(sources)-1].entry
+		pgEntry = &e
+	}
+
 	sort.Slice(sources, func(i, j int) bool { return sources[i].entry.Path < sources[j].entry.Path })
 	if len(sources) > maxArchiveFiles {
 		return nil, fmt.Errorf("backup: too many files (%d, max %d)", len(sources), maxArchiveFiles)
@@ -184,6 +221,7 @@ func Create(w io.Writer, dataDir, auditFile string, opts Options) (*Manifest, er
 		AppVersion:    strings.TrimSpace(opts.AppVersion),
 		FileCount:     len(sources),
 		Files:         make([]FileEntry, len(sources)),
+		PostgresDump:  pgEntry,
 	}
 	for i, s := range sources {
 		man.Files[i] = s.entry
@@ -225,6 +263,21 @@ func Create(w io.Writer, dataDir, auditFile string, opts Options) (*Manifest, er
 		return nil, fmt.Errorf("backup: close gzip: %w", err)
 	}
 	return man, nil
+}
+
+// isTransientFile excludes atomic-write temp files (both ".<name>.<rand>.tmp"
+// and store temp names such as "<symbol>.<rand>.tmp") and the single-writer
+// lock marker from backups; they are runtime artifacts, not durable data.
+func isTransientFile(fsPath, rel string) bool {
+	base := filepath.Base(fsPath)
+	if base == ".write.lock" || base == ".write.lock.marker" {
+		return true
+	}
+	if atomicfile.IsTempName(base) {
+		return true
+	}
+	slashRel := filepath.ToSlash(rel)
+	return slashRel == ".write.lock" || slashRel == ".write.lock.marker"
 }
 
 func writeFileEntry(tw *tar.Writer, fsPath string, entry FileEntry, modTime time.Time) error {
@@ -318,6 +371,10 @@ func Restore(r io.Reader, dest string) (*Manifest, error) {
 	if err := os.Rename(tmp, dest); err != nil {
 		return nil, fmt.Errorf("backup: finalize restore: %w", err)
 	}
+	if d, derr := os.Open(parent); derr == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 	ok = true
 	return man, nil
 }
@@ -401,7 +458,12 @@ func walkArchive(r io.Reader, extractRoot string) (*Manifest, error) {
 		n, copyErr := io.Copy(io.MultiWriter(dst, h), tr)
 		var closeErr error
 		if out != nil {
-			closeErr = out.Close()
+			if serr := out.Sync(); serr != nil {
+				closeErr = serr
+			}
+			if cerr := out.Close(); closeErr == nil {
+				closeErr = cerr
+			}
 		}
 		if copyErr != nil {
 			return nil, fmt.Errorf("%w: read entry %q: %v", ErrInvalidArchive, hdr.Name, copyErr)
@@ -485,6 +547,21 @@ func validateManifest(m *Manifest) error {
 	if total != m.TotalBytes {
 		return fmt.Errorf("%w: manifest total_bytes %d != %d", ErrInvalidArchive, m.TotalBytes, total)
 	}
+	if m.PostgresDump != nil {
+		if m.PostgresDump.Path != PostgresDumpName {
+			return fmt.Errorf("%w: manifest postgres_dump path %q is invalid", ErrInvalidArchive, m.PostgresDump.Path)
+		}
+		var matched bool
+		for _, f := range m.Files {
+			if f.Path == PostgresDumpName {
+				matched = f.Size == m.PostgresDump.Size && f.SHA256 == m.PostgresDump.SHA256
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("%w: manifest postgres_dump does not match a listed file", ErrInvalidArchive)
+		}
+	}
 	return nil
 }
 
@@ -500,7 +577,7 @@ func validateArchivePath(p string) error {
 	if path.Clean(p) != p {
 		return fmt.Errorf("%w: invalid entry path %q", ErrInvalidArchive, p)
 	}
-	if p == AuditName {
+	if p == AuditName || p == PostgresDumpName {
 		return nil
 	}
 	if !strings.HasPrefix(p, DataPrefix) || len(p) == len(DataPrefix) {

@@ -2,6 +2,7 @@ package fills
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -83,6 +84,21 @@ func (c *cycle) finish(symbol string) RoundTrip {
 	}
 }
 
+// quantityTolerance returns a magnitude-relative tolerance for comparing
+// quantities after subtraction/summation. It scales with the operands instead
+// of using a fixed absolute epsilon, so genuine tiny fills and partial flips
+// (for example a 5e-10 remainder from a 1.0 position) are preserved while
+// binary floating-point cancellation noise is ignored.
+func quantityTolerance(a, b float64) float64 {
+	scale := math.Max(math.Abs(a), math.Abs(b))
+	if scale == 0 {
+		return 0
+	}
+	// A conservative handful of ulps covers accumulated weighted-average and
+	// split-fill arithmetic without erasing economic quantities.
+	return 64 * (math.Nextafter(scale, math.Inf(1)) - scale)
+}
+
 // fillChargeUnit returns the charge per unit quantity of one fill (0 when the
 // fill carries no charges).
 func fillChargeUnit(f Fill) float64 {
@@ -101,7 +117,6 @@ func fillChargeUnit(f Fill) float64 {
 func RoundTrips(fills []Fill) (trips []RoundTrip, openQty float64, warnings []string) {
 	trips = []RoundTrip{}
 	warnings = []string{}
-	const eps = 1e-9
 
 	bySym := map[string][]Fill{}
 	var symbols []string
@@ -145,17 +160,18 @@ func RoundTrips(fills []Fill) (trips []RoundTrip, openQty float64, warnings []st
 				cur.exitFills++
 				cur.exitTs = f.Ts
 				qty -= take
-				if qty <= eps {
+				if qty <= quantityTolerance(f.Qty, take) {
 					qty = 0 // discard floating-point residue from a split fill
 				}
-				if cur.entryQty-cur.exitQty <= eps {
+				if cur.entryQty-cur.exitQty <= quantityTolerance(cur.entryQty, cur.exitQty) {
+					cur.exitQty = cur.entryQty
 					trips = append(trips, cur.finish(sym))
 					cur = nil
 				}
 			}
 		}
 		if cur != nil {
-			if rem := cur.entryQty - cur.exitQty; rem > eps {
+			if rem := cur.entryQty - cur.exitQty; rem > quantityTolerance(cur.entryQty, cur.exitQty) {
 				openQty += rem
 				warnings = append(warnings, fmt.Sprintf("open %s position left at end of fills: %g units of %s ignored", cur.side, rem, sym))
 			}

@@ -453,6 +453,10 @@ func (s *Store) writeUnlocked(inst Instrument) error {
 		_ = tmp.Close()
 		return fmt.Errorf("instruments: write %s: %w", inst.Symbol, err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("instruments: sync %s: %w", inst.Symbol, err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("instruments: close temp file: %w", err)
 	}

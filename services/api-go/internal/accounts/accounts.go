@@ -39,6 +39,9 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrUserNotFound is returned when adding a member by an unknown email.
 	ErrUserNotFound = errors.New("user not found")
+	// ErrSingleTenant rejects operations that would create a second workspace
+	// while the store is in fail-closed single-tenant mode.
+	ErrSingleTenant = errors.New("single-tenant deployment does not allow additional workspaces")
 	// ErrStore wraps unexpected database errors.
 	ErrStore = errors.New("account store failure")
 )
@@ -50,7 +53,7 @@ const (
 	RoleViewer = "viewer"
 
 	defaultSessionTTL = 30 * 24 * time.Hour
-	defaultIterations = 120_000
+	defaultIterations = 600_000
 
 	maxNameRunes     = 120
 	maxTenantRunes   = 120
@@ -138,16 +141,21 @@ type Options struct {
 	Iterations int
 	Now        func() time.Time
 	Rand       io.Reader
+	// SingleTenant rejects registration after the first workspace and all
+	// additional workspace creation. Concurrent registration is serialized
+	// with a transaction-scoped advisory lock.
+	SingleTenant bool
 }
 
 // Store is the PostgreSQL-backed account repository.
 type Store struct {
-	db         *sql.DB
-	now        func() time.Time
-	rand       io.Reader
-	sessionTTL time.Duration
-	iterations int
-	dummyHash  string
+	db           *sql.DB
+	now          func() time.Time
+	rand         io.Reader
+	sessionTTL   time.Duration
+	iterations   int
+	dummyHash    string
+	singleTenant bool
 }
 
 type dbtx interface {
@@ -186,6 +194,24 @@ var schemaStatements = []string{
 		revoked_at TIMESTAMPTZ
 	)`,
 	`CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id)`,
+	`CREATE TABLE IF NOT EXISTS api_keys (
+		id TEXT PRIMARY KEY,
+		tenant_id TEXT REFERENCES tenants(id) ON DELETE CASCADE,
+		owner_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+		name TEXT NOT NULL,
+		actor TEXT NOT NULL,
+		scope TEXT NOT NULL CHECK (scope IN ('read','write')),
+		secret_hash TEXT NOT NULL UNIQUE,
+		created_at TIMESTAMPTZ NOT NULL,
+		expires_at TIMESTAMPTZ,
+		revoked_at TIMESTAMPTZ,
+		revoke_reason TEXT NOT NULL DEFAULT '',
+		rotated_from_id TEXT,
+		grace_until TIMESTAMPTZ,
+		last_used_at TIMESTAMPTZ,
+		source TEXT NOT NULL DEFAULT 'managed'
+	)`,
+	`CREATE INDEX IF NOT EXISTS api_keys_tenant_idx ON api_keys(tenant_id)`,
 }
 
 // New builds a Store with production defaults and applies the schema.
@@ -220,12 +246,13 @@ func NewWithOptions(db *sql.DB, opts Options) (*Store, error) {
 		return nil, fmt.Errorf("%w: %v", ErrStore, err)
 	}
 	return &Store{
-		db:         db,
-		now:        opts.Now,
-		rand:       opts.Rand,
-		sessionTTL: opts.SessionTTL,
-		iterations: opts.Iterations,
-		dummyHash:  dummy,
+		db:           db,
+		now:          opts.Now,
+		rand:         opts.Rand,
+		sessionTTL:   opts.SessionTTL,
+		iterations:   opts.Iterations,
+		dummyHash:    dummy,
+		singleTenant: opts.SingleTenant,
 	}, nil
 }
 
@@ -235,6 +262,64 @@ func (s *Store) Ping(ctx context.Context) error {
 		return errors.New("accounts: not configured")
 	}
 	return s.db.PingContext(ctx)
+}
+
+// CountTenants returns the number of workspaces in the database so startup and
+// readiness can enforce the fail-closed single-tenant deployment guard.
+func (s *Store) CountTenants(ctx context.Context) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, errors.New("accounts: not configured")
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM tenants`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("%w: count tenants: %v", ErrStore, err)
+	}
+	return n, nil
+}
+
+// SoleTenantID returns the single workspace ID when exactly one exists.
+func (s *Store) SoleTenantID(ctx context.Context) (string, error) {
+	if s == nil || s.db == nil {
+		return "", errors.New("accounts: not configured")
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM tenants ORDER BY created_at ASC, id ASC LIMIT 2`)
+	if err != nil {
+		return "", fmt.Errorf("%w: list tenants: %v", ErrStore, err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", fmt.Errorf("%w: scan tenant: %v", ErrStore, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("%w: tenant rows: %v", ErrStore, err)
+	}
+	if len(ids) != 1 {
+		return "", newErr(ErrSingleTenant, fmt.Sprintf("single-tenant deployment requires exactly one workspace (found %d)", len(ids)))
+	}
+	return ids[0], nil
+}
+
+// lockSingleTenant serializes registration in single-tenant mode and rejects
+// registration once any workspace exists. The advisory lock is released when
+// the transaction commits or rolls back.
+func lockSingleTenant(ctx context.Context, tx *sql.Tx) error {
+	const lockKey = 735019431
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, lockKey); err != nil {
+		return fmt.Errorf("%w: single-tenant lock: %v", ErrStore, err)
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM tenants`).Scan(&n); err != nil {
+		return fmt.Errorf("%w: count tenants: %v", ErrStore, err)
+	}
+	if n > 0 {
+		return newErr(ErrSingleTenant, ErrSingleTenant.Error())
+	}
+	return nil
 }
 
 // ValidRole reports whether role is a known membership role.
@@ -397,6 +482,12 @@ func (s *Store) Register(ctx context.Context, in RegisterInput) (SessionBundle, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if s.singleTenant {
+		if err := lockSingleTenant(ctx, tx); err != nil {
+			return SessionBundle{}, err
+		}
+	}
+
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO users (id, email, name, password_hash, created_at) VALUES ($1,$2,$3,$4,$5)`,
 		userID, email, name, passwordHash, now); err != nil {
@@ -414,6 +505,15 @@ func (s *Store) Register(ctx context.Context, in RegisterInput) (SessionBundle, 
 		`INSERT INTO memberships (tenant_id, user_id, role, created_at) VALUES ($1,$2,$3,$4)`,
 		tenantID, userID, RoleOwner, now); err != nil {
 		return SessionBundle{}, fmt.Errorf("%w: create membership: %v", ErrStore, err)
+	}
+	if s.singleTenant {
+		var workspaceCount int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM tenants`).Scan(&workspaceCount); err != nil {
+			return SessionBundle{}, fmt.Errorf("%w: count tenants: %v", ErrStore, err)
+		}
+		if workspaceCount > 1 {
+			return SessionBundle{}, newErr(ErrSingleTenant, ErrSingleTenant.Error())
+		}
 	}
 	token, expires, err := s.insertSession(ctx, tx, userID, tenantID, now)
 	if err != nil {
@@ -457,6 +557,15 @@ func (s *Store) Login(ctx context.Context, emailRaw, password string) (SessionBu
 	}
 	if !verifyPassword(passwordHash, password) {
 		return SessionBundle{}, ErrInvalidCredentials
+	}
+	if iters := passwordIterations(passwordHash); iters > 0 && iters < s.iterations {
+		newHash, herr := hashPassword(password, s.iterations, s.rand)
+		if herr != nil {
+			return SessionBundle{}, fmt.Errorf("%w: %v", ErrStore, herr)
+		}
+		if _, uerr := s.db.ExecContext(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, user.ID, newHash); uerr != nil {
+			return SessionBundle{}, fmt.Errorf("%w: rehash password: %v", ErrStore, uerr)
+		}
 	}
 	var tenant Tenant
 	var role string
@@ -566,6 +675,9 @@ func listMemberships(ctx context.Context, q dbtx, userID string) ([]Membership, 
 
 // CreateTenant creates a new workspace owned by userID.
 func (s *Store) CreateTenant(ctx context.Context, userID, nameRaw string) (Tenant, error) {
+	if s.singleTenant {
+		return Tenant{}, newErr(ErrSingleTenant, ErrSingleTenant.Error())
+	}
 	if !validPrefixedID("usr", userID) {
 		return Tenant{}, newErr(ErrNotFound, "user not found")
 	}

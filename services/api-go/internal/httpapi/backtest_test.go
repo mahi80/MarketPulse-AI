@@ -45,6 +45,7 @@ func serverWithBacktester(t *testing.T, bt Backtester) (*Server, *bytes.Buffer) 
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { _ = s.Close() })
 	return s, auditBuf
 }
 

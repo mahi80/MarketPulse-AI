@@ -253,6 +253,7 @@ func TestQualityHolidaysFileRemovesSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { _ = s.Close() })
 	h := s.Handler()
 
 	csv := `ts,open,high,low,close,volume

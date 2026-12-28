@@ -7,6 +7,7 @@ package auth
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -119,6 +120,26 @@ func validateSecret(secret string) error {
 		}
 	}
 	return nil
+}
+
+// KeyDescriptor exposes a configured key's metadata and secret hash (never the
+// raw secret) for inventory/migration into the account database.
+type KeyDescriptor struct {
+	Actor   string
+	Scope   Scope
+	HashHex string
+}
+
+// Descriptors returns non-secret metadata for all configured keys.
+func (a *Authenticator) Descriptors() []KeyDescriptor {
+	if a == nil || len(a.keys) == 0 {
+		return nil
+	}
+	out := make([]KeyDescriptor, 0, len(a.keys))
+	for _, k := range a.keys {
+		out = append(out, KeyDescriptor{Actor: k.actor, Scope: k.scope, HashHex: hex.EncodeToString(k.hash[:])})
+	}
+	return out
 }
 
 // Enabled reports whether any API keys are configured.
