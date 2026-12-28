@@ -52,7 +52,7 @@ var (
 )
 
 var (
-	importIDRe = regexp.MustCompile(`^tb-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}(-[0-9]+)?$`)
+	importIDRe = regexp.MustCompile(`^tb-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}(?:-([2-9]|[1-9][0-9]+))?$`)
 	// fillSymbolRe is looser than the bars symbol rule so real broker symbols
 	// such as M&M-L are accepted, but still safe to appear in JSON and logs.
 	fillSymbolRe = regexp.MustCompile(`^[A-Z0-9][A-Z0-9._&-]{0,47}$`)
@@ -656,7 +656,41 @@ func (s *Service) importCSV(r io.Reader, source, fileName, actor string) (Import
 	return Import{}, fmt.Errorf("%w: too many imports for %s", ErrStore, base)
 }
 
-// Imports lists stored tradebook imports newest first.
+// parseImportID validates canonical import id syntax: base id with an
+// optional collision suffix 2..maxImportSuffix (no leading zero, suffix 1 is
+// not canonical, overflow and out-of-range suffixes are rejected).
+func parseImportID(id string) (string, int, error) {
+	if !importIDRe.MatchString(id) {
+		return "", 0, fmt.Errorf("invalid import id %q", id)
+	}
+	parts := strings.Split(id, "-")
+	base := strings.Join(parts[:3], "-")
+	suffix := 1
+	if len(parts) == 4 {
+		raw := parts[3]
+		if len(raw) > 9 {
+			return "", 0, errors.New("import id suffix out of range")
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 2 || n > maxImportSuffix {
+			return "", 0, errors.New("import id suffix out of range")
+		}
+		suffix = n
+	}
+	if _, err := time.Parse("20060102T150405Z", parts[1]); err != nil {
+		return "", 0, errors.New("import id timestamp is invalid")
+	}
+	return base, suffix, nil
+}
+
+func validImportID(id string) bool {
+	_, _, err := parseImportID(id)
+	return err == nil
+}
+
+// Imports lists stored tradebook imports newest first. Every canonical .json
+// import is validated; invalid filenames, symlinks and corrupt/partial files
+// fail the listing explicitly instead of being skipped or mis-summarized.
 func (s *Service) Imports() ([]ImportSummary, error) {
 	out := []ImportSummary{}
 	if s.dir == "" {
@@ -670,10 +704,17 @@ func (s *Service) Imports() ([]ImportSummary, error) {
 		return nil, fmt.Errorf("%w: list imports: %v", ErrStore, err)
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+		name := e.Name()
+		if e.Type()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: corrupt import entry %q: symlink not allowed", ErrStore, name)
+		}
+		if e.IsDir() || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		id := strings.TrimSuffix(e.Name(), ".json")
+		id := strings.TrimSuffix(name, ".json")
+		if _, _, err := parseImportID(id); err != nil {
+			return nil, fmt.Errorf("%w: corrupt import %s: %v", ErrStore, name, err)
+		}
 		imp, err := s.read(id)
 		if err != nil {
 			return nil, err
@@ -686,30 +727,22 @@ func (s *Service) Imports() ([]ImportSummary, error) {
 
 // importNewer orders ids newest first: tb-<timestamp>-<digest>[-<n>] compares
 // timestamp and digest lexicographically and the collision suffix numerically.
+// Invalid ids fall back to lexical ordering without being read as suffix zero.
 func importNewer(a, b string) bool {
-	pa, pb := strings.Split(a, "-"), strings.Split(b, "-")
-	if len(pa) < 3 || len(pb) < 3 {
+	ba, sa, ea := parseImportID(a)
+	bb, sb, eb := parseImportID(b)
+	if ea != nil || eb != nil {
 		return a > b
 	}
-	if pa[1] != pb[1] {
-		return pa[1] > pb[1]
-	}
-	if pa[2] != pb[2] {
-		return pa[2] > pb[2]
-	}
-	sa, sb := 1, 1
-	if len(pa) > 3 {
-		sa, _ = strconv.Atoi(pa[3])
-	}
-	if len(pb) > 3 {
-		sb, _ = strconv.Atoi(pb[3])
+	if ba != bb {
+		return ba > bb
 	}
 	return sa > sb
 }
 
 // Import returns one stored tradebook import by id.
 func (s *Service) Import(id string) (Import, error) {
-	if !importIDRe.MatchString(id) {
+	if !validImportID(id) {
 		return Import{}, fmt.Errorf("%w: %q", ErrInvalidID, id)
 	}
 	if s.dir == "" {
@@ -719,7 +752,21 @@ func (s *Service) Import(id string) (Import, error) {
 }
 
 func (s *Service) read(id string) (Import, error) {
-	raw, err := os.ReadFile(filepath.Join(s.dir, id+".json"))
+	if !validImportID(id) {
+		return Import{}, fmt.Errorf("%w: corrupt import %s: invalid id syntax", ErrStore, id)
+	}
+	path := filepath.Join(s.dir, id+".json")
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Import{}, fmt.Errorf("%w: import %q", ErrNotFound, id)
+		}
+		return Import{}, fmt.Errorf("%w: read import %s: %v", ErrStore, id, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return Import{}, fmt.Errorf("%w: corrupt import %s: not a regular file", ErrStore, id)
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return Import{}, fmt.Errorf("%w: import %q", ErrNotFound, id)
@@ -731,8 +778,9 @@ func (s *Service) read(id string) (Import, error) {
 		return Import{}, fmt.Errorf("%w: corrupt import %s: %v", ErrStore, id, err)
 	}
 	if imp.ImportID == "" {
-		imp.ImportID = id
-	} else if imp.ImportID != id {
+		return Import{}, fmt.Errorf("%w: corrupt import %s: missing import_id", ErrStore, id)
+	}
+	if imp.ImportID != id {
 		return Import{}, fmt.Errorf("%w: corrupt import %s: import_id %q does not match file name", ErrStore, id, imp.ImportID)
 	}
 	if imp.Symbols == nil {

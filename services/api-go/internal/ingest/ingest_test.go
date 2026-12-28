@@ -854,3 +854,180 @@ func TestDryRunApplyParityForUpdateAndInsert(t *testing.T) {
 		t.Fatalf("rerun parity: dry=%+v apply=%+v", dry2, apply2)
 	}
 }
+
+func TestReceiptListingValidatesEntriesAndReportsCorruption(t *testing.T) {
+	svc, _, _ := newFixture(t, nil)
+	man := baseUDiffManifest()
+	body := udiffHeader + "2026-04-27,RELIANCE,EQ,100,101,99,100,10,x\n"
+	rep, err := svc.Run(Request{Manifest: mustJSON(t, man), Files: map[string][]byte{man.Files[0].Path: []byte(body)}})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	dir := filepath.Join(svc.dataDir, "ingestions")
+	validPath := filepath.Join(dir, rep.ReceiptID+".json")
+	validRaw, err := os.ReadFile(validPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reset := func() {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+		if err := os.WriteFile(validPath, validRaw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name  string
+		setup func(t *testing.T)
+		want  string
+	}{
+		{"invalid filename", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, "not-an-id.json"), []byte("{}"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "not-an-id.json"},
+		{"empty json", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, rep.ReceiptID+".json"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "corrupt receipt"},
+		{"malformed json", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, rep.ReceiptID+".json"), []byte("{"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "corrupt receipt"},
+		{"missing outer id", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, rep.ReceiptID+".json"), []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "missing receipt_id"},
+		{"invalid suffix one", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, rep.ReceiptID+"-1.json"), []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "invalid receipt id"},
+		{"invalid suffix leading zero", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, rep.ReceiptID+"-02.json"), []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "invalid receipt id"},
+		{"invalid suffix zero", func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, rep.ReceiptID+"-0.json"), []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "invalid receipt id"},
+		{"suffix above writer limit", func(t *testing.T) {
+			name := rep.ReceiptID + "-10001.json"
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "out of range"},
+		{"huge suffix overflow", func(t *testing.T) {
+			name := rep.ReceiptID + "-999999999999999999999999999.json"
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "out of range"},
+		{"symlink entry", func(t *testing.T) {
+			target := filepath.Join(dir, rep.ReceiptID+".json")
+			link := filepath.Join(dir, "ing-20260428T130000Z-deadbeef.json")
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+		}, "symlink not allowed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reset()
+			tc.setup(t)
+			_, err := svc.Receipts()
+			if err == nil || !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Receipts err = %v, want ErrStore containing %q", err, tc.want)
+			}
+		})
+	}
+	if _, err := svc.Receipt(rep.ReceiptID + "-99999999999999999999"); !errors.Is(err, ErrRequest) {
+		t.Fatalf("direct huge suffix err = %v", err)
+	}
+	reset()
+	if err := os.WriteFile(filepath.Join(dir, ".stale.json.123.tmp"), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := svc.Receipts()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list after temp = %d err=%v", len(list), err)
+	}
+}
+
+func TestReceiptListingOrdersSuffixesTwoTenHundred(t *testing.T) {
+	svc, _, _ := newFixture(t, nil)
+	dir := filepath.Join(svc.dataDir, "ingestions")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := "ing-20260428T130000Z-a1b2c3d4"
+	for _, id := range []string{base, base + "-2", base + "-10", base + "-100"} {
+		raw, _ := json.Marshal(Receipt{ReceiptID: id, Report: Report{ReceiptID: id}})
+		if err := os.WriteFile(filepath.Join(dir, id+".json"), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := svc.Receipts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{base + "-100", base + "-10", base + "-2", base}
+	if len(list) != len(want) {
+		t.Fatalf("len=%d", len(list))
+	}
+	for i := range want {
+		if list[i].ReceiptID != want[i] {
+			t.Fatalf("order[%d] = %s, want %s (all=%v)", i, list[i].ReceiptID, want[i], list)
+		}
+	}
+}
+
+func TestReceiptListingConcurrentWithWriters(t *testing.T) {
+	svc, _, _ := newFixture(t, nil)
+	fixed := time.Date(2026, 4, 28, 13, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return fixed }
+	man := baseUDiffManifest()
+	files := map[string][]byte{man.Files[0].Path: []byte(udiffHeader + "2026-04-27,RELIANCE,EQ,100,101,99,100,10,x\n")}
+	var wg sync.WaitGroup
+	errs := make(chan error, 40)
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				if _, err := svc.Run(Request{Manifest: mustJSON(t, man), Files: files}); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}()
+	}
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				if _, err := svc.Receipts(); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent listing/writer error: %v", err)
+	}
+	list, err := svc.Receipts()
+	if err != nil || len(list) != 25 {
+		t.Fatalf("final list = %d err=%v", len(list), err)
+	}
+}

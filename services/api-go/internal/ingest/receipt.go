@@ -16,7 +16,7 @@ import (
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/atomicfile"
 )
 
-var receiptIDRe = regexp.MustCompile(`^ing-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}(-[0-9]+)?$`)
+var receiptIDRe = regexp.MustCompile(`^ing-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}(?:-([2-9]|[1-9][0-9]+))?$`)
 
 // Receipt is the persisted record of one applied delivery: the normalized
 // manifest, the full report and the content digest that names it. Receipts are
@@ -121,7 +121,44 @@ func (s *Service) writeReceipt(m Manifest, files map[string][]byte, rep *Report,
 	return "", fmt.Errorf("%w: too many receipts for %s", ErrStore, base)
 }
 
-// Receipts lists stored receipts newest first.
+// parseReceiptID validates canonical receipt id syntax: base id with an
+// optional collision suffix 2..maxReceiptSuffix (no leading zero, leading
+// suffix 1 is not canonical, overflow and out-of-range suffixes are rejected).
+func parseReceiptID(id string) (string, int, error) {
+	if !receiptIDRe.MatchString(id) {
+		return "", 0, fmt.Errorf("invalid receipt id %q", id)
+	}
+	parts := strings.Split(id, "-")
+	base := strings.Join(parts[:3], "-")
+	suffix := 1
+	if len(parts) == 4 {
+		// Regex allows arbitrary digits after a non-zero start; parse with
+		// saturation semantics so huge values cannot overflow to a small int.
+		raw := parts[3]
+		if len(raw) > 9 {
+			return "", 0, fmt.Errorf("receipt id suffix out of range")
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 2 || n > maxReceiptSuffix {
+			return "", 0, fmt.Errorf("receipt id suffix out of range")
+		}
+		suffix = n
+	}
+	if _, err := time.Parse("20060102T150405Z", parts[1]); err != nil {
+		return "", 0, fmt.Errorf("receipt id timestamp is invalid")
+	}
+	return base, suffix, nil
+}
+
+func validReceiptID(id string) bool {
+	_, _, err := parseReceiptID(id)
+	return err == nil
+}
+
+// Receipts lists stored receipts newest first. Every canonical .json receipt
+// is validated; invalid filenames, symlinks and corrupt/partial files fail the
+// listing explicitly with operator diagnostics instead of being skipped or
+// silently summarized.
 func (s *Service) Receipts() ([]ReceiptSummary, error) {
 	out := []ReceiptSummary{}
 	if s.dataDir == "" {
@@ -136,10 +173,17 @@ func (s *Service) Receipts() ([]ReceiptSummary, error) {
 		return nil, fmt.Errorf("%w: list receipts: %v", ErrStore, err)
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+		name := e.Name()
+		if e.Type()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: corrupt receipt entry %q: symlink not allowed", ErrStore, name)
+		}
+		if e.IsDir() || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		id := strings.TrimSuffix(e.Name(), ".json")
+		id := strings.TrimSuffix(name, ".json")
+		if _, _, err := parseReceiptID(id); err != nil {
+			return nil, fmt.Errorf("%w: corrupt receipt %s: %v", ErrStore, name, err)
+		}
 		rec, err := s.readReceipt(dir, id)
 		if err != nil {
 			return nil, err
@@ -170,32 +214,24 @@ func (s *Service) Receipts() ([]ReceiptSummary, error) {
 
 // receiptNewer orders receipt ids newest first: base ids are
 // ing-<timestamp>-<digest>[-<n>], so timestamps and digests compare
-// lexicographically while the collision suffix must compare numerically
-// (-10 is newer than -2).
+// lexicographically while the collision suffix compares numerically
+// (-10 is newer than -2). Callers validate ids before sorting; invalid ids
+// fall back to lexical ordering without being interpreted as suffix zero.
 func receiptNewer(a, b string) bool {
-	pa, pb := strings.Split(a, "-"), strings.Split(b, "-")
-	if len(pa) < 3 || len(pb) < 3 {
+	ba, sa, ea := parseReceiptID(a)
+	bb, sb, eb := parseReceiptID(b)
+	if ea != nil || eb != nil {
 		return a > b
 	}
-	if pa[1] != pb[1] {
-		return pa[1] > pb[1]
-	}
-	if pa[2] != pb[2] {
-		return pa[2] > pb[2]
-	}
-	sa, sb := 1, 1
-	if len(pa) > 3 {
-		sa, _ = strconv.Atoi(pa[3])
-	}
-	if len(pb) > 3 {
-		sb, _ = strconv.Atoi(pb[3])
+	if ba != bb {
+		return ba > bb
 	}
 	return sa > sb
 }
 
 // Receipt returns one stored receipt by id.
 func (s *Service) Receipt(id string) (Receipt, error) {
-	if !receiptIDRe.MatchString(id) {
+	if !validReceiptID(id) {
 		return Receipt{}, fmt.Errorf("%w: invalid receipt id %q", ErrRequest, id)
 	}
 	if s.dataDir == "" {
@@ -205,7 +241,21 @@ func (s *Service) Receipt(id string) (Receipt, error) {
 }
 
 func (s *Service) readReceipt(dir, id string) (Receipt, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, id+".json"))
+	if !validReceiptID(id) {
+		return Receipt{}, fmt.Errorf("%w: corrupt receipt %s: invalid id syntax", ErrStore, id)
+	}
+	path := filepath.Join(dir, id+".json")
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Receipt{}, fmt.Errorf("%w: receipt %q", ErrNotFound, id)
+		}
+		return Receipt{}, fmt.Errorf("%w: read receipt %s: %v", ErrStore, id, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return Receipt{}, fmt.Errorf("%w: corrupt receipt %s: not a regular file", ErrStore, id)
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return Receipt{}, fmt.Errorf("%w: receipt %q", ErrNotFound, id)
@@ -217,8 +267,9 @@ func (s *Service) readReceipt(dir, id string) (Receipt, error) {
 		return Receipt{}, fmt.Errorf("%w: corrupt receipt %s: %v", ErrStore, id, err)
 	}
 	if rec.ReceiptID == "" {
-		rec.ReceiptID = id
-	} else if rec.ReceiptID != id {
+		return Receipt{}, fmt.Errorf("%w: corrupt receipt %s: missing receipt_id", ErrStore, id)
+	}
+	if rec.ReceiptID != id {
 		return Receipt{}, fmt.Errorf("%w: corrupt receipt %s: receipt_id %q does not match file name", ErrStore, id, rec.ReceiptID)
 	}
 	if rec.Report.ReceiptID != "" && rec.Report.ReceiptID != id {
