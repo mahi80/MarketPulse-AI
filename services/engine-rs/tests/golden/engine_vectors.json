@@ -1,0 +1,2246 @@
+{
+  "description": "Independent Python-generated golden vectors for mp-engine",
+  "tolerance": {
+    "calendar": 0,
+    "costs_abs": 1e-08,
+    "greeks_rel": 1e-05,
+    "payoff_abs": 1e-06,
+    "backtest_rel": 1e-07
+  },
+  "calendar": {
+    "holidays": [
+      "2026-12-29",
+      "2027-01-26",
+      "2027-03-10"
+    ],
+    "cases": [
+      {
+        "exchange": "nse",
+        "date": "2026-12-27",
+        "is_trading_day": false,
+        "weekly_expiry": "2026-12-22",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "bse",
+        "date": "2026-12-27",
+        "is_trading_day": false,
+        "weekly_expiry": "2026-12-24",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "nse",
+        "date": "2026-12-28",
+        "is_trading_day": true,
+        "weekly_expiry": "2026-12-28",
+        "is_weekly_expiry": true,
+        "is_monthly_expiry": true
+      },
+      {
+        "exchange": "bse",
+        "date": "2026-12-28",
+        "is_trading_day": true,
+        "weekly_expiry": "2026-12-31",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "nse",
+        "date": "2026-12-29",
+        "is_trading_day": false,
+        "weekly_expiry": "2026-12-28",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "bse",
+        "date": "2026-12-29",
+        "is_trading_day": false,
+        "weekly_expiry": "2026-12-31",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "nse",
+        "date": "2026-12-30",
+        "is_trading_day": true,
+        "weekly_expiry": "2026-12-28",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "bse",
+        "date": "2026-12-30",
+        "is_trading_day": true,
+        "weekly_expiry": "2026-12-31",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "nse",
+        "date": "2026-12-31",
+        "is_trading_day": true,
+        "weekly_expiry": "2026-12-28",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "bse",
+        "date": "2026-12-31",
+        "is_trading_day": true,
+        "weekly_expiry": "2026-12-31",
+        "is_weekly_expiry": true,
+        "is_monthly_expiry": true
+      },
+      {
+        "exchange": "nse",
+        "date": "2027-01-05",
+        "is_trading_day": true,
+        "weekly_expiry": "2027-01-05",
+        "is_weekly_expiry": true,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "bse",
+        "date": "2027-01-05",
+        "is_trading_day": true,
+        "weekly_expiry": "2027-01-07",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "nse",
+        "date": "2027-01-25",
+        "is_trading_day": true,
+        "weekly_expiry": "2027-01-25",
+        "is_weekly_expiry": true,
+        "is_monthly_expiry": true
+      },
+      {
+        "exchange": "bse",
+        "date": "2027-01-25",
+        "is_trading_day": true,
+        "weekly_expiry": "2027-01-28",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "nse",
+        "date": "2027-01-26",
+        "is_trading_day": false,
+        "weekly_expiry": "2027-01-25",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "bse",
+        "date": "2027-01-26",
+        "is_trading_day": false,
+        "weekly_expiry": "2027-01-28",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "nse",
+        "date": "2027-01-27",
+        "is_trading_day": true,
+        "weekly_expiry": "2027-01-25",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "bse",
+        "date": "2027-01-27",
+        "is_trading_day": true,
+        "weekly_expiry": "2027-01-28",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "nse",
+        "date": "2027-01-28",
+        "is_trading_day": true,
+        "weekly_expiry": "2027-01-25",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "bse",
+        "date": "2027-01-28",
+        "is_trading_day": true,
+        "weekly_expiry": "2027-01-28",
+        "is_weekly_expiry": true,
+        "is_monthly_expiry": true
+      },
+      {
+        "exchange": "nse",
+        "date": "2027-02-02",
+        "is_trading_day": true,
+        "weekly_expiry": "2027-02-02",
+        "is_weekly_expiry": true,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "bse",
+        "date": "2027-02-02",
+        "is_trading_day": true,
+        "weekly_expiry": "2027-02-04",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "nse",
+        "date": "2027-03-09",
+        "is_trading_day": true,
+        "weekly_expiry": "2027-03-09",
+        "is_weekly_expiry": true,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "bse",
+        "date": "2027-03-09",
+        "is_trading_day": true,
+        "weekly_expiry": "2027-03-11",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "nse",
+        "date": "2027-03-10",
+        "is_trading_day": false,
+        "weekly_expiry": "2027-03-09",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      },
+      {
+        "exchange": "bse",
+        "date": "2027-03-10",
+        "is_trading_day": false,
+        "weekly_expiry": "2027-03-11",
+        "is_weekly_expiry": false,
+        "is_monthly_expiry": false
+      }
+    ],
+    "session_cases": [
+      {
+        "datetime": "2026-12-28 09:00",
+        "market_open": false,
+        "pre_open": true,
+        "minutes_since_open": -15,
+        "near_close_window": 10,
+        "near_close": false
+      },
+      {
+        "datetime": "2026-12-28 09:05",
+        "market_open": false,
+        "pre_open": true,
+        "minutes_since_open": -10,
+        "near_close_window": 10,
+        "near_close": false
+      },
+      {
+        "datetime": "2026-12-28 09:14",
+        "market_open": false,
+        "pre_open": true,
+        "minutes_since_open": -1,
+        "near_close_window": 10,
+        "near_close": false
+      },
+      {
+        "datetime": "2026-12-28 09:15",
+        "market_open": true,
+        "pre_open": false,
+        "minutes_since_open": 0,
+        "near_close_window": 10,
+        "near_close": false
+      },
+      {
+        "datetime": "2026-12-28 10:15",
+        "market_open": true,
+        "pre_open": false,
+        "minutes_since_open": 60,
+        "near_close_window": 10,
+        "near_close": false
+      },
+      {
+        "datetime": "2026-12-28 15:20",
+        "market_open": true,
+        "pre_open": false,
+        "minutes_since_open": 365,
+        "near_close_window": 10,
+        "near_close": true
+      },
+      {
+        "datetime": "2026-12-28 15:25",
+        "market_open": true,
+        "pre_open": false,
+        "minutes_since_open": 370,
+        "near_close_window": 10,
+        "near_close": true
+      },
+      {
+        "datetime": "2026-12-28 15:29",
+        "market_open": true,
+        "pre_open": false,
+        "minutes_since_open": 374,
+        "near_close_window": 10,
+        "near_close": true
+      },
+      {
+        "datetime": "2026-12-28 15:30",
+        "market_open": false,
+        "pre_open": false,
+        "minutes_since_open": 375,
+        "near_close_window": 10,
+        "near_close": true
+      },
+      {
+        "datetime": "2026-12-27 11:00",
+        "market_open": false,
+        "pre_open": false,
+        "minutes_since_open": 105,
+        "near_close_window": 10,
+        "near_close": false
+      },
+      {
+        "datetime": "2026-12-29 11:00",
+        "market_open": false,
+        "pre_open": false,
+        "minutes_since_open": 105,
+        "near_close_window": 10,
+        "near_close": false
+      }
+    ]
+  },
+  "costs": {
+    "schedules": [
+      {
+        "id": "nse-fno-2023-04",
+        "market": "equity_fno",
+        "effective_from_ts": 1680287400,
+        "config": {
+          "brokerage_per_order": 20.0,
+          "stt_options_sell": 0.0005,
+          "stt_futures_sell": 0.0001,
+          "exchange_txn_options": 0.0005,
+          "exchange_txn_futures": 1.9e-05,
+          "stamp_duty_options_buy": 3e-05,
+          "stamp_duty_futures_buy": 2e-05,
+          "sebi_fee": 1e-06,
+          "gst": 0.18
+        }
+      },
+      {
+        "id": "nse-fno-2024-10",
+        "market": "equity_fno",
+        "effective_from_ts": 1727721000,
+        "config": {
+          "brokerage_per_order": 20.0,
+          "stt_options_sell": 0.001,
+          "stt_futures_sell": 0.0002,
+          "exchange_txn_options": 0.0003503,
+          "exchange_txn_futures": 1.73e-05,
+          "stamp_duty_options_buy": 3e-05,
+          "stamp_duty_futures_buy": 2e-05,
+          "sebi_fee": 1e-06,
+          "gst": 0.18
+        }
+      },
+      {
+        "id": "nse-fno-2026-03",
+        "market": "equity_fno",
+        "effective_from_ts": 1772303400,
+        "config": {
+          "brokerage_per_order": 20.0,
+          "stt_options_sell": 0.001,
+          "stt_futures_sell": 0.0002,
+          "exchange_txn_options": 0.0003553,
+          "exchange_txn_futures": 1.83e-05,
+          "stamp_duty_options_buy": 3e-05,
+          "stamp_duty_futures_buy": 2e-05,
+          "sebi_fee": 1e-06,
+          "gst": 0.18
+        }
+      },
+      {
+        "id": "nse-fno-2026-04",
+        "market": "equity_fno",
+        "effective_from_ts": 1774981800,
+        "config": {
+          "brokerage_per_order": 20.0,
+          "stt_options_sell": 0.0015,
+          "stt_futures_sell": 0.0005,
+          "exchange_txn_options": 0.0003553,
+          "exchange_txn_futures": 1.83e-05,
+          "stamp_duty_options_buy": 3e-05,
+          "stamp_duty_futures_buy": 2e-05,
+          "sebi_fee": 1e-06,
+          "gst": 0.18
+        }
+      },
+      {
+        "id": "mcx-com-2026-04",
+        "market": "mcx_non_agri",
+        "effective_from_ts": 1774981800,
+        "config": {
+          "brokerage_per_order": 20.0,
+          "stt_options_sell": 0.0005,
+          "stt_futures_sell": 0.0001,
+          "exchange_txn_options": 0.000418,
+          "exchange_txn_futures": 2.1e-05,
+          "stamp_duty_options_buy": 3e-05,
+          "stamp_duty_futures_buy": 2e-05,
+          "sebi_fee": 1e-06,
+          "gst": 0.18
+        }
+      },
+      {
+        "id": "mcx-com-agri-2026-04",
+        "market": "mcx_agri",
+        "effective_from_ts": 1774981800,
+        "config": {
+          "brokerage_per_order": 20.0,
+          "stt_options_sell": 0.0,
+          "stt_futures_sell": 0.0,
+          "exchange_txn_options": 0.000418,
+          "exchange_txn_futures": 2.1e-05,
+          "stamp_duty_options_buy": 3e-05,
+          "stamp_duty_futures_buy": 2e-05,
+          "sebi_fee": 1e-07,
+          "gst": 0.18
+        }
+      }
+    ],
+    "selection": [
+      {
+        "market": "equity_fno",
+        "ts": 1680287399,
+        "schedule_id": "nse-fno-2023-04"
+      },
+      {
+        "market": "equity_fno",
+        "ts": 1680287400,
+        "schedule_id": "nse-fno-2023-04"
+      },
+      {
+        "market": "equity_fno",
+        "ts": 1774981799,
+        "schedule_id": "nse-fno-2026-03"
+      },
+      {
+        "market": "equity_fno",
+        "ts": 1774981800,
+        "schedule_id": "nse-fno-2026-04"
+      },
+      {
+        "market": "equity_fno",
+        "ts": 1774981801,
+        "schedule_id": "nse-fno-2026-04"
+      },
+      {
+        "market": "mcx_non_agri",
+        "ts": 1774981799,
+        "schedule_id": "mcx-com-2026-04"
+      },
+      {
+        "market": "mcx_non_agri",
+        "ts": 1774981800,
+        "schedule_id": "mcx-com-2026-04"
+      },
+      {
+        "market": "mcx_non_agri",
+        "ts": 1774981799,
+        "schedule_id": "mcx-com-2026-04"
+      },
+      {
+        "market": "mcx_non_agri",
+        "ts": 1774981800,
+        "schedule_id": "mcx-com-2026-04"
+      },
+      {
+        "market": "mcx_non_agri",
+        "ts": 1774981801,
+        "schedule_id": "mcx-com-2026-04"
+      },
+      {
+        "market": "mcx_agri",
+        "ts": 1774981799,
+        "schedule_id": "mcx-com-agri-2026-04"
+      },
+      {
+        "market": "mcx_agri",
+        "ts": 1774981800,
+        "schedule_id": "mcx-com-agri-2026-04"
+      },
+      {
+        "market": "mcx_agri",
+        "ts": 1774981799,
+        "schedule_id": "mcx-com-agri-2026-04"
+      },
+      {
+        "market": "mcx_agri",
+        "ts": 1774981800,
+        "schedule_id": "mcx-com-agri-2026-04"
+      },
+      {
+        "market": "mcx_agri",
+        "ts": 1774981801,
+        "schedule_id": "mcx-com-agri-2026-04"
+      }
+    ],
+    "legs": [
+      {
+        "schedule_id": "nse-fno-2026-04",
+        "segment": "futures",
+        "side": "buy",
+        "turnover": 250000.0,
+        "breakdown": {
+          "brokerage": 20.0,
+          "stt": 0.0,
+          "exchange_txn": 4.575,
+          "stamp_duty": 5.0,
+          "sebi_fee": 0.25,
+          "gst": 4.4685
+        },
+        "total": 34.2935
+      },
+      {
+        "schedule_id": "nse-fno-2026-04",
+        "segment": "futures",
+        "side": "sell",
+        "turnover": 250000.0,
+        "breakdown": {
+          "brokerage": 20.0,
+          "stt": 125.0,
+          "exchange_txn": 4.575,
+          "stamp_duty": 0.0,
+          "sebi_fee": 0.25,
+          "gst": 4.4685
+        },
+        "total": 154.2935
+      },
+      {
+        "schedule_id": "nse-fno-2026-04",
+        "segment": "options",
+        "side": "buy",
+        "turnover": 125000.0,
+        "breakdown": {
+          "brokerage": 20.0,
+          "stt": 0.0,
+          "exchange_txn": 44.4125,
+          "stamp_duty": 3.75,
+          "sebi_fee": 0.125,
+          "gst": 11.616749999999998
+        },
+        "total": 79.90424999999999
+      },
+      {
+        "schedule_id": "nse-fno-2026-04",
+        "segment": "options",
+        "side": "sell",
+        "turnover": 125000.0,
+        "breakdown": {
+          "brokerage": 20.0,
+          "stt": 187.5,
+          "exchange_txn": 44.4125,
+          "stamp_duty": 0.0,
+          "sebi_fee": 0.125,
+          "gst": 11.616749999999998
+        },
+        "total": 263.65425
+      },
+      {
+        "schedule_id": "mcx-com-2026-04",
+        "segment": "futures",
+        "side": "buy",
+        "turnover": 60000.0,
+        "breakdown": {
+          "brokerage": 20.0,
+          "stt": 0.0,
+          "exchange_txn": 1.26,
+          "stamp_duty": 1.2000000000000002,
+          "sebi_fee": 0.06,
+          "gst": 3.8376
+        },
+        "total": 26.357599999999998
+      },
+      {
+        "schedule_id": "mcx-com-2026-04",
+        "segment": "futures",
+        "side": "sell",
+        "turnover": 60000.0,
+        "breakdown": {
+          "brokerage": 20.0,
+          "stt": 6.0,
+          "exchange_txn": 1.26,
+          "stamp_duty": 0.0,
+          "sebi_fee": 0.06,
+          "gst": 3.8376
+        },
+        "total": 31.157600000000002
+      },
+      {
+        "schedule_id": "mcx-com-agri-2026-04",
+        "segment": "options",
+        "side": "sell",
+        "turnover": 80000.0,
+        "breakdown": {
+          "brokerage": 20.0,
+          "stt": 0.0,
+          "exchange_txn": 33.440000000000005,
+          "stamp_duty": 0.0,
+          "sebi_fee": 0.008,
+          "gst": 9.620640000000002
+        },
+        "total": 63.06864000000001
+      },
+      {
+        "schedule_id": "mcx-com-agri-2026-04",
+        "segment": "futures",
+        "side": "buy",
+        "turnover": 80000.0,
+        "breakdown": {
+          "brokerage": 20.0,
+          "stt": 0.0,
+          "exchange_txn": 1.68,
+          "stamp_duty": 1.6,
+          "sebi_fee": 0.008,
+          "gst": 3.9038399999999998
+        },
+        "total": 27.19184
+      }
+    ],
+    "round_trips": [
+      {
+        "schedule_id": "nse-fno-2026-04",
+        "segment": "futures",
+        "entry_price": 2500.0,
+        "exit_price": 2550.0,
+        "quantity": 100.0,
+        "breakdown": {
+          "brokerage": 40.0,
+          "stt": 127.5,
+          "exchange_txn": 9.2415,
+          "stamp_duty": 5.0,
+          "sebi_fee": 0.505,
+          "gst": 8.954369999999999
+        },
+        "total": 191.20087
+      },
+      {
+        "schedule_id": "mcx-com-agri-2026-04",
+        "segment": "futures",
+        "entry_price": 6000.0,
+        "exit_price": 6100.0,
+        "quantity": 10.0,
+        "breakdown": {
+          "brokerage": 40.0,
+          "stt": 0.0,
+          "exchange_txn": 2.541,
+          "stamp_duty": 1.2000000000000002,
+          "sebi_fee": 0.0121,
+          "gst": 7.6595580000000005
+        },
+        "total": 51.41265799999999
+      }
+    ]
+  },
+  "greeks": {
+    "cases": [
+      {
+        "input": {
+          "spot": 100.0,
+          "strike": 100.0,
+          "rate": 0.05,
+          "dividend_yield": 0.0,
+          "vol": 0.2,
+          "time_to_expiry": 1.0,
+          "is_call": true
+        },
+        "expected": {
+          "price": 10.450583572185565,
+          "delta": 0.6368306511756191,
+          "gamma": 0.018762017345846895,
+          "vega": 37.52403469169379,
+          "theta": -6.414027546438197,
+          "rho": 53.232481545376345
+        }
+      },
+      {
+        "input": {
+          "spot": 100.0,
+          "strike": 100.0,
+          "rate": 0.05,
+          "dividend_yield": 0.0,
+          "vol": 0.2,
+          "time_to_expiry": 1.0,
+          "is_call": false
+        },
+        "expected": {
+          "price": 5.573526022256971,
+          "delta": -0.3631693488243809,
+          "gamma": 0.018762017345846895,
+          "vega": 37.52403469169379,
+          "theta": -1.6578804239346265,
+          "rho": -41.89046090469506
+        }
+      },
+      {
+        "input": {
+          "spot": 23450.0,
+          "strike": 23500.0,
+          "rate": 0.065,
+          "dividend_yield": 0.012,
+          "vol": 0.14,
+          "time_to_expiry": 0.019178082191780823,
+          "is_call": true
+        },
+        "expected": {
+          "price": 168.67321009281295,
+          "delta": 0.48085177926837974,
+          "gamma": 0.00087627774899261,
+          "vega": 1293.7807626523304,
+          "theta": -5308.9626588886795,
+          "rho": 213.01673177056122
+        }
+      },
+      {
+        "input": {
+          "spot": 25000.0,
+          "strike": 24000.0,
+          "rate": 0.06,
+          "dividend_yield": 0.01,
+          "vol": 0.25,
+          "time_to_expiry": 0.2465753424657534,
+          "is_call": false
+        },
+        "expected": {
+          "price": 665.272802761755,
+          "delta": -0.31122106630483043,
+          "gamma": 0.00011371052352081248,
+          "vega": 4380.970512360071,
+          "theta": -1791.9659614691254,
+          "rho": -2082.5258943408944
+        }
+      },
+      {
+        "input": {
+          "spot": 105.0,
+          "strike": 100.0,
+          "rate": 0.05,
+          "dividend_yield": 0.0,
+          "vol": 0.2,
+          "time_to_expiry": 0.0,
+          "is_call": true
+        },
+        "expected": {
+          "price": 5.0,
+          "delta": 1.0,
+          "gamma": 0.0,
+          "vega": 0.0,
+          "theta": 0.0,
+          "rho": 0.0
+        }
+      }
+    ],
+    "implied_vol_cases": [
+      {
+        "price": 6.139884054853567,
+        "spot": 100.0,
+        "strike": 100.0,
+        "rate": 0.05,
+        "dividend_yield": 0.0,
+        "time_to_expiry": 1.0,
+        "is_call": true,
+        "vol": 0.08
+      },
+      {
+        "price": 1.262826504924977,
+        "spot": 100.0,
+        "strike": 100.0,
+        "rate": 0.05,
+        "dividend_yield": 0.0,
+        "time_to_expiry": 1.0,
+        "is_call": false,
+        "vol": 0.08
+      },
+      {
+        "price": 8.591658312089159,
+        "spot": 100.0,
+        "strike": 100.0,
+        "rate": 0.05,
+        "dividend_yield": 0.0,
+        "time_to_expiry": 1.0,
+        "is_call": true,
+        "vol": 0.15
+      },
+      {
+        "price": 3.714600762160565,
+        "spot": 100.0,
+        "strike": 100.0,
+        "rate": 0.05,
+        "dividend_yield": 0.0,
+        "time_to_expiry": 1.0,
+        "is_call": false,
+        "vol": 0.15
+      },
+      {
+        "price": 12.335998930368717,
+        "spot": 100.0,
+        "strike": 100.0,
+        "rate": 0.05,
+        "dividend_yield": 0.0,
+        "time_to_expiry": 1.0,
+        "is_call": true,
+        "vol": 0.25
+      },
+      {
+        "price": 7.458941380440123,
+        "spot": 100.0,
+        "strike": 100.0,
+        "rate": 0.05,
+        "dividend_yield": 0.0,
+        "time_to_expiry": 1.0,
+        "is_call": false,
+        "vol": 0.25
+      },
+      {
+        "price": 25.523205665609503,
+        "spot": 100.0,
+        "strike": 100.0,
+        "rate": 0.05,
+        "dividend_yield": 0.0,
+        "time_to_expiry": 1.0,
+        "is_call": true,
+        "vol": 0.6
+      },
+      {
+        "price": 20.64614811568091,
+        "spot": 100.0,
+        "strike": 100.0,
+        "rate": 0.05,
+        "dividend_yield": 0.0,
+        "time_to_expiry": 1.0,
+        "is_call": false,
+        "vol": 0.6
+      }
+    ],
+    "invalid_iv_cases": [
+      {
+        "price": 200.0,
+        "spot": 100.0,
+        "strike": 100.0,
+        "rate": 0.05,
+        "dividend_yield": 0.0,
+        "time_to_expiry": 1.0,
+        "is_call": true
+      },
+      {
+        "price": 0.0,
+        "spot": 100.0,
+        "strike": 100.0,
+        "rate": 0.05,
+        "dividend_yield": 0.0,
+        "time_to_expiry": 1.0,
+        "is_call": false
+      }
+    ]
+  },
+  "payoff": {
+    "cases": [
+      {
+        "name": "bull_call_spread",
+        "spot": 100.0,
+        "price_range_pct": 10.0,
+        "price_steps": 21,
+        "rate": 0.065,
+        "dividend_yield": 0.0,
+        "iv_shift_pct": 10.0,
+        "legs": [
+          {
+            "action": "buy",
+            "type": "call",
+            "strike": 100.0,
+            "premium": 6.0,
+            "qty": 1.0
+          },
+          {
+            "action": "sell",
+            "type": "call",
+            "strike": 105.0,
+            "premium": 2.0,
+            "qty": 1.0
+          }
+        ],
+        "expected": {
+          "net_premium": 4.0,
+          "max_profit": 1.0,
+          "max_loss": -4.0,
+          "unbounded_profit": false,
+          "unbounded_loss": false,
+          "breakevens": [
+            104.0
+          ],
+          "expiry_pnl": [
+            -4.0,
+            -4.0,
+            -4.0,
+            -4.0,
+            -4.0,
+            -4.0,
+            -4.0,
+            -4.0,
+            -4.0,
+            -4.0,
+            -4.0,
+            -2.999999999999986,
+            -1.9999999999999858,
+            -0.9999999999999858,
+            1.4210854715202004e-14,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "expiry_spot": [
+            90.0,
+            91.0,
+            92.0,
+            93.0,
+            94.0,
+            95.0,
+            96.0,
+            97.0,
+            98.0,
+            99.0,
+            100.0,
+            101.00000000000001,
+            102.00000000000001,
+            103.00000000000001,
+            104.00000000000001,
+            105.00000000000001,
+            106.00000000000001,
+            107.00000000000001,
+            108.00000000000001,
+            109.00000000000001,
+            110.00000000000001
+          ]
+        }
+      },
+      {
+        "name": "short_straddle",
+        "spot": 100.0,
+        "price_range_pct": 10.0,
+        "price_steps": 21,
+        "rate": 0.065,
+        "dividend_yield": 0.0,
+        "iv_shift_pct": 10.0,
+        "legs": [
+          {
+            "action": "sell",
+            "type": "call",
+            "strike": 100.0,
+            "premium": 5.0,
+            "qty": 1.0
+          },
+          {
+            "action": "sell",
+            "type": "put",
+            "strike": 100.0,
+            "premium": 4.0,
+            "qty": 1.0
+          }
+        ],
+        "expected": {
+          "net_premium": -9.0,
+          "max_profit": 9.0,
+          "max_loss": null,
+          "unbounded_profit": false,
+          "unbounded_loss": true,
+          "breakevens": [
+            91.0,
+            109.0
+          ],
+          "expiry_pnl": [
+            -1.0,
+            0.0,
+            1.0,
+            2.0,
+            3.0,
+            4.0,
+            5.0,
+            6.0,
+            7.0,
+            8.0,
+            9.0,
+            7.999999999999986,
+            6.999999999999986,
+            5.999999999999986,
+            4.999999999999986,
+            3.999999999999986,
+            2.999999999999986,
+            1.9999999999999858,
+            0.9999999999999858,
+            -1.4210854715202004e-14,
+            -1.0000000000000142
+          ],
+          "expiry_spot": [
+            90.0,
+            91.0,
+            92.0,
+            93.0,
+            94.0,
+            95.0,
+            96.0,
+            97.0,
+            98.0,
+            99.0,
+            100.0,
+            101.00000000000001,
+            102.00000000000001,
+            103.00000000000001,
+            104.00000000000001,
+            105.00000000000001,
+            106.00000000000001,
+            107.00000000000001,
+            108.00000000000001,
+            109.00000000000001,
+            110.00000000000001
+          ]
+        }
+      },
+      {
+        "name": "long_put_double",
+        "spot": 100.0,
+        "price_range_pct": 20.0,
+        "price_steps": 11,
+        "rate": 0.065,
+        "dividend_yield": 0.0,
+        "iv_shift_pct": 10.0,
+        "legs": [
+          {
+            "action": "buy",
+            "type": "put",
+            "strike": 100.0,
+            "premium": 4.0,
+            "qty": 2.0
+          }
+        ],
+        "expected": {
+          "net_premium": 8.0,
+          "max_profit": 192.0,
+          "max_loss": -8.0,
+          "unbounded_profit": false,
+          "unbounded_loss": false,
+          "breakevens": [
+            96.0
+          ],
+          "expiry_pnl": [
+            32.0,
+            24.0,
+            16.0,
+            8.0,
+            0.0,
+            -8.0,
+            -8.0,
+            -8.0,
+            -8.0,
+            -8.0,
+            -8.0
+          ],
+          "expiry_spot": [
+            80.0,
+            84.0,
+            88.0,
+            92.0,
+            96.0,
+            100.0,
+            104.0,
+            108.0,
+            112.0,
+            116.0,
+            120.0
+          ]
+        }
+      },
+      {
+        "name": "bull_call_spread_with_greeks",
+        "spot": 100.0,
+        "price_range_pct": 10.0,
+        "price_steps": 11,
+        "days_to_expiry": 30.0,
+        "days_passed": 5.0,
+        "rate": 0.065,
+        "dividend_yield": 0.0,
+        "iv_shift_pct": 10.0,
+        "legs": [
+          {
+            "action": "buy",
+            "type": "call",
+            "strike": 100.0,
+            "premium": 4.0,
+            "qty": 2.0,
+            "iv": 0.22
+          },
+          {
+            "action": "sell",
+            "type": "call",
+            "strike": 105.0,
+            "premium": 2.0,
+            "qty": 2.0,
+            "iv": 0.24
+          }
+        ],
+        "expected": {
+          "net_premium": 4.0,
+          "max_profit": 6.0,
+          "max_loss": -4.0,
+          "unbounded_profit": false,
+          "unbounded_loss": false,
+          "breakevens": [
+            102.0
+          ],
+          "expiry_pnl": [
+            -4.0,
+            -4.0,
+            -4.0,
+            -4.0,
+            -4.0,
+            -4.0,
+            2.842170943040401e-14,
+            4.000000000000028,
+            6.0,
+            6.0,
+            6.0
+          ],
+          "expiry_spot": [
+            90.0,
+            92.0,
+            94.0,
+            96.0,
+            98.0,
+            100.0,
+            102.00000000000001,
+            104.00000000000001,
+            106.00000000000001,
+            108.00000000000001,
+            110.00000000000001
+          ],
+          "greeks_net": {
+            "delta": 0.5845089584105958,
+            "gamma": 0.036614879897889335,
+            "vega": 4.131215081609085,
+            "theta": -7.7959960353285,
+            "rho": 3.7826175809567775
+          },
+          "greeks_legs": [
+            {
+              "price": 2.5205102155934966,
+              "greeks": {
+                "price": 2.5205102155934966,
+                "delta": 0.5422533755802489,
+                "gamma": 0.06889992890860454,
+                "vega": 10.382181068419861,
+                "theta": -20.03459657314034,
+                "rho": 3.5414265303035197
+              }
+            },
+            {
+              "price": 0.9081706360481867,
+              "greeks": {
+                "price": 0.9081706360481867,
+                "delta": 0.24999889637495099,
+                "gamma": 0.05059248895965987,
+                "vega": 8.316573527615319,
+                "theta": -16.13659855547609,
+                "rho": 1.650117739825131
+              }
+            }
+          ],
+          "scenario_spots": [
+            90.0,
+            92.0,
+            94.0,
+            96.0,
+            98.0,
+            100.0,
+            102.00000000000001,
+            104.00000000000001,
+            106.00000000000001,
+            108.00000000000001,
+            110.00000000000001
+          ],
+          "scenario_iv_shifts_pct": [
+            -10.0,
+            0.0,
+            10.0
+          ],
+          "scenario_value": [
+            [
+              0.08203267327347419,
+              0.14027381165016872,
+              0.2110723981582061
+            ],
+            [
+              0.22990868987689206,
+              0.33505714954444343,
+              0.44690782156659203
+            ],
+            [
+              0.5459874986179347,
+              0.6998968318378473,
+              0.8469285488962548
+            ],
+            [
+              1.1158180883392177,
+              1.2944580782045776,
+              1.4511108554748091
+            ],
+            [
+              1.9925239719497476,
+              2.1454550599495867,
+              2.2700121071866803
+            ],
+            [
+              3.156366199044548,
+              3.22467915909062,
+              3.273248612918124
+            ],
+            [
+              4.503236657897119,
+              4.447334090709674,
+              4.3916460371663675
+            ],
+            [
+              5.875076968439899,
+              5.694191913835851,
+              5.5332635017286975
+            ],
+            [
+              7.115820268454485,
+              6.84692786981644,
+              6.606505935303844
+            ],
+            [
+              8.120478910071,
+              7.819446481831079,
+              7.540771865050516
+            ],
+            [
+              8.854277229401191,
+              8.572733813901465,
+              8.297626166348635
+            ]
+          ],
+          "scenario_pnl": [
+            [
+              -3.917967326726526,
+              -3.859726188349831,
+              -3.788927601841794
+            ],
+            [
+              -3.770091310123108,
+              -3.6649428504555566,
+              -3.553092178433408
+            ],
+            [
+              -3.4540125013820653,
+              -3.3001031681621527,
+              -3.153071451103745
+            ],
+            [
+              -2.8841819116607823,
+              -2.7055419217954224,
+              -2.548889144525191
+            ],
+            [
+              -2.0074760280502524,
+              -1.8545449400504133,
+              -1.7299878928133197
+            ],
+            [
+              -0.8436338009554518,
+              -0.7753208409093801,
+              -0.726751387081876
+            ],
+            [
+              0.5032366578971192,
+              0.4473340907096741,
+              0.3916460371663675
+            ],
+            [
+              1.875076968439899,
+              1.6941919138358514,
+              1.5332635017286975
+            ],
+            [
+              3.1158202684544847,
+              2.84692786981644,
+              2.6065059353038436
+            ],
+            [
+              4.120478910071,
+              3.819446481831079,
+              3.540771865050516
+            ],
+            [
+              4.854277229401191,
+              4.572733813901465,
+              4.2976261663486355
+            ]
+          ]
+        }
+      }
+    ]
+  },
+  "backtests": {
+    "cases": [
+      {
+        "name": "closed_trade_slippage_drawdown",
+        "bars": [
+          {
+            "ts": 1777261500,
+            "open": 100.0,
+            "high": 102.0,
+            "low": 99.0,
+            "close": 101.0,
+            "volume": 1000.0
+          },
+          {
+            "ts": 1777261800,
+            "open": 102.0,
+            "high": 104.0,
+            "low": 101.0,
+            "close": 103.0,
+            "volume": 1000.0
+          },
+          {
+            "ts": 1777262100,
+            "open": 104.0,
+            "high": 105.0,
+            "low": 102.0,
+            "close": 103.0,
+            "volume": 1000.0
+          },
+          {
+            "ts": 1777262400,
+            "open": 105.0,
+            "high": 106.0,
+            "low": 103.0,
+            "close": 104.0,
+            "volume": 1000.0
+          },
+          {
+            "ts": 1777262700,
+            "open": 106.0,
+            "high": 109.0,
+            "low": 105.0,
+            "close": 108.0,
+            "volume": 1000.0
+          },
+          {
+            "ts": 1777263000,
+            "open": 107.0,
+            "high": 108.0,
+            "low": 105.0,
+            "close": 106.0,
+            "volume": 1000.0
+          }
+        ],
+        "actions": {
+          "0": "enter",
+          "2": "exit"
+        },
+        "config": {
+          "initial_equity": 200000.0,
+          "qty": 10.0,
+          "slippage_bps": 10.0,
+          "segment": "futures",
+          "market": "equity_fno",
+          "cost_schedule": "nse-fno-2026-04",
+          "close_at_end": true
+        },
+        "expected": {
+          "trades": [
+            {
+              "entry_ts": 1777261800,
+              "entry_price": 102.10199999999999,
+              "exit_ts": 1777262400,
+              "exit_price": 104.89500000000001,
+              "qty": 10.0,
+              "gross_pnl": 27.930000000000177,
+              "costs": 47.792036896780004,
+              "entry_cost": 23.643673109479998,
+              "exit_cost": 24.148363787300003,
+              "fills": 2,
+              "net_pnl": -19.862036896779827
+            }
+          ],
+          "final_equity": 199980.13796310322,
+          "total_return_pct": -0.009931018448394724,
+          "max_drawdown_pct": 0.009931018448391116,
+          "total_costs": 47.792036896780004,
+          "cost_breakdown": {
+            "brokerage": 40.0,
+            "stt": 0.524475,
+            "exchange_txn": 0.037880451,
+            "stamp_duty": 0.0204204,
+            "sebi_fee": 0.00206997,
+            "gst": 7.20719107578
+          },
+          "slippage_cost": 2.0699999999999363,
+          "total_friction": 49.86203689677994,
+          "equity_curve": [
+            [
+              1777261500,
+              200000.0
+            ],
+            [
+              1777261800,
+              199985.3363268905
+            ],
+            [
+              1777262100,
+              199985.3363268905
+            ],
+            [
+              1777262400,
+              199980.13796310322
+            ],
+            [
+              1777262700,
+              199980.13796310322
+            ],
+            [
+              1777263000,
+              199980.13796310322
+            ]
+          ],
+          "execution": {
+            "fills": 2,
+            "market": "equity_fno",
+            "segment": "futures",
+            "cost_schedule": "nse-fno-2026-04",
+            "cost_schedules_used": [
+              "nse-fno-2026-04"
+            ]
+          },
+          "warnings_contains": [],
+          "expired_in_position": false
+        }
+      },
+      {
+        "name": "partial_fills_zero_volume",
+        "bars": [
+          {
+            "ts": 1777347900,
+            "open": 100.0,
+            "high": 102.0,
+            "low": 99.0,
+            "close": 101.0,
+            "volume": 100.0
+          },
+          {
+            "ts": 1777348200,
+            "open": 101.0,
+            "high": 103.0,
+            "low": 100.0,
+            "close": 102.0,
+            "volume": 100.0
+          },
+          {
+            "ts": 1777348500,
+            "open": 102.0,
+            "high": 104.0,
+            "low": 101.0,
+            "close": 103.0,
+            "volume": 0.0
+          },
+          {
+            "ts": 1777348800,
+            "open": 104.0,
+            "high": 106.0,
+            "low": 103.0,
+            "close": 105.0,
+            "volume": 100.0
+          },
+          {
+            "ts": 1777349100,
+            "open": 108.0,
+            "high": 109.0,
+            "low": 106.0,
+            "close": 107.0,
+            "volume": 100.0
+          },
+          {
+            "ts": 1777349400,
+            "open": 110.0,
+            "high": 112.0,
+            "low": 109.0,
+            "close": 111.0,
+            "volume": 100.0
+          },
+          {
+            "ts": 1777349700,
+            "open": 112.0,
+            "high": 113.0,
+            "low": 110.0,
+            "close": 111.0,
+            "volume": 100.0
+          }
+        ],
+        "actions": {
+          "0": "enter",
+          "3": "exit"
+        },
+        "config": {
+          "initial_equity": 100000.0,
+          "qty": 10.0,
+          "slippage_bps": 5.0,
+          "segment": "futures",
+          "market": "equity_fno",
+          "cost_schedule": "nse-fno-2026-04",
+          "close_at_end": true,
+          "max_participation_pct": 5.0
+        },
+        "expected": {
+          "trades": [
+            {
+              "entry_ts": 1777348200,
+              "entry_price": 102.55125000000001,
+              "exit_ts": 1777349400,
+              "exit_price": 108.9455,
+              "qty": 10.0,
+              "gross_pnl": 63.94249999999988,
+              "costs": 95.013404019845,
+              "entry_cost": 47.243865271675006,
+              "exit_cost": 47.76953874816999,
+              "fills": 4,
+              "net_pnl": -31.070904019845116
+            }
+          ],
+          "final_equity": 99968.92909598016,
+          "total_return_pct": -0.031070904019836476,
+          "max_drawdown_pct": 0.03107090401984169,
+          "total_costs": 95.013404019845,
+          "cost_breakdown": {
+            "brokerage": 80.0,
+            "stt": 0.5447275,
+            "exchange_txn": 0.038703905250000004,
+            "stamp_duty": 0.02051025,
+            "sebi_fee": 0.0021149675,
+            "gst": 14.407347397095
+          },
+          "slippage_cost": 1.0574999999998624,
+          "total_friction": 96.07090401984486,
+          "equity_curve": [
+            [
+              1777347900,
+              100000.0
+            ],
+            [
+              1777348200,
+              99981.12588832957
+            ],
+            [
+              1777348500,
+              99986.12588832957
+            ],
+            [
+              1777348800,
+              99977.24363472832
+            ],
+            [
+              1777349100,
+              99978.0914779173
+            ],
+            [
+              1777349400,
+              99968.92909598016
+            ],
+            [
+              1777349700,
+              99968.92909598016
+            ]
+          ],
+          "execution": {
+            "fills": 4,
+            "market": "equity_fno",
+            "segment": "futures",
+            "cost_schedule": "nse-fno-2026-04",
+            "cost_schedules_used": [
+              "nse-fno-2026-04"
+            ]
+          },
+          "warnings_contains": [
+            "truncated",
+            "insufficient volume"
+          ],
+          "expired_in_position": false
+        }
+      },
+      {
+        "name": "forced_exit_over_cap",
+        "bars": [
+          {
+            "ts": 1777434300,
+            "open": 100.0,
+            "high": 102.0,
+            "low": 99.0,
+            "close": 101.0,
+            "volume": 100.0
+          },
+          {
+            "ts": 1777434600,
+            "open": 101.0,
+            "high": 103.0,
+            "low": 100.0,
+            "close": 102.0,
+            "volume": 100.0
+          },
+          {
+            "ts": 1777434900,
+            "open": 102.0,
+            "high": 104.0,
+            "low": 101.0,
+            "close": 103.0,
+            "volume": 100.0
+          },
+          {
+            "ts": 1777435200,
+            "open": 104.0,
+            "high": 106.0,
+            "low": 103.0,
+            "close": 105.0,
+            "volume": 100.0
+          },
+          {
+            "ts": 1777435500,
+            "open": 106.0,
+            "high": 108.0,
+            "low": 105.0,
+            "close": 107.0,
+            "volume": 100.0
+          }
+        ],
+        "actions": {
+          "0": "enter"
+        },
+        "config": {
+          "initial_equity": 100000.0,
+          "qty": 10.0,
+          "slippage_bps": 3.0,
+          "segment": "futures",
+          "market": "equity_fno",
+          "cost_schedule": "nse-fno-2026-04",
+          "close_at_end": true,
+          "max_participation_pct": 5.0
+        },
+        "expected": {
+          "trades": [
+            {
+              "entry_ts": 1777434600,
+              "entry_price": 101.53045,
+              "exit_ts": 1777435500,
+              "exit_price": 106.96790000000001,
+              "qty": 10.0,
+              "gross_pnl": 54.374500000000126,
+              "costs": 71.402629004229,
+              "entry_cost": 47.243428634683,
+              "exit_cost": 24.159200369546003,
+              "fills": 3,
+              "net_pnl": -17.028129004228873
+            }
+          ],
+          "final_equity": 99982.97187099577,
+          "total_return_pct": -0.017028129004237336,
+          "max_drawdown_pct": 0.03254792863468174,
+          "total_costs": 71.402629004229,
+          "cost_breakdown": {
+            "brokerage": 60.0,
+            "stt": 0.5348395,
+            "exchange_txn": 0.038155198050000005,
+            "stamp_duty": 0.02030609,
+            "sebi_fee": 0.0020849835,
+            "gst": 10.807243232679
+          },
+          "slippage_cost": 0.6254999999999455,
+          "total_friction": 72.02812900422894,
+          "equity_curve": [
+            [
+              1777434300,
+              100000.0
+            ],
+            [
+              1777434600,
+              99981.22689264973
+            ],
+            [
+              1777434900,
+              99967.45207136532
+            ],
+            [
+              1777435200,
+              99987.45207136532
+            ],
+            [
+              1777435500,
+              99982.97187099577
+            ]
+          ],
+          "execution": {
+            "fills": 3,
+            "market": "equity_fno",
+            "segment": "futures",
+            "cost_schedule": "nse-fno-2026-04",
+            "cost_schedules_used": [
+              "nse-fno-2026-04"
+            ]
+          },
+          "warnings_contains": [
+            "truncated",
+            "forced exit"
+          ],
+          "expired_in_position": false
+        }
+      },
+      {
+        "name": "contract_expiry_settlement_ist_boundary",
+        "bars": [
+          {
+            "ts": 1798482000,
+            "open": 200.0,
+            "high": 202.0,
+            "low": 199.0,
+            "close": 201.0,
+            "volume": 10000.0
+          },
+          {
+            "ts": 1798482900,
+            "open": 202.0,
+            "high": 205.0,
+            "low": 201.0,
+            "close": 204.0,
+            "volume": 10000.0
+          },
+          {
+            "ts": 1798483200,
+            "open": 205.0,
+            "high": 212.0,
+            "low": 204.0,
+            "close": 210.0,
+            "volume": 10000.0
+          }
+        ],
+        "actions": {
+          "0": "enter"
+        },
+        "config": {
+          "initial_equity": 500000.0,
+          "qty": 1.0,
+          "slippage_bps": 0.0,
+          "segment": "options",
+          "market": "equity_fno",
+          "cost_schedule": "nse-fno-2026-04",
+          "close_at_end": false,
+          "contract": {
+            "expiry_ts": 1798538400,
+            "lots": 2,
+            "lot_size": 25.0,
+            "lot_changes": [
+              {
+                "from_ts": 1798482900,
+                "lot_size": 50.0
+              }
+            ]
+          }
+        },
+        "expected": {
+          "trades": [
+            {
+              "entry_ts": 1798482900,
+              "entry_price": 202.0,
+              "exit_ts": 1798483200,
+              "exit_price": 210.0,
+              "qty": 50.0,
+              "gross_pnl": 400.0,
+              "costs": 71.9139404,
+              "entry_cost": 28.1493834,
+              "exit_cost": 43.764556999999996,
+              "fills": 2,
+              "net_pnl": 328.0860596
+            }
+          ],
+          "final_equity": 500328.0860596,
+          "total_return_pct": 0.06561721191999936,
+          "max_drawdown_pct": 0.0,
+          "total_costs": 71.9139404,
+          "cost_breakdown": {
+            "brokerage": 40.0,
+            "stt": 15.75,
+            "exchange_txn": 7.31918,
+            "stamp_duty": 0.303,
+            "sebi_fee": 0.0206,
+            "gst": 8.5211604
+          },
+          "slippage_cost": 0.0,
+          "total_friction": 71.9139404,
+          "equity_curve": [
+            [
+              1798482000,
+              500000.0
+            ],
+            [
+              1798482900,
+              500071.8506166
+            ],
+            [
+              1798483200,
+              500328.0860596
+            ]
+          ],
+          "execution": {
+            "fills": 2,
+            "market": "equity_fno",
+            "segment": "options",
+            "cost_schedule": "nse-fno-2026-04",
+            "cost_schedules_used": [
+              "nse-fno-2026-04"
+            ]
+          },
+          "warnings_contains": [
+            "expiry session close",
+            "lot-size revision"
+          ],
+          "expired_in_position": true,
+          "contract": {
+            "expiry_ts": 1798538400,
+            "lots": 2,
+            "lot_size": 25.0,
+            "lot_changes": [
+              {
+                "from_ts": 1798482900,
+                "lot_size": 50.0
+              }
+            ],
+            "expired_in_position": true
+          }
+        }
+      },
+      {
+        "name": "contract_lot_change_second_entry",
+        "bars": [
+          {
+            "ts": 1798429500,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 10000.0
+          },
+          {
+            "ts": 1798429800,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 10000.0
+          },
+          {
+            "ts": 1798430100,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 10000.0
+          },
+          {
+            "ts": 1798430400,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 10000.0
+          },
+          {
+            "ts": 1798430700,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 10000.0
+          },
+          {
+            "ts": 1798431000,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 10000.0
+          },
+          {
+            "ts": 1798431300,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 10000.0
+          }
+        ],
+        "actions": {
+          "0": "enter",
+          "2": "exit",
+          "4": "enter"
+        },
+        "config": {
+          "initial_equity": 200000.0,
+          "qty": 1.0,
+          "slippage_bps": 0.0,
+          "segment": "futures",
+          "market": "equity_fno",
+          "cost_schedule": "nse-fno-2026-04",
+          "close_at_end": true,
+          "contract": {
+            "expiry_ts": 1798431300,
+            "lots": 1,
+            "lot_size": 50.0,
+            "lot_changes": [
+              {
+                "from_ts": 1798430700,
+                "lot_size": 100.0
+              }
+            ]
+          }
+        },
+        "expected": {
+          "trades": [
+            {
+              "entry_ts": 1798429800,
+              "entry_price": 100.0,
+              "exit_ts": 1798430400,
+              "exit_price": 100.0,
+              "qty": 50.0,
+              "gross_pnl": 0.0,
+              "costs": 50.02774,
+              "entry_cost": 23.81387,
+              "exit_cost": 26.21387,
+              "fills": 2,
+              "net_pnl": -50.02774
+            },
+            {
+              "entry_ts": 1798431000,
+              "entry_price": 100.0,
+              "exit_ts": 1798431300,
+              "exit_price": 100.0,
+              "qty": 100.0,
+              "gross_pnl": 0.0,
+              "costs": 52.85548,
+              "entry_cost": 24.02774,
+              "exit_cost": 28.827740000000002,
+              "fills": 2,
+              "net_pnl": -52.85548
+            }
+          ],
+          "final_equity": 199897.11677999998,
+          "total_return_pct": -0.05144161000001368,
+          "max_drawdown_pct": 0.05144161000000896,
+          "total_costs": 102.88322000000001,
+          "cost_breakdown": {
+            "brokerage": 80.0,
+            "stt": 7.5,
+            "exchange_txn": 0.5489999999999999,
+            "stamp_duty": 0.30000000000000004,
+            "sebi_fee": 0.03,
+            "gst": 14.50422
+          },
+          "slippage_cost": 0.0,
+          "total_friction": 102.88322000000001,
+          "equity_curve": [
+            [
+              1798429500,
+              200000.0
+            ],
+            [
+              1798429800,
+              199976.18613
+            ],
+            [
+              1798430100,
+              199976.18613
+            ],
+            [
+              1798430400,
+              199949.97225999998
+            ],
+            [
+              1798430700,
+              199949.97225999998
+            ],
+            [
+              1798431000,
+              199925.94452
+            ],
+            [
+              1798431300,
+              199897.11677999998
+            ]
+          ],
+          "execution": {
+            "fills": 4,
+            "market": "equity_fno",
+            "segment": "futures",
+            "cost_schedule": "nse-fno-2026-04",
+            "cost_schedules_used": [
+              "nse-fno-2026-04"
+            ]
+          },
+          "warnings_contains": [
+            "expiry session close",
+            "lot-size revision"
+          ],
+          "expired_in_position": true,
+          "contract": {
+            "expiry_ts": 1798431300,
+            "lots": 1,
+            "lot_size": 50.0,
+            "lot_changes": [
+              {
+                "from_ts": 1798430700,
+                "lot_size": 100.0
+              }
+            ],
+            "expired_in_position": true
+          }
+        }
+      },
+      {
+        "name": "auto_schedule_switch",
+        "bars": [
+          {
+            "ts": 1774980800,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 1000.0
+          },
+          {
+            "ts": 1774981799,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 1000.0
+          },
+          {
+            "ts": 1774981800,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 1000.0
+          },
+          {
+            "ts": 1774981801,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 1000.0
+          }
+        ],
+        "actions": {
+          "0": "enter",
+          "2": "exit"
+        },
+        "config": {
+          "initial_equity": 100000.0,
+          "qty": 10.0,
+          "slippage_bps": 0.0,
+          "segment": "futures",
+          "market": "equity_fno",
+          "cost_schedule": "auto",
+          "close_at_end": true
+        },
+        "expected": {
+          "trades": [
+            {
+              "entry_ts": 1774981799,
+              "entry_price": 100.0,
+              "exit_ts": 1774981801,
+              "exit_price": 100.0,
+              "qty": 10.0,
+              "gross_pnl": 0.0,
+              "costs": 47.765548,
+              "entry_cost": 23.642774000000003,
+              "exit_cost": 24.122774,
+              "fills": 2,
+              "net_pnl": -47.765548
+            }
+          ],
+          "final_equity": 99952.23445199999,
+          "total_return_pct": -0.04776554800001165,
+          "max_drawdown_pct": 0.047765548000010316,
+          "total_costs": 47.76554800000001,
+          "cost_breakdown": {
+            "brokerage": 40.0,
+            "stt": 0.5,
+            "exchange_txn": 0.0366,
+            "stamp_duty": 0.02,
+            "sebi_fee": 0.002,
+            "gst": 7.206948000000001
+          },
+          "slippage_cost": 0.0,
+          "total_friction": 47.76554800000001,
+          "equity_curve": [
+            [
+              1774980800,
+              100000.0
+            ],
+            [
+              1774981799,
+              99976.357226
+            ],
+            [
+              1774981800,
+              99976.357226
+            ],
+            [
+              1774981801,
+              99952.23445199999
+            ]
+          ],
+          "execution": {
+            "fills": 2,
+            "market": "equity_fno",
+            "segment": "futures",
+            "cost_schedule": "auto",
+            "cost_schedules_used": [
+              "nse-fno-2026-03",
+              "nse-fno-2026-04"
+            ]
+          },
+          "warnings_contains": [],
+          "expired_in_position": false
+        }
+      },
+      {
+        "name": "mcx_agri_overrides",
+        "bars": [
+          {
+            "ts": 1777264200,
+            "open": 6000.0,
+            "high": 6010.0,
+            "low": 5990.0,
+            "close": 6005.0,
+            "volume": 10000.0
+          },
+          {
+            "ts": 1777264500,
+            "open": 6005.0,
+            "high": 6020.0,
+            "low": 6000.0,
+            "close": 6015.0,
+            "volume": 10000.0
+          },
+          {
+            "ts": 1777264800,
+            "open": 6015.0,
+            "high": 6030.0,
+            "low": 6010.0,
+            "close": 6025.0,
+            "volume": 10000.0
+          },
+          {
+            "ts": 1777265100,
+            "open": 6030.0,
+            "high": 6040.0,
+            "low": 6020.0,
+            "close": 6035.0,
+            "volume": 10000.0
+          }
+        ],
+        "actions": {
+          "0": "enter"
+        },
+        "config": {
+          "initial_equity": 100000.0,
+          "qty": 1.0,
+          "slippage_bps": 2.0,
+          "segment": "futures",
+          "market": "mcx_agri",
+          "cost_schedule": "auto",
+          "close_at_end": true,
+          "cost_overrides": {
+            "brokerage_per_order": 0.0,
+            "gst": 0.18
+          }
+        },
+        "expected": {
+          "trades": [
+            {
+              "entry_ts": 1777264500,
+              "entry_price": 6006.201,
+              "exit_ts": 1777265100,
+              "exit_price": 6033.793000000001,
+              "qty": 1.0,
+              "gross_pnl": 27.592000000000553,
+              "costs": 0.419895790612,
+              "entry_cost": 0.269666412498,
+              "exit_cost": 0.15022937811400003,
+              "fills": 2,
+              "net_pnl": 27.172104209388554
+            }
+          ],
+          "final_equity": 100027.17210420938,
+          "total_return_pct": 0.0271721042093942,
+          "max_drawdown_pct": 0.0,
+          "total_costs": 0.41989579061199994,
+          "cost_breakdown": {
+            "brokerage": 0.0,
+            "stt": 0.0,
+            "exchange_txn": 0.25283987399999996,
+            "stamp_duty": 0.12012402000000001,
+            "sebi_fee": 0.0012039994,
+            "gst": 0.045727897212000004
+          },
+          "slippage_cost": 2.407999999999447,
+          "total_friction": 2.827895790611447,
+          "equity_curve": [
+            [
+              1777264200,
+              100000.0
+            ],
+            [
+              1777264500,
+              100008.5293335875
+            ],
+            [
+              1777264800,
+              100018.5293335875
+            ],
+            [
+              1777265100,
+              100027.17210420938
+            ]
+          ],
+          "execution": {
+            "fills": 2,
+            "market": "mcx_agri",
+            "segment": "futures",
+            "cost_schedule": "auto",
+            "cost_schedules_used": [
+              "mcx-com-agri-2026-04"
+            ]
+          },
+          "warnings_contains": [],
+          "expired_in_position": false
+        }
+      }
+    ]
+  }
+}
