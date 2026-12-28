@@ -100,14 +100,14 @@ func (tx *Tx) restoreFileUnlocked(target string, data []byte, existed bool) erro
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := tx.s.syncFile(tmp); err != nil {
 		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(name, target); err != nil {
+	if err := tx.s.renameFile(name, target); err != nil {
 		return err
 	}
 	name = ""

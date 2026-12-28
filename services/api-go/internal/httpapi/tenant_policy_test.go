@@ -1,9 +1,13 @@
 package httpapi
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -163,5 +167,75 @@ func TestSingleWriterLockRejectsConcurrentProcessAndReleasesOnClose(t *testing.T
 	s2, _, _ := authTestServer(t, cfg)
 	if err := s2.Close(); err != nil {
 		t.Fatalf("close second: %v", err)
+	}
+}
+
+// TestSingleWriterHelperProcess holds the DATA_DIR lock in a child process until
+// its stdin is closed, modelling a second independent API process.
+func TestSingleWriterHelperProcess(t *testing.T) {
+	dir := os.Getenv("MP_SINGLE_WRITER_HELPER_DIR")
+	if dir == "" {
+		return
+	}
+	cfg := config.Config{Env: "test", Version: "test", DataDir: dir}
+	s, err := New(cfg, nil, nil, nil)
+	if err != nil {
+		os.Exit(2)
+	}
+	_, _ = os.Stdout.WriteString("ready\n")
+	_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+	if err := s.Close(); err != nil {
+		os.Exit(3)
+	}
+	os.Exit(0)
+}
+
+func TestSingleWriterLockAcrossIndependentProcesses(t *testing.T) {
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSingleWriterHelperProcess$")
+	cmd.Env = append(os.Environ(), "MP_SINGLE_WRITER_HELPER_DIR="+dir)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "ready" {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("helper did not start: line=%q err=%v", line, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".write.lock")); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("persistent lock marker missing: %v", err)
+	}
+	cfg := config.Config{Env: "test", Version: "test", DataDir: dir}
+	if _, err := New(cfg, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "single-writer lock unavailable") {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("second process lock attempt err = %v, want single-writer lock failure", err)
+	}
+	// Killing/closing the owning process releases the kernel lock and a fresh
+	// API process can acquire it.
+	if _, err := stdin.Write([]byte("release\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("helper exit: %v", err)
+	}
+	s, err := New(cfg, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("acquire after owner exit: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 }

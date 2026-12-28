@@ -62,9 +62,27 @@ type Store struct {
 	dir string
 	mu  sync.Mutex
 	now func() time.Time
+
+	// Test seams for failure injection. Nil means the real OS operation.
+	syncFileHook   func(*os.File) error
+	renameFileHook func(oldpath, newpath string) error
 }
 
 func New(dir string) *Store { return &Store{dir: dir, now: time.Now} }
+
+func (s *Store) syncFile(f *os.File) error {
+	if s.syncFileHook != nil {
+		return s.syncFileHook(f)
+	}
+	return f.Sync()
+}
+
+func (s *Store) renameFile(oldpath, newpath string) error {
+	if s.renameFileHook != nil {
+		return s.renameFileHook(oldpath, newpath)
+	}
+	return os.Rename(oldpath, newpath)
+}
 
 // Tx exposes store operations while holding the store mutex for the whole
 // transaction. It lets ingestion snapshot, apply across several symbols, write
@@ -363,14 +381,14 @@ func (s *Store) writeUnlocked(symbol string, all []engine.Bar) (string, error) {
 		_ = tmp.Close()
 		return "", fmt.Errorf("bars: flush: %w", err)
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := s.syncFile(tmp); err != nil {
 		_ = tmp.Close()
 		return "", fmt.Errorf("bars: sync temp file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("bars: close temp file: %w", err)
 	}
-	if err := os.Rename(tmpName, s.path(symbol)); err != nil {
+	if err := s.renameFile(tmpName, s.path(symbol)); err != nil {
 		return "", fmt.Errorf("bars: install store file: %w", err)
 	}
 	tmpName = "" // renamed; nothing to clean up

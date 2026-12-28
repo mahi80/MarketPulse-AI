@@ -56,6 +56,9 @@ type Service struct {
 
 	// journalWriteHook is a test seam for failure injection into journal writes.
 	journalWriteHook func(Journal) error
+	// afterSymbolApplyHook is a test seam invoked after each symbol is applied
+	// (and before the receipt is written); subprocess crash tests terminate here.
+	afterSymbolApplyHook func(symbol string)
 
 	// Actor is recorded on audit events and receipts ("api" or "cli").
 	Actor string
@@ -339,6 +342,9 @@ func (s *Service) Run(req Request) (*Report, error) {
 				rep.Updated += sr.Updated
 				rep.Unchanged += sr.Unchanged
 				rep.Symbols = append(rep.Symbols, sr)
+				if s.afterSymbolApplyHook != nil {
+					s.afterSymbolApplyHook(sym)
+				}
 			}
 			id, err := s.writeReceipt(m, files, rep, actor, tenantID)
 			if err != nil {
@@ -346,7 +352,13 @@ func (s *Service) Run(req Request) (*Report, error) {
 			}
 			rep.ReceiptID = id
 			if jr != nil {
+				// Persist the receipt id while still APPLYING so crash recovery
+				// removes this receipt if the delivery never reaches COMMITTED.
 				jr.ReceiptID = id
+				jr.UpdatedAt = s.now().UTC()
+				if err := s.writeJournal(jr); err != nil {
+					return rollback(fmt.Errorf("%w: journal receipt recorded: %v", ErrStore, err), id)
+				}
 			}
 			if err := s.appendRunAudit(actor, tenantID, m, rep, txID, false); err != nil {
 				return rollback(err, id)
