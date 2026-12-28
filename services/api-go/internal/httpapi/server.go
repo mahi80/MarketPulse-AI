@@ -35,6 +35,7 @@ type Server struct {
 	regime      RegimeEngine
 	walkforward WalkForwardEngine
 	payoff      PayoffEngine
+	indicators  IndicatorEngine
 	playbooks   *playbook.Registry
 	bars        *bars.Store
 	runs        *runs.Store
@@ -48,8 +49,9 @@ type Server struct {
 
 // New builds the HTTP server. bt may be nil, in which case POST /api/v1/backtests
 // responds 503 until an engine is configured. When bt also implements RegimeEngine,
-// WalkForwardEngine or PayoffEngine (as *engine.Client does), POST /api/v1/regime,
-// POST /api/v1/walkforward and POST /api/v1/payoff are enabled too. Local
+// WalkForwardEngine, PayoffEngine or IndicatorEngine (as *engine.Client does),
+// POST /api/v1/regime, POST /api/v1/walkforward, POST /api/v1/payoff and
+// POST /api/v1/indicators are enabled too. Local
 // persistence (bars, runs, journal) is rooted at cfg.DataDir (default "data").
 func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) *Server {
 	dataDir := cfg.DataDir
@@ -83,6 +85,9 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 	}
 	if po, ok := bt.(PayoffEngine); ok {
 		s.payoff = po
+	}
+	if ie, ok := bt.(IndicatorEngine); ok {
+		s.indicators = ie
 	}
 	s.routes()
 	return s
@@ -120,6 +125,8 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("POST /api/v1/payoff", s.handlePayoff)
 
+	s.mux.HandleFunc("POST /api/v1/indicators", s.handleIndicators)
+
 	s.mux.HandleFunc("POST /api/v1/journal", s.handleJournalCreate)
 	s.mux.HandleFunc("GET /api/v1/journal", s.handleJournalList)
 	s.mux.HandleFunc("GET /api/v1/journal/{id}", s.handleJournalGet)
@@ -156,6 +163,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"regime_enabled":      s.regime != nil,
 		"walkforward_enabled": s.walkforward != nil,
 		"payoff_enabled":      s.payoff != nil,
+		"indicators_enabled":  s.indicators != nil,
 	})
 }
 

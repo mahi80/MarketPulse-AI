@@ -148,6 +148,86 @@ pub fn macd(
     (macd_line, signal_line, histogram)
 }
 
+/// True range per bar: `high − low` for the first bar, otherwise
+/// `max(high − low, |high − prev_close|, |low − prev_close|)`.
+/// Output is aligned with `highs`.
+pub fn true_range(highs: &[f64], lows: &[f64], closes: &[f64]) -> Vec<Option<f64>> {
+    let n = highs.len().min(lows.len()).min(closes.len());
+    let mut out = vec![None; highs.len()];
+    if n == 0 {
+        return out;
+    }
+    out[0] = Some(highs[0] - lows[0]);
+    for i in 1..n {
+        let prev = closes[i - 1];
+        let range = highs[i] - lows[i];
+        out[i] = Some(range.max((highs[i] - prev).abs()).max((lows[i] - prev).abs()));
+    }
+    out
+}
+
+/// Average True Range with Wilder smoothing.
+///
+/// The first defined value at index `period` is the simple mean of true ranges
+/// at indices `1..=period` (bar 0 has no previous close, so it is excluded).
+/// Later values follow `ATR_t = (ATR_{t-1} × (period − 1) + TR_t) / period`.
+/// Output is aligned with `highs`.
+pub fn atr(highs: &[f64], lows: &[f64], closes: &[f64], period: usize) -> Vec<Option<f64>> {
+    let n = highs.len().min(lows.len()).min(closes.len());
+    let mut out = vec![None; highs.len()];
+    if period == 0 || n <= period {
+        return out;
+    }
+    let tr = true_range(&highs[..n], &lows[..n], &closes[..n]);
+    let mut sum = 0.0;
+    for t in &tr[1..=period] {
+        sum += t.unwrap_or(0.0);
+    }
+    let mut current = sum / period as f64;
+    out[period] = Some(current);
+    for i in (period + 1)..n {
+        let t = tr[i].unwrap_or(0.0);
+        current = (current * (period as f64 - 1.0) + t) / period as f64;
+        out[i] = Some(current);
+    }
+    out
+}
+
+/// Bollinger Bands: `(middle, upper, lower)` aligned with `values`.
+///
+/// Middle = SMA(`period`); σ = population standard deviation of the same window
+/// (`sqrt(mean((x − middle)²))`); upper = middle + `mult`×σ; lower = middle −
+/// `mult`×σ. Undefined positions are `None`.
+pub fn bollinger(
+    values: &[f64],
+    period: usize,
+    mult: f64,
+) -> (Vec<Option<f64>>, Vec<Option<f64>>, Vec<Option<f64>>) {
+    let n = values.len();
+    let mut upper = vec![None; n];
+    let mut lower = vec![None; n];
+    let middle = sma(values, period);
+    if period == 0 || period > n || !mult.is_finite() {
+        return (middle, upper, lower);
+    }
+    for i in (period - 1)..n {
+        let mean = middle[i].unwrap_or(0.0);
+        let window = &values[i + 1 - period..=i];
+        let var = window
+            .iter()
+            .map(|v| {
+                let d = v - mean;
+                d * d
+            })
+            .sum::<f64>()
+            / period as f64;
+        let sd = var.sqrt();
+        upper[i] = Some(mean + mult * sd);
+        lower[i] = Some(mean - mult * sd);
+    }
+    (middle, upper, lower)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +330,71 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn true_range_uses_previous_close() {
+        let tr = true_range(&[10.0, 12.5, 13.0], &[9.0, 11.5, 12.0], &[9.5, 12.4, 12.5]);
+        // bar 0: high − low
+        approx(tr[0], 1.0, 1e-12);
+        // bar 1 gaps up: |high − prev_close| = |12.5 − 9.5| = 3.0 beats high − low = 1.0
+        approx(tr[1], 3.0, 1e-12);
+        // bar 2 inside prior range: high − low = 1.0, |13 − 12.4| = 0.6, |12 − 12.4| = 0.4 → 1.0
+        approx(tr[2], 1.0, 1e-12);
+        assert_eq!(true_range(&[], &[], &[]), Vec::<Option<f64>>::new());
+    }
+
+    #[test]
+    fn atr_seed_and_wilder_smoothing() {
+        let highs = [10.0, 11.0, 12.0, 11.0, 13.0, 14.0];
+        let lows = [9.0, 10.0, 10.0, 9.0, 11.0, 12.0];
+        let closes = [9.5, 10.5, 11.5, 9.5, 12.5, 13.5];
+        // TR: 1.0, 1.5, 2.0, 2.5, 3.5, 2.0
+        let out = atr(&highs, &lows, &closes, 3);
+        assert_eq!(out[0], None);
+        assert_eq!(out[1], None);
+        assert_eq!(out[2], None);
+        // seed at index 3: mean(TR[1..=3]) = (1.5 + 2.0 + 2.5) / 3
+        approx(out[3], 2.0, 1e-12);
+        // Wilder: (2.0*2 + 3.5) / 3 = 2.5
+        approx(out[4], 2.5, 1e-12);
+        // (2.5*2 + 2.0) / 3 = 2.3333…
+        approx(out[5], 7.0 / 3.0, 1e-12);
+
+        // Edge cases: period 0, too short, or mismatched slices clamp to shortest.
+        assert_eq!(atr(&highs, &lows, &closes, 0), vec![None; 6]);
+        assert_eq!(atr(&highs, &lows, &closes, 6), vec![None; 6]);
+        let short = atr(&highs[..3], &lows[..3], &closes[..3], 3);
+        assert_eq!(short, vec![None; 3]);
+    }
+
+    #[test]
+    fn bollinger_population_stddev() {
+        // window [1,2,3]: mean 2, var = 2/3, sd = sqrt(2/3) ≈ 0.81649658
+        let (mid, up, lo) = bollinger(&[1.0, 2.0, 3.0, 4.0, 5.0], 3, 2.0);
+        assert_eq!(mid[0], None);
+        assert_eq!(mid[1], None);
+        approx(mid[2], 2.0, 1e-12);
+        approx(up[2], 2.0 + 2.0 * (2.0_f64 / 3.0).sqrt(), 1e-12);
+        approx(lo[2], 2.0 - 2.0 * (2.0_f64 / 3.0).sqrt(), 1e-12);
+        // window [2,3,4]: mean 3
+        approx(mid[3], 3.0, 1e-12);
+        approx(up[3], 3.0 + 2.0 * (2.0_f64 / 3.0).sqrt(), 1e-12);
+        // window [3,4,5]: mean 4
+        approx(mid[4], 4.0, 1e-12);
+
+        // Constant series has zero width.
+        let (m, u, l) = bollinger(&[7.0; 5], 3, 2.0);
+        approx(m[4], 7.0, 1e-12);
+        approx(u[4], 7.0, 1e-12);
+        approx(l[4], 7.0, 1e-12);
+
+        // Edge cases: undefined positions stay None.
+        assert_eq!(bollinger(&[1.0, 2.0], 3, 2.0).0, vec![None, None]);
+        assert_eq!(bollinger(&[1.0, 2.0, 3.0], 0, 2.0).0, vec![None, None, None]);
+        let (m, u, l) = bollinger(&[1.0, 2.0, 3.0], 2, f64::NAN);
+        assert!(m[1].is_some());
+        assert_eq!(u, vec![None, None, None]);
+        assert_eq!(l, vec![None, None, None]);
     }
 }

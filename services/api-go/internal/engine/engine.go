@@ -415,3 +415,62 @@ func (c *Client) Payoff(ctx context.Context, req PayoffRequest) (*PayoffReport, 
 	}
 	return &rep, nil
 }
+
+// IndicatorSpec selects one indicator computation (indicators-v1). Single-period
+// indicators (sma, ema, rsi, atr, bollinger) read Period; macd reads Fast/Slow/
+// Signal; vwap takes no parameters. Bollinger's StdDev defaults to 2.0 when nil.
+type IndicatorSpec struct {
+	Type   string   `json:"type"`
+	Period int      `json:"period,omitempty"`
+	StdDev *float64 `json:"stddev,omitempty"`
+	Fast   int      `json:"fast,omitempty"`
+	Slow   int      `json:"slow,omitempty"`
+	Signal int      `json:"signal,omitempty"`
+}
+
+type IndicatorsRequest struct {
+	Action string `json:"action"`
+	// Symbol is resolved by the HTTP layer; never sent to the sidecar.
+	Symbol     string          `json:"symbol,omitempty"`
+	Bars       []Bar           `json:"bars"`
+	Indicators []IndicatorSpec `json:"indicators"`
+}
+
+// IndicatorLine is one named series aligned 1:1 with the request bars;
+// positions where the indicator is not yet defined are null.
+type IndicatorLine struct {
+	Name   string     `json:"name"`
+	Values []*float64 `json:"values"`
+	Latest *float64   `json:"latest"`
+}
+
+type IndicatorSeries struct {
+	Type   string          `json:"type"`
+	Params map[string]any  `json:"params"`
+	Lines  []IndicatorLine `json:"lines"`
+}
+
+type IndicatorsReport struct {
+	Version string            `json:"version"`
+	Bars    int               `json:"bars"`
+	Series  []IndicatorSeries `json:"series"`
+}
+
+// Indicators evaluates one or more indicator specs over the given bars.
+func (c *Client) Indicators(ctx context.Context, req IndicatorsRequest) (*IndicatorsReport, error) {
+	req.Action = "indicators"
+	req.Symbol = "" // resolved upstream; the sidecar only understands bars
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("engine: encode request: %w", err)
+	}
+	raw, err := c.invoke(ctx, payload)
+	if err != nil {
+		return nil, err
+	}
+	var rep IndicatorsReport
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		return nil, fmt.Errorf("engine: decode indicators report: %w", err)
+	}
+	return &rep, nil
+}

@@ -1048,6 +1048,149 @@ a.btn {
   }
 }
 
+/* Indicators tab */
+.ind-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ind-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.ind-item.on {
+  border-color: var(--border-strong);
+}
+
+.ind-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 120px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ind-params {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+
+.ind-params label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ind-params input {
+  width: 64px;
+  padding: 4px 6px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.ind-fixed {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ind-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.ind-title {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.ind-latest {
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.ind-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 4px 0 6px;
+}
+
+.ind-line-0 {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.ind-line-1 {
+  fill: none;
+  stroke: var(--warn);
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  stroke-dasharray: 4 3;
+}
+
+.ind-line-2 {
+  fill: none;
+  stroke: var(--up);
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  stroke-dasharray: 4 3;
+}
+
+.ind-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ind-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ind-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.ind-legend-1 .ind-swatch {
+  background: var(--warn);
+}
+
+.ind-legend-2 .ind-swatch {
+  background: var(--up);
+}
+
 /* Colors & helpers */
 .up,
 .pos {

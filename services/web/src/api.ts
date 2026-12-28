@@ -4,6 +4,8 @@ import type {
   CalendarSessionsResponse,
   ImportMeta,
   ImportResult,
+  IndicatorSpec,
+  IndicatorsResponse,
   Instrument,
   InstrumentInput,
   InstrumentListResponse,
@@ -112,6 +114,13 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(spec),
+    }),
+
+  indicators: (symbol: string, indicators: IndicatorSpec[]) =>
+    request<IndicatorsResponse>("/api/v1/indicators", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ symbol, indicators }),
     }),
 
   journalList: () =>

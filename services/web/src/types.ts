@@ -119,6 +119,7 @@ export interface Meta {
   regime_enabled?: boolean;
   walkforward_enabled?: boolean;
   payoff_enabled?: boolean;
+  indicators_enabled?: boolean;
 }
 
 // ---- Regime engine (Adaptive Regime Engine Phase 1) ----
@@ -332,6 +333,50 @@ export interface PayoffReport {
 
 export interface PayoffResponse {
   report: PayoffReport;
+}
+
+// ---- Technical indicators (indicators-v1) ----
+
+export type IndicatorType =
+  | "sma"
+  | "ema"
+  | "rsi"
+  | "atr"
+  | "bollinger"
+  | "macd"
+  | "vwap";
+
+export interface IndicatorSpec {
+  type: IndicatorType;
+  period?: number;
+  stddev?: number;
+  fast?: number;
+  slow?: number;
+  signal?: number;
+}
+
+export interface IndicatorLine {
+  name: string;
+  /** Aligned 1:1 with the request bars; null where the indicator is undefined. */
+  values: (number | null)[];
+  latest: number | null;
+}
+
+export interface IndicatorSeries {
+  type: IndicatorType;
+  params: Record<string, number>;
+  lines: IndicatorLine[];
+}
+
+export interface IndicatorsReport {
+  version: string;
+  bars: number;
+  series: IndicatorSeries[];
+}
+
+export interface IndicatorsResponse {
+  symbol: string;
+  report: IndicatorsReport;
 }
 
 export type JournalSide = "long" | "short";

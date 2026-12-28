@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
 import { BarsPanel } from "./components/BarsPanel";
 import { BacktestForm, runSubtitle } from "./components/BacktestForm";
+import { IndicatorsPanel } from "./components/IndicatorsPanel";
 import { InstrumentsPanel } from "./components/InstrumentsPanel";
 import { JournalPanel } from "./components/JournalPanel";
 import { PayoffPanel } from "./components/PayoffPanel";
@@ -16,6 +17,7 @@ type Tab =
   | "backtest"
   | "walkforward"
   | "regime"
+  | "indicators"
   | "payoff"
   | "journal"
   | "data"
@@ -27,6 +29,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "backtest", label: "Backtest" },
   { id: "walkforward", label: "Walk-forward" },
   { id: "regime", label: "Regime" },
+  { id: "indicators", label: "Indicators" },
   { id: "payoff", label: "Payoff" },
   { id: "journal", label: "Journal" },
   { id: "data", label: "Data" },
@@ -161,6 +164,14 @@ export default function App() {
           <RegimePanel
             symbols={symbols}
             enabled={meta ? meta.regime_enabled !== false : true}
+            onGoToData={() => setTab("data")}
+          />
+        ) : null}
+
+        {tab === "indicators" ? (
+          <IndicatorsPanel
+            symbols={symbols}
+            enabled={meta ? meta.indicators_enabled !== false : true}
             onGoToData={() => setTab("data")}
           />
         ) : null}

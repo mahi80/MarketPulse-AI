@@ -10,6 +10,7 @@
 //!           {"action": "regime", "bars": [Bar...], "regime": {...}}
 //!           {"action": "walkforward", "bars": [Bar...], "config": {...}, "walkforward": {...}}
 //!           {"action": "payoff", "payoff": {"spot": 23500, "legs": [...], ...}}
+//!           {"action": "indicators", "bars": [Bar...], "indicators": [{"type": "sma", "period": 20}, ...]}
 //! Response: {"ok": true, ...} or {"ok": false, "error": "..."} (exit code 1).
 
 use std::io::{self, Read, Write};
@@ -18,7 +19,7 @@ use std::process::ExitCode;
 use mp_engine::backtest::{run, BacktestConfig, Bar, Order, Strategy};
 use mp_engine::calendar::{Exchange, HolidayCalendar};
 use mp_engine::costs::Segment;
-use mp_engine::indicators::ema;
+use mp_engine::indicators::{atr, bollinger, ema, macd, rsi, sma, vwap};
 use mp_engine::payoff::{
     run_payoff, Leg, PayoffConfig, DEFAULT_IV_SHIFT_PCT, DEFAULT_PRICE_RANGE_PCT,
     DEFAULT_PRICE_STEPS, DEFAULT_RATE,
@@ -38,6 +39,20 @@ struct Request {
     regime: Option<RegimeSpec>,
     walkforward: Option<WalkForwardSpec>,
     payoff: Option<PayoffSpec>,
+    /// Indicator specs for the `indicators` action.
+    indicators: Option<Vec<IndicatorSpec>>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum IndicatorSpec {
+    Sma { period: usize },
+    Ema { period: usize },
+    Rsi { period: usize },
+    Atr { period: usize },
+    Bollinger { period: usize, stddev: Option<f64> },
+    Macd { fast: Option<usize>, slow: Option<usize>, signal: Option<usize> },
+    Vwap,
 }
 
 #[derive(Deserialize, Default)]
@@ -306,6 +321,142 @@ fn payoff(req: Request) -> Result<Value, String> {
     Ok(json!({"ok": true, "report": report}))
 }
 
+const MAX_INDICATOR_SPECS: usize = 12;
+const MAX_INDICATOR_PERIOD: usize = 500;
+
+fn check_indicator_period(label: &str, period: usize) -> Result<(), String> {
+    if !(1..=MAX_INDICATOR_PERIOD).contains(&period) {
+        return Err(format!(
+            "{label} must be within 1..={MAX_INDICATOR_PERIOD}"
+        ));
+    }
+    Ok(())
+}
+
+fn indicator_line(name: &str, values: Vec<Option<f64>>) -> Value {
+    let latest = values.iter().rev().find_map(|v| *v);
+    json!({"name": name, "values": values, "latest": latest})
+}
+
+fn indicators(req: Request) -> Result<Value, String> {
+    if req.bars.is_empty() {
+        return Err("bars: at least 1 bar required".into());
+    }
+    validate_bars(&req.bars)?;
+    let specs = req.indicators.unwrap_or_default();
+    if specs.is_empty() {
+        return Err("indicators: at least 1 indicator spec required".into());
+    }
+    if specs.len() > MAX_INDICATOR_SPECS {
+        return Err(format!(
+            "indicators: at most {MAX_INDICATOR_SPECS} specs allowed"
+        ));
+    }
+    let closes: Vec<f64> = req.bars.iter().map(|b| b.close).collect();
+    let highs: Vec<f64> = req.bars.iter().map(|b| b.high).collect();
+    let lows: Vec<f64> = req.bars.iter().map(|b| b.low).collect();
+    let volumes: Vec<f64> = req.bars.iter().map(|b| b.volume).collect();
+
+    let mut series = Vec::with_capacity(specs.len());
+    for (i, spec) in specs.into_iter().enumerate() {
+        let prefix = format!("indicators[{i}]");
+        let item = match spec {
+            IndicatorSpec::Sma { period } => {
+                check_indicator_period(&format!("{prefix}.period"), period)?;
+                json!({
+                    "type": "sma",
+                    "params": {"period": period},
+                    "lines": [indicator_line("value", sma(&closes, period))]
+                })
+            }
+            IndicatorSpec::Ema { period } => {
+                check_indicator_period(&format!("{prefix}.period"), period)?;
+                json!({
+                    "type": "ema",
+                    "params": {"period": period},
+                    "lines": [indicator_line("value", ema(&closes, period))]
+                })
+            }
+            IndicatorSpec::Rsi { period } => {
+                check_indicator_period(&format!("{prefix}.period"), period)?;
+                json!({
+                    "type": "rsi",
+                    "params": {"period": period},
+                    "lines": [indicator_line("value", rsi(&closes, period))]
+                })
+            }
+            IndicatorSpec::Atr { period } => {
+                check_indicator_period(&format!("{prefix}.period"), period)?;
+                json!({
+                    "type": "atr",
+                    "params": {"period": period},
+                    "lines": [indicator_line("value", atr(&highs, &lows, &closes, period))]
+                })
+            }
+            IndicatorSpec::Bollinger { period, stddev } => {
+                check_indicator_period(&format!("{prefix}.period"), period)?;
+                let stddev = stddev.unwrap_or(2.0);
+                if !(stddev.is_finite() && stddev > 0.0 && stddev <= 10.0) {
+                    return Err(format!("{prefix}.stddev must be within (0, 10]"));
+                }
+                let (middle, upper, lower) = bollinger(&closes, period, stddev);
+                json!({
+                    "type": "bollinger",
+                    "params": {"period": period, "stddev": stddev},
+                    "lines": [
+                        indicator_line("middle", middle),
+                        indicator_line("upper", upper),
+                        indicator_line("lower", lower)
+                    ]
+                })
+            }
+            IndicatorSpec::Macd { fast, slow, signal } => {
+                let fast = fast.unwrap_or(12);
+                let slow = slow.unwrap_or(26);
+                let signal = signal.unwrap_or(9);
+                check_indicator_period(&format!("{prefix}.fast"), fast)?;
+                check_indicator_period(&format!("{prefix}.slow"), slow)?;
+                check_indicator_period(&format!("{prefix}.signal"), signal)?;
+                if slow <= fast {
+                    return Err(format!("{prefix}.slow must be > {prefix}.fast"));
+                }
+                let (m, s, h) = macd(&closes, fast, slow, signal);
+                json!({
+                    "type": "macd",
+                    "params": {"fast": fast, "slow": slow, "signal": signal},
+                    "lines": [
+                        indicator_line("macd", m),
+                        indicator_line("signal", s),
+                        indicator_line("histogram", h)
+                    ]
+                })
+            }
+            IndicatorSpec::Vwap => {
+                let typical: Vec<f64> = req
+                    .bars
+                    .iter()
+                    .map(|b| (b.high + b.low + b.close) / 3.0)
+                    .collect();
+                json!({
+                    "type": "vwap",
+                    "params": {},
+                    "lines": [indicator_line("value", vwap(&typical, &volumes))]
+                })
+            }
+        };
+        series.push(item);
+    }
+
+    Ok(json!({
+        "ok": true,
+        "report": {
+            "version": "indicators-v1",
+            "bars": req.bars.len(),
+            "series": series
+        }
+    }))
+}
+
 fn handle(input: &str) -> (u8, String) {
     let req: Request = match serde_json::from_str(input) {
         Ok(r) => r,
@@ -330,6 +481,10 @@ fn handle(input: &str) -> (u8, String) {
             Err(msg) => (1, err_json(&msg)),
         },
         "payoff" => match payoff(req) {
+            Ok(v) => (0, v.to_string()),
+            Err(msg) => (1, err_json(&msg)),
+        },
+        "indicators" => match indicators(req) {
             Ok(v) => (0, v.to_string()),
             Err(msg) => (1, err_json(&msg)),
         },
@@ -688,6 +843,110 @@ mod tests {
             json!({"action": "payoff", "payoff": {"spot": 100.0, "days_to_expiry": 5.0, "days_passed": 6.0, "legs": [
                 {"action": "buy", "type": "call", "strike": 100.0, "premium": 5.0, "qty": 1.0}
             ]}}),
+        ];
+        for req in cases {
+            let (code, out) = handle(&req.to_string());
+            assert_eq!(code, 1, "expected rejection for {req}: {out}");
+            assert_eq!(parse(&out)["ok"], false);
+        }
+    }
+
+    #[test]
+    fn indicators_action_ok() {
+        let req = json!({
+            "action": "indicators",
+            "bars": rising_bars(60),
+            "indicators": [
+                {"type": "sma", "period": 5},
+                {"type": "ema", "period": 12},
+                {"type": "rsi", "period": 14},
+                {"type": "atr", "period": 14},
+                {"type": "bollinger", "period": 20},
+                {"type": "macd"},
+                {"type": "vwap"}
+            ]
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        assert_eq!(v["ok"], true);
+        let rep = &v["report"];
+        assert_eq!(rep["version"], "indicators-v1");
+        assert_eq!(rep["bars"], 60);
+        let series = rep["series"].as_array().unwrap();
+        assert_eq!(series.len(), 7);
+
+        // SMA(5) over closes 100.5..159.5: 4 leading nulls, then mean(100.5..104.5) = 102.5.
+        assert_eq!(series[0]["type"], "sma");
+        assert_eq!(series[0]["params"], json!({"period": 5}));
+        let sma_line = &series[0]["lines"][0];
+        assert_eq!(sma_line["name"], "value");
+        let sma_vals = sma_line["values"].as_array().unwrap();
+        assert_eq!(sma_vals.len(), 60);
+        assert!(sma_vals[3].is_null());
+        assert!((sma_vals[4].as_f64().unwrap() - 102.5).abs() < 1e-9);
+        assert!((sma_line["latest"].as_f64().unwrap() - 157.5).abs() < 1e-9);
+
+        // RSI of a strictly rising series saturates at 100.
+        assert_eq!(series[2]["type"], "rsi");
+        assert!((series[2]["lines"][0]["latest"].as_f64().unwrap() - 100.0).abs() < 1e-9);
+
+        // ATR is undefined before index `period` and defined at `period`.
+        let atr_line = &series[3]["lines"][0];
+        let atr_vals = atr_line["values"].as_array().unwrap();
+        assert!(atr_vals[13].is_null());
+        assert!(atr_vals[14].is_number());
+
+        // Bollinger emits middle/upper/lower bands in that order.
+        let names: Vec<&str> = series[4]["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["middle", "upper", "lower"]);
+        assert_eq!(series[4]["params"], json!({"period": 20, "stddev": 2.0}));
+        let upper = series[4]["lines"][1]["latest"].as_f64().unwrap();
+        let middle = series[4]["lines"][0]["latest"].as_f64().unwrap();
+        let lower = series[4]["lines"][2]["latest"].as_f64().unwrap();
+        assert!(upper > middle && middle > lower);
+
+        // MACD defaults to 12/26/9; the MACD line starts at index slow - 1 = 25.
+        assert_eq!(series[5]["params"], json!({"fast": 12, "slow": 26, "signal": 9}));
+        let macd_vals = series[5]["lines"][0]["values"].as_array().unwrap();
+        assert!(macd_vals[24].is_null());
+        assert!(macd_vals[25].is_number());
+
+        // VWAP over the rising series sits inside the price range.
+        assert_eq!(series[6]["type"], "vwap");
+        assert_eq!(series[6]["params"], json!({}));
+        let vwap_latest = series[6]["lines"][0]["latest"].as_f64().unwrap();
+        assert!(vwap_latest > 100.5 && vwap_latest < 159.5);
+    }
+
+    #[test]
+    fn indicators_rejects_bad_input() {
+        let too_many = json!({
+            "action": "indicators",
+            "bars": rising_bars(10),
+            "indicators": vec![json!({"type": "sma", "period": 5}); 13]
+        });
+        let missing_period = json!({
+            "action": "indicators",
+            "bars": rising_bars(10),
+            "indicators": [{"type": "sma"}]
+        });
+        let cases = [
+            json!({"action": "indicators", "bars": rising_bars(10)}),
+            json!({"action": "indicators", "bars": rising_bars(10), "indicators": []}),
+            json!({"action": "indicators", "bars": [], "indicators": [{"type": "vwap"}]}),
+            json!({"action": "indicators", "bars": rising_bars(10), "indicators": [{"type": "sma", "period": 0}]}),
+            json!({"action": "indicators", "bars": rising_bars(10), "indicators": [{"type": "ema", "period": 501}]}),
+            json!({"action": "indicators", "bars": rising_bars(10), "indicators": [{"type": "bollinger", "period": 5, "stddev": -1.0}]}),
+            json!({"action": "indicators", "bars": rising_bars(10), "indicators": [{"type": "macd", "fast": 26, "slow": 12}]}),
+            json!({"action": "indicators", "bars": rising_bars(10), "indicators": [{"type": "wma", "period": 5}]}),
+            too_many,
+            missing_period,
         ];
         for req in cases {
             let (code, out) = handle(&req.to_string());
