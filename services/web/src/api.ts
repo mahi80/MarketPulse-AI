@@ -1,0 +1,70 @@
+import type {
+  BacktestConfig,
+  ImportResult,
+  Meta,
+  Report,
+  Run,
+  RunSummary,
+  StrategySpec,
+  SymbolInfo,
+} from "./types";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, init);
+  } catch {
+    throw new Error("API unreachable — is the Go API running?");
+  }
+  const text = await res.text();
+  let data: unknown;
+  try {
+    data = text ? JSON.parse(text) : undefined;
+  } catch {
+    data = undefined;
+  }
+  if (!res.ok) {
+    const msg =
+      data && typeof data === "object" && "error" in data
+        ? String((data as { error: unknown }).error)
+        : `HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  return data as T;
+}
+
+export interface BacktestBody {
+  symbol: string;
+  strategy: StrategySpec;
+  config: BacktestConfig;
+}
+
+export const api = {
+  meta: () => request<Meta>("/api/v1/meta"),
+
+  listSymbols: () =>
+    request<{ symbols: SymbolInfo[] }>("/api/v1/bars").then((r) => r.symbols ?? []),
+
+  importBars: (symbol: string, csv: string) =>
+    request<ImportResult>(`/api/v1/bars/import?symbol=${encodeURIComponent(symbol)}`, {
+      method: "POST",
+      headers: { "Content-Type": "text/csv" },
+      body: csv,
+    }),
+
+  backtest: (body: BacktestBody) =>
+    request<{ run_id: string; report: Report }>("/api/v1/backtests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  listRuns: () =>
+    request<{ runs: RunSummary[] }>("/api/v1/backtests").then((r) => r.runs ?? []),
+
+  getRun: (id: string) => request<Run>(`/api/v1/backtests/${encodeURIComponent(id)}`),
+};
+
+export function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}

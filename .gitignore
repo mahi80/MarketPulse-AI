@@ -16,3 +16,8 @@ audit.jsonl
 services/api-go/api
 services/api-go/bin/
 .env
+
+# Web SPA
+services/web/node_modules/
+services/web/dist/
+services/web/.vite/

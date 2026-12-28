@@ -7,6 +7,7 @@ First code milestone of the MarketPulse platform. Go + Rust only (see
 services/
   engine-rs/   Rust compute engine (deterministic, side-effect free) + `mp-engine` sidecar binary
   api-go/      Go HTTP API (edge, orchestration, audit)
+  web/         React + Vite + TypeScript SPA (backtest workbench)
 ```
 
 ## engine-rs (Rust)
@@ -132,10 +133,34 @@ curl -s http://localhost:8080/api/v1/backtests
 curl -s http://localhost:8080/api/v1/backtests/20261228T012626-ada1a655
 ```
 
+## web (React + Vite + TypeScript)
+
+Dark-theme workbench SPA over the API above. No charting or UI dependencies —
+the equity curve is a hand-rolled SVG component.
+
+| Tab | What it does |
+|---|---|
+| Backtest | Pick a stored symbol, strategy (`ema_cross` / `buy_and_hold`), qty, equity, slippage, segment → runs `POST /api/v1/backtests`, then shows the persisted run: stat cards, equity curve, trade log |
+| Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import`, auto-fills the symbol from the filename; lists stored symbols with bar counts and IST range |
+| Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report |
+
+All timestamps render in `Asia/Kolkata`. The header shows `execution`, version,
+env and engine online/offline from `GET /api/v1/meta`.
+
+```bash
+cd services/web
+npm install
+npm run dev      # http://localhost:5173 — proxies /api to http://localhost:8080
+npm run build    # tsc --noEmit && vite build → dist/
+```
+
+Start the Go API (with `ENGINE_BIN` set) on `:8080` first. Override the dev
+proxy target with `MP_API_URL=http://localhost:18080 npm run dev` if the API
+runs on another port.
+
 ## Not done yet (next steps)
 
 - gRPC/protobuf contract between `api-go` and `engine-rs` (replacing the stdio transport)
 - Tick ingestion from broker feeds (Dhan / Angel One SmartAPI) and Parquet tick store
 - Postgres for users/runs; auth, subscriptions, journal endpoints
 - Regime engine fast-loop (see `architecture/ADAPTIVE_REGIME_ENGINE.md`)
-- Web SPA (React + Vite) over these endpoints

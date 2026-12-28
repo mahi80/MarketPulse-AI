@@ -1,0 +1,133 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, errorMessage } from "./api";
+import { BarsPanel } from "./components/BarsPanel";
+import { BacktestForm, runSubtitle } from "./components/BacktestForm";
+import { RunDetail } from "./components/RunDetail";
+import { RunsPanel } from "./components/RunsPanel";
+import type { Meta, Run, SymbolInfo } from "./types";
+
+type Tab = "backtest" | "data" | "runs";
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: "backtest", label: "Backtest" },
+  { id: "data", label: "Data" },
+  { id: "runs", label: "Runs" },
+];
+
+export default function App() {
+  const [tab, setTab] = useState<Tab>("backtest");
+  const [meta, setMeta] = useState<Meta | null>(null);
+  const [symbols, setSymbols] = useState<SymbolInfo[]>([]);
+  const [symbolsError, setSymbolsError] = useState<string | null>(null);
+  const [activeRun, setActiveRun] = useState<Run | null>(null);
+  const [runsVersion, setRunsVersion] = useState(0);
+
+  const refreshSymbols = useCallback(async () => {
+    try {
+      setSymbols(await api.listSymbols());
+      setSymbolsError(null);
+    } catch (err) {
+      setSymbolsError(errorMessage(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void api
+      .meta()
+      .then(setMeta)
+      .catch(() => setMeta(null));
+    void refreshSymbols();
+  }, [refreshSymbols]);
+
+  const handleImported = useCallback(() => {
+    void refreshSymbols();
+  }, [refreshSymbols]);
+
+  const handleResult = useCallback((run: Run) => {
+    setActiveRun(run);
+    setRunsVersion((v) => v + 1);
+  }, []);
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark">◈</span>
+          MarketPulse
+          <span className="brand-sub">Backtest Workbench</span>
+        </div>
+        <div className="topbar-meta">
+          {meta ? (
+            <>
+              <span className="pill">{meta.execution}</span>
+              <span className="pill">v{meta.version}</span>
+              <span className="pill">{meta.env}</span>
+              <span className={`pill ${meta.backtest_enabled ? "ok" : "warn"}`}>
+                {meta.backtest_enabled ? "engine online" : "engine offline"}
+              </span>
+            </>
+          ) : (
+            <span className="pill warn">API unreachable</span>
+          )}
+        </div>
+      </header>
+
+      <nav className="tabs" role="tablist">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            aria-selected={tab === t.id}
+            className={`tab ${tab === t.id ? "active" : ""}`}
+            onClick={() => setTab(t.id)}
+            type="button"
+          >
+            {t.label}
+          </button>
+        ))}
+      </nav>
+
+      <main className="content">
+        {tab === "backtest" ? (
+          <div className="two-col">
+            <BacktestForm
+              symbols={symbols}
+              onResult={handleResult}
+              onGoToData={() => setTab("data")}
+            />
+            <div>
+              {activeRun ? (
+                <RunDetail report={activeRun.report} subtitle={runSubtitle(activeRun)} />
+              ) : (
+                <section className="panel">
+                  <div className="empty-state">
+                    <p className="empty-title">Results appear here</p>
+                    <p>
+                      Pick a stored symbol and a strategy, then run. You get the equity
+                      curve, trade list, max drawdown and the exact Indian F&amp;O costs
+                      charged on every leg.
+                    </p>
+                  </div>
+                </section>
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {tab === "data" ? (
+          <BarsPanel
+            symbols={symbols}
+            symbolsError={symbolsError}
+            onImported={handleImported}
+          />
+        ) : null}
+
+        {tab === "runs" ? <RunsPanel version={runsVersion} /> : null}
+      </main>
+
+      <footer className="footer">
+        Paper-only MVP · Research tool, not investment advice · Timestamps in IST
+      </footer>
+    </div>
+  );
+}
