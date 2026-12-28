@@ -454,9 +454,7 @@ pub fn classify_series(
             eval_event(bar.ts, exchange, cal),
         ];
         let mut dimensions = Vec::with_capacity(DIMENSIONS.len());
-        for ((name, dwell), (raw_state, confidence, evidence)) in
-            dwells.iter_mut().zip(raws.into_iter())
-        {
+        for ((name, dwell), (raw_state, confidence, evidence)) in dwells.iter_mut().zip(raws) {
             let state = dwell.update(&raw_state);
             dimensions.push(Dimension {
                 name: (*name).to_string(),

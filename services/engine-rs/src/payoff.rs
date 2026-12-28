@@ -459,9 +459,8 @@ pub fn run_payoff(cfg: &PayoffConfig) -> Result<PayoffReport, String> {
             .to_string(),
         "Premiums are per unit and qty is in units; leg P&L = side × qty × (intrinsic − premium), side = +1 buy, −1 sell."
             .to_string(),
-        format!(
-            "Extrema are checked at spot 0, every strike and the price grid; net long calls are flagged unbounded upside, net short calls unbounded loss as spot → ∞."
-        ),
+        "Extrema are checked at spot 0, every strike and the price grid; net long calls are flagged unbounded upside, net short calls unbounded loss as spot → ∞."
+            .to_string(),
     ];
     if greeks_block.is_some() {
         assumptions.push(format!(

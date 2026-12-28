@@ -527,13 +527,11 @@ pub fn run(bars: &[Bar], strategy: &mut dyn Strategy, cfg: &BacktestConfig) -> B
                         pending_entry = Some(PendingEntry { remaining: qty });
                     }
                 }
-                Some(Order::Exit) => {
-                    if position.is_some() && !pending_exit {
-                        pending_entry = None; // cancel any unfilled entry remainder
-                        pending_exit = true;
-                    }
+                Some(Order::Exit) if position.is_some() && !pending_exit => {
+                    pending_entry = None; // cancel any unfilled entry remainder
+                    pending_exit = true;
                 }
-                None => {}
+                _ => {}
             }
         }
     }
