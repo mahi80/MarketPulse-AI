@@ -1,4 +1,5 @@
 import type {
+  AttributionReport,
   BacktestConfig,
   CalendarDay,
   CalendarSessionsResponse,
@@ -252,6 +253,10 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ run_id: runId, import_id: importId }),
     }),
+
+  /** Attribute a saved symbol-based run's trades to the regime before each entry. */
+  attribution: (runId: string) =>
+    request<AttributionReport>(`/api/v1/backtests/${encodeURIComponent(runId)}/attribution`),
 };
 
 export function errorMessage(e: unknown): string {
