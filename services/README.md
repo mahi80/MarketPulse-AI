@@ -301,11 +301,15 @@ Licensed dataset ingestion pipeline (`internal/ingest` + `cmd/ingest`):
   repeats as `rows_duplicate`; duplicate timestamps with differing OHLCV are a
   validation error.
 - Validation is all-or-nothing: if any manifest, file or row is invalid, no symbol is
-  written and no receipt is produced. Dry run plans and reports the same counts without
-  writing bars or a receipt. Corrections are reported as `updated`, identical
-  re-deliveries as `unchanged`.
+  written and no receipt is produced. If a store write or the receipt write fails after
+  validation, every symbol already written (CSV and metadata sidecar) is rolled back to
+  its pre-delivery state before the error is returned; deliveries in one process are
+  serialized. Dry run reports the same counts without writing bars or a receipt and
+  surfaces corrupt existing sidecars just like apply. Corrections are reported as
+  `updated`, identical re-deliveries as `unchanged`.
 - Receipts are immutable JSON at `DATA_DIR/ingestions/<receipt_id>.json`; ids look like
   `ing-<UTC yyyymmddThhmmssZ>-<8 hex sha256 of the normalized manifest + file bytes>`,
+  reserved with an exclusive create so concurrent writers can never overwrite a receipt,
   with a `-2`, `-3`… suffix when the same delivery is applied again within the same
   second. Audited as `dataset_ingest_planned` (dry run) and `dataset_ingested` (apply).
 - HTTP: `POST /api/v1/ingestions` (multipart: `manifest` part or field + one `files`
