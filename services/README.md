@@ -19,7 +19,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs 
 | Rust engine | `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked --all-targets` |
 | Go API | `gofmt -l .`, `go vet ./...`, `go test -race ./...` |
 | Web SPA | `npx tsc --noEmit`, `npm test` (vitest, `src/**/*.test.{ts,tsx}`), `npm run build` |
-| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2 and MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
+| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
 
 Run the smoke test locally from the repo root with `bash scripts/smoke-backtest-v2.sh` (uses port `18100`; override with `SMOKE_PORT`).
 
@@ -220,11 +220,15 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `DELETE /api/v1/instruments/{symbol}` | Delete a custom instrument → `{"deleted": SYMBOL}`; `409` built-in (read-only) · `400` invalid · `404` not found; audited as `instrument_deleted` |
 | `GET /api/v1/calendar/day` | Session status for `?date=YYYY-MM-DD` (default today IST) and `?exchange=` (NSE default, BSE, MCX) with `?category=` (MCX only: `non_agri` default, `agri`): `is_session`, `reason` (session/holiday/weekend), hours, `prev_session`, `next_session`, `note`, and `category` echoed for MCX (omitted for equity); `400` bad date / unknown exchange / category on non-MCX or unknown category |
 | `GET /api/v1/calendar/sessions` | Trading sessions in `?from=&to=` (defaults: today IST → +30 days) for `?exchange=` (NSE default, BSE, MCX) and MCX `?category=` → `{"exchange","category"?,"from","to","count","sessions":[...],"holidays":[...],"note"}`; `400` bad date / `to` before `from` / range over 366 days / bad exchange or category |
+| `POST /api/v1/ingestions` | Run a licensed dataset delivery (`multipart/form-data`): a `manifest` part (or plain field) plus one `files` part per manifest file (matched by manifest path or unique basename); optional `?dry_run=true\|1\|yes` plans without writing bars or a receipt. Strict manifest (version 1; `source`, `licence`, `entitlement`, `as_of`, `exchange` NSE\|BSE\|MCX, `format` `nse-udiff-eod`\|`column-map`\|`bar-csv`, optional MCX `commodity_class`, `filters`, `remap`, `files`). EOD rows are stamped at the market's session close on their IST date; weekends/holidays, bad prices/volumes and conflicting duplicates reject the whole delivery (all-or-nothing, no partial writes). Returns the report (`rows_read/accepted/filtered/skipped/duplicate`, `inserted`, `updated`, `unchanged`, per-symbol `meta`, `receipt_id` on apply); `400` manifest/validation/upload error · `413` upload cap (65 MiB total, 32 MiB/file, 64 files) · `500` store failure; audited as `dataset_ingest_planned` / `dataset_ingested` |
+| `GET /api/v1/ingestions` | List ingestion receipt summaries, newest first → `{"ingestions":[...]}` |
+| `GET /api/v1/ingestions/{id}` | One full receipt (manifest + report + actor + `ingested_at`) → receipt JSON; `400` invalid id · `404` not found |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
 rewrite on merge) with `DATA_DIR/bars/<symbol>.meta.json` (dataset provenance, atomically
 written), `DATA_DIR/runs/<id>.json`, `DATA_DIR/journal/<id>.json`,
-`DATA_DIR/instruments/<SYMBOL>.json` (custom instruments; atomically written) and
+`DATA_DIR/instruments/<SYMBOL>.json` (custom instruments; atomically written),
+`DATA_DIR/ingestions/<receipt_id>.json` (immutable ingestion receipts) and
 `DATA_DIR/holidays.txt` (optional exchange-holiday calendar for quality checks and the
 session calendar). Move these to Postgres/Parquet when multi-user accounts land.
 
@@ -275,6 +279,41 @@ go run ./cmd/seed-demo -data ./data -sessions 250 -end 2026-12-24 -csv ./demo-cs
 Flags: `-data` (data root containing `bars/`), `-sessions` (1..2000, default 250),
 `-end` (`YYYY-MM-DD` IST, default `2026-12-24`), `-csv` (optional directory that also
 receives the generated `<SYMBOL>.csv` inputs; byte-identical to the stored CSV).
+
+Licensed dataset ingestion pipeline (`internal/ingest` + `cmd/ingest`):
+
+- Every delivery is described by a manifest (strict JSON, unknown fields rejected):
+  `manifest_version` (1), `source`, `licence`, `entitlement`, `as_of` (all required — no
+  undeclared-terms data), `exchange` (NSE | BSE | MCX), optional `commodity_class`
+  (`non_agri` default / `agri`, MCX only), `format`, optional `filters` (column/value
+  allow-list), `remap` (vendor ticker → valid store symbol) and `files` (relative paths
+  inside the manifest directory; no absolute paths or `..`).
+- Formats: `nse-udiff-eod` (NSE UDiFF bhavcopy columns `TckrSymb`, `TradDt`, `OpnPric`,
+  `HghPric`, `LwPric`, `ClsPric`, `TtlTradgVol` — verify column names against the actual
+  vendor file; NSE/BSE only), `column-map` (manifest `columns` names for any vendor,
+  including MCX; `volume` optional) and `bar-csv` (verbatim bar CSV parsed by
+  `bars.ParseCSV`, symbol from `files[].symbol` or the upper-cased file basename).
+- EOD rows are stamped at the session close of the manifest exchange/category on the
+  row's IST date (15:30 NSE/BSE equity and F&O, 23:30 MCX non-agri, 17:00 MCX agri);
+  rows dated on weekends/holidays (per `DATA_DIR/holidays.txt`), with non-positive
+  prices, inconsistent OHLC or negative volume are rejected. Blank/all-zero price rows
+  (no trade) are counted as `rows_skipped`, filtered rows as `rows_filtered`, identical
+  repeats as `rows_duplicate`; duplicate timestamps with differing OHLCV are a
+  validation error.
+- Validation is all-or-nothing: if any manifest, file or row is invalid, no symbol is
+  written and no receipt is produced. Dry run plans and reports the same counts without
+  writing bars or a receipt. Corrections are reported as `updated`, identical
+  re-deliveries as `unchanged`.
+- Receipts are immutable JSON at `DATA_DIR/ingestions/<receipt_id>.json`; ids look like
+  `ing-<UTC yyyymmddThhmmssZ>-<8 hex sha256 of the normalized manifest + file bytes>`,
+  with a `-2`, `-3`… suffix when the same delivery is applied again within the same
+  second. Audited as `dataset_ingest_planned` (dry run) and `dataset_ingested` (apply).
+- HTTP: `POST /api/v1/ingestions` (multipart: `manifest` part or field + one `files`
+  part per file, matched by manifest path or unique basename; `?dry_run=true`), upload
+  caps 65 MiB total / 32 MiB per file / 64 files. CLI:
+  `go run ./cmd/ingest -manifest manifest.json [-dry-run]` reads files relative to the
+  manifest, honours `DATA_DIR`/`AUDIT_FILE`, and prints the same report JSON (actor
+  `cli`).
 
 Instrument master (`internal/instruments`, seed `instruments-2026.12-v2`):
 
@@ -501,6 +540,22 @@ curl -s -X POST http://localhost:8080/api/v1/indicators -H 'Content-Type: applic
                  {"type": "macd", "fast": 12, "slow": 26, "signal": 9}, {"type": "vwap"}]
 }'
 # {"symbol":"NIFTY-FUT","report":{"version":"indicators-v1","bars":75,"series":[{"type":"sma","params":{"period":20},"lines":[{"name":"value","values":[null,...],"latest":...}]},...]}}
+
+# 11) ingest a licensed/vendor EOD delivery from a manifest + files (dry run first)
+# manifest.json: {"manifest_version":1,"source":"nse-bhavcopy-vendor","dataset":"eod-cash",
+#   "licence":"vendor-terms","entitlement":"delayed-eod","as_of":"2026-04-28 18:00",
+#   "exchange":"NSE","format":"nse-udiff-eod","filters":[{"column":"SctySrs","values":["EQ"]}],
+#   "files":[{"path":"bhavcopy_20260428.csv"}]}
+curl -s -X POST 'http://localhost:8080/api/v1/ingestions?dry_run=true' \
+  -F 'manifest=<manifest.json' -F 'files=@bhavcopy_20260428.csv'
+# {"dry_run":true,"source":"nse-bhavcopy-vendor",...,"session_close_ist":"15:30","rows_accepted":2,"inserted":2,"symbols":[...]}
+curl -s -X POST http://localhost:8080/api/v1/ingestions \
+  -F 'manifest=<manifest.json' -F 'files=@bhavcopy_20260428.csv'
+# {"dry_run":false,"receipt_id":"ing-20260428T123500Z-1a2b3c4d","inserted":2,"updated":0,"unchanged":0,...}
+curl -s http://localhost:8080/api/v1/ingestions
+curl -s http://localhost:8080/api/v1/ingestions/ing-20260428T123500Z-1a2b3c4d
+# ...or from the CLI (files are read relative to the manifest):
+# (cd services/api-go && go run ./cmd/ingest -manifest manifest.json -dry-run)
 ```
 
 Status codes on `POST /api/v1/backtests`, `POST /api/v1/regime`,
@@ -555,6 +610,8 @@ Entries are illustrative placeholders, not validated strategies or advice.
 
 - gRPC/protobuf contract between `api-go` and `engine-rs` (replacing the stdio transport)
 - Tick ingestion from broker feeds (Dhan / Angel One SmartAPI) and Parquet tick store
+  (EOD/vendor dataset delivery is covered by `internal/ingest` + `cmd/ingest`; live
+  vendor/broker adapters still need credentials and a licensed feed)
 - Postgres for users/runs/regime snapshots; auth, subscriptions (move bars/runs/journal off JSON files)
 - Regime engine: positioning / risk-tone dimensions (need option-chain and global feeds),
   macro event calendar feed, live fast-loop orchestration + alerts, slow-loop drift
