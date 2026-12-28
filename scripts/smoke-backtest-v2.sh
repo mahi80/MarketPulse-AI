@@ -305,6 +305,52 @@ json.dump({"run_id": sys.argv[2], "import_id": sys.argv[3]}, open(sys.argv[1], "
 PY
 post /api/v1/reconcile req_reconcile_charges.json res_reconcile_charges.json
 
+# 6b3) evidence-linked execution review (frozen reconcile evidence + editable notes)
+python3 - "$DATA/req_review.json" "$RUN1" "$TB2_ID" <<'PY'
+import json, sys
+json.dump({
+    "run_id": sys.argv[2],
+    "import_id": sys.argv[3],
+    "title": "SIMNIFTY charges review",
+    "hypothesis": "Charges stay near the modelled schedule",
+    "tags": ["charges", "Charges", " smoke "],
+}, open(sys.argv[1], "w"))
+PY
+post /api/v1/reviews req_review.json res_review.json
+REVIEW_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["review"]["id"])' "$DATA/res_review.json")
+get /api/v1/reviews rv_list.json
+get "/api/v1/reviews/$REVIEW_ID" rv_get.json
+python3 - "$DATA/req_review_update.json" <<'PY'
+import json, sys
+json.dump({
+    "title": "SIMNIFTY charges review (edited)",
+    "hypothesis": "Charges stay near the modelled schedule",
+    "lesson": "Slippage and statutory charges both hit net P&L",
+    "tags": ["charges", "net"],
+}, open(sys.argv[1], "w"))
+PY
+curl -sS -o "$DATA/res_review_update.json" -w '%{http_code}' -X PUT "$BASE/api/v1/reviews/$REVIEW_ID" \
+  -H 'Content-Type: application/json' --data-binary @"$DATA/req_review_update.json" > "$DATA/res_review_update.json.status"
+python3 - "$DATA/req_review_bad.json" <<'PY'
+import json, sys
+json.dump({"run_id": "spoofed", "title": "x"}, open(sys.argv[1], "w"))
+PY
+curl -sS -o "$DATA/res_review_bad.json" -w '%{http_code}' -X PUT "$BASE/api/v1/reviews/$REVIEW_ID" \
+  -H 'Content-Type: application/json' --data-binary @"$DATA/req_review_bad.json" > "$DATA/res_review_bad.json.status"
+python3 - "$DATA/req_review_missing_run.json" "$TB2_ID" <<'PY'
+import json, sys
+json.dump({"run_id": "run-missing", "import_id": sys.argv[2]}, open(sys.argv[1], "w"))
+PY
+python3 - "$DATA/req_review_missing_import.json" "$RUN1" <<'PY'
+import json, sys
+json.dump({"run_id": sys.argv[2], "import_id": "tb-20260101T000000Z-00000000"}, open(sys.argv[1], "w"))
+PY
+post /api/v1/reviews req_review_missing_run.json res_review_missing_run.json
+post /api/v1/reviews req_review_missing_import.json res_review_missing_import.json
+get "/api/v1/reviews/rv-20260101T000000Z-deadbeef" rv_missing.json
+curl -sS -o "$DATA/res_review_delete.json" -w '%{http_code}' -X DELETE "$BASE/api/v1/reviews/$REVIEW_ID" > "$DATA/res_review_delete.json.status"
+get "/api/v1/reviews/$REVIEW_ID" rv_after_delete.json
+
 # 6c) regime attribution for run 1 (re-runs the regime classifier on the stored bars)
 get "/api/v1/backtests/$RUN1/attribution" run1_attribution.json
 get "/api/v1/backtests/does-not-exist/attribution" attr_missing.json
@@ -648,6 +694,72 @@ check("tb2.reconcile_warnings", not any("no charges on" in w for w in tb2rep.get
       and not any("have no charges" in w for w in tb2rep.get("warnings", [])), str(tb2rep.get("warnings"))[:300])
 audit_tb2 = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
 check("tb2.audit", '"action":"fills_reconciled"' in audit_tb2 and "charges=true" in audit_tb2)
+
+# evidence-linked execution reviews (frozen evidence + editable notes)
+from datetime import datetime
+def parse_ts(s):
+    return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+
+rv = load("res_review.json").get("review", {})
+rv_ev = rv.get("evidence", {})
+rv_run = rv_ev.get("run", {})
+rv_imp = rv_ev.get("import", {})
+rv_rep = rv_ev.get("reconcile", {})
+rv_digest = rv_ev.get("reconcile_digest", "")
+check("rv.create", status("res_review.json") == 201 and str(rv.get("id", "")).startswith("rv-")
+      and rv.get("revision") == 1 and rv.get("actor") == "api"
+      and rv.get("run_id") == tb_run["id"] and rv.get("import_id") == tb2["import_id"]
+      and rv.get("symbol") == "SIMNIFTY" and rv.get("title") == "SIMNIFTY charges review"
+      and rv.get("hypothesis") == "Charges stay near the modelled schedule"
+      and "lesson" not in rv and rv.get("tags") == ["charges", "smoke"], str(rv)[:400])
+check("rv.evidence_provenance", rv_ev.get("symbol") == "SIMNIFTY"
+      and rv_run.get("strategy") == "ema_cross"
+      and rv_run.get("inputs_fingerprint") == tb_run.get("inputs_fingerprint")
+      and rv_run.get("created_at") == tb_run.get("created_at")
+      and rv_imp.get("source") == "smoke-broker" and rv_imp.get("file_name") == "tradebook_charges.csv"
+      and rv_imp.get("rows") == 4 and rv_imp.get("accepted") == 3 and rv_imp.get("duplicates") == 1
+      and rv_imp.get("charges_included") is True and close(rv_imp.get("total_charges", -1), 24.72)
+      and rv_imp.get("imported_at") == tb2.get("imported_at"), str(rv_ev)[:400])
+check("rv.evidence_reconcile", rv_rep.get("version") == "reconcile-v2" and rv_rep.get("run_id") == tb_run["id"]
+      and rv_rep.get("import_id") == tb2["import_id"] and rv_rep.get("matched") == 1
+      and rv_rep.get("charges_included") is True
+      and close(rv_rep.get("actual_fill_charges", -1), 24.72)
+      and close(rv_rep.get("total_net_diff", 999), tb2_act_net - tb_exp_net)
+      and close(rv_rep.get("total_charges_diff", 999), 24.72 - tb_costs)
+      and close(rv_rep.get("pairs", [{}])[0].get("actual_charges", -1), 24.72)
+      and len(rv_digest) == 64 and all(c in "0123456789abcdef" for c in rv_digest), str(rv_rep)[:400])
+rv_list = load("rv_list.json")
+check("rv.list", status("rv_list.json") == 200
+      and any(s.get("id") == rv["id"] and s.get("has_lesson") is False
+              and s.get("matched") == 1 and s.get("charges_included") is True
+              and close(s.get("total_net_diff", 999), tb2_act_net - tb_exp_net)
+              and "evidence" not in s for s in rv_list.get("reviews", [])), str(rv_list)[:300])
+rv_get = load("rv_get.json").get("review", {})
+check("rv.get", status("rv_get.json") == 200 and rv_get.get("id") == rv["id"]
+      and rv_get.get("evidence", {}).get("reconcile_digest") == rv_digest
+      and rv_get.get("evidence", {}).get("reconcile") == rv_rep, str(rv_get)[:300])
+rv_upd = load("res_review_update.json").get("review", {})
+check("rv.update_notes", status("res_review_update.json") == 200 and rv_upd.get("revision") == 2
+      and rv_upd.get("title") == "SIMNIFTY charges review (edited)"
+      and rv_upd.get("lesson") == "Slippage and statutory charges both hit net P&L"
+      and rv_upd.get("tags") == ["charges", "net"]
+      and rv_upd.get("evidence") == rv.get("evidence")
+      and rv_upd.get("created_at") == rv.get("created_at")
+      and parse_ts(rv_upd.get("updated_at")) >= parse_ts(rv.get("updated_at")), str(rv_upd)[:300])
+rv_bad = load("res_review_bad.json")
+check("rv.update_rejects_immutable", status("res_review_bad.json") == 400
+      and "unknown field" in rv_bad.get("error", ""), str(rv_bad)[:200])
+check("rv.errors", status("res_review_missing_run.json") == 404
+      and status("res_review_missing_import.json") == 404
+      and status("rv_missing.json") == 404,
+      f"{status('res_review_missing_run.json')}/{status('res_review_missing_import.json')}/{status('rv_missing.json')}")
+rv_del = load("res_review_delete.json")
+check("rv.delete", status("res_review_delete.json") == 200 and rv_del.get("deleted") == rv["id"]
+      and status("rv_after_delete.json") == 404, str(rv_del)[:200])
+audit_rv = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
+check("rv.audit", '"action":"review_created"' in audit_rv and rv["id"] in audit_rv
+      and '"action":"review_updated"' in audit_rv and "revision=2" in audit_rv
+      and '"action":"review_deleted"' in audit_rv, "")
 
 # regime attribution for run 1
 att = load("run1_attribution.json")

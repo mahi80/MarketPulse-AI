@@ -19,7 +19,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs 
 | Rust engine | `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked --all-targets` |
 | Go API | `gofmt -l .`, `go vet ./...`, `go test -race ./...` |
 | Web SPA | `npx tsc --noEmit`, `npm test` (vitest, `src/**/*.test.{ts,tsx}`), `npm run build` |
-| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit, optional broker charge columns and net P&L comparison against modelled costs) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
+| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit, optional broker charge columns and net P&L comparison against modelled costs) and evidence-linked execution reviews (frozen run/import reconciliation evidence with SHA-256 digest, editable notes, revisions, delete, audit) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
 
 Run the smoke test locally from the repo root with `bash scripts/smoke-backtest-v2.sh` (uses port `18100`; override with `SMOKE_PORT`).
 
@@ -228,13 +228,19 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `GET /api/v1/tradebooks` | List tradebook import summaries (no fills; includes `charges_included`/`total_charges`), newest first → `{"imports":[...]}` |
 | `GET /api/v1/tradebooks/{id}` | One stored import with its normalized fills (and per-fill charges when present) → import JSON; `400` invalid id · `404` not found |
 | `POST /api/v1/reconcile` | Reconcile a saved backtest run against a stored tradebook: body `{"run_id","import_id"}` → `reconcile-v2` report. Fills for the run's symbol are netted flat-to-flat in timestamp order (quantity-weighted entry/exit prices, long/short, flip and open-position handling) and paired chronologically with the run's trades; reports per-pair `entry_diff`, `exit_diff`, `*_diff_bps` (diff / expected price × 10,000), `qty_diff`, `gross_diff`, `actual_charges`, `actual_net_pnl`, `costs_diff`, `net_diff`, `entry_ts_diff`, `exit_ts_diff`, quantity-weighted average diff bps, expected/actual/matched/total gross, cost and net figures, unmatched trades/trips, `open_qty`, `charges_included`, `fills_with_charges`, `actual_fill_charges`, `actual_charge_breakdown`, `run_cost_breakdown`, `total_charges_diff`, `warnings` and `assumptions`; `400` bad body / run without report or symbol · `404` run or import not found · `500`; audited as `fills_reconciled` |
+| `POST /api/v1/reviews` | Create an evidence-linked execution review: body `{"run_id","import_id", optional "title","hypothesis","lesson","tags"}`. The server recomputes `reconcile-v2` and freezes run/import provenance, the full report and `reconcile_digest` (SHA-256 of the canonical report JSON); blank title defaults to `<SYMBOL> execution review`; tags are trimmed and deduped (≤10 tags, ≤40 chars each); returns `201` `{"review"}` with `revision: 1`; `400` bad body / unknown field / run without report or symbol / note validation · `404` run or import not found · `500`; audited as `review_created` |
+| `GET /api/v1/reviews` | List review summaries (no evidence snapshot; includes `reconcile_version`, matched/unmatched counts, gross/net diff, `charges_included`, `has_lesson`, `revision`), newest first → `{"reviews":[...]}` |
+| `GET /api/v1/reviews/{id}` | One full review with frozen evidence; re-verifies `reconcile_digest` (`500` on mismatch) → `{"review"}`; `400` invalid id · `404` not found |
+| `PUT /api/v1/reviews/{id}` | Replace editable notes only (`title`, `hypothesis`, `lesson`, `tags`): bumps `revision`, advances `updated_at`, leaves evidence/run/import/symbol untouched; unknown fields (including immutable ones) → `400`; `404` not found; returns `{"review"}`; audited as `review_updated` |
+| `DELETE /api/v1/reviews/{id}` | Delete a review → `{"deleted": id}`; `400` invalid id · `404` not found; audited as `review_deleted` |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
 rewrite on merge) with `DATA_DIR/bars/<symbol>.meta.json` (dataset provenance, atomically
 written), `DATA_DIR/runs/<id>.json`, `DATA_DIR/journal/<id>.json`,
 `DATA_DIR/instruments/<SYMBOL>.json` (custom instruments; atomically written),
 `DATA_DIR/ingestions/<receipt_id>.json` (immutable ingestion receipts),
-`DATA_DIR/tradebooks/<import_id>.json` (immutable broker tradebook imports) and
+`DATA_DIR/tradebooks/<import_id>.json` (immutable broker tradebook imports),
+`DATA_DIR/reviews/<id>.json` (evidence-linked execution reviews) and
 `DATA_DIR/holidays.txt` (optional exchange-holiday calendar for quality checks and the
 session calendar). Move these to Postgres/Parquet when multi-user accounts land.
 
@@ -396,6 +402,34 @@ Broker tradebook import and fill reconciliation (`internal/fills`, Evidence Loop
   whether charges were included and net diff). Note: the "backtest expects trades on the
   same side/order as the broker fills" pairing is positional — a skipped trade shifts
   every later pair, which surfaces as large `entry_ts_diff` values and unmatched counts.
+
+Execution review rules (`internal/reviews`):
+
+- `POST /api/v1/reviews` links a saved run (`run_id`) with a stored tradebook
+  import (`import_id`), recomputes `fills.Reconcile` server-side and freezes the
+  result as immutable evidence: `symbol`, run provenance (`created_at`,
+  `strategy`, `inputs_fingerprint`), import provenance (`imported_at`, `source`,
+  `file_name`, `rows`, `accepted`, `duplicates`, `charges_included`,
+  `total_charges`), the full `reconcile-v2` report and `reconcile_digest` — the
+  SHA-256 hex of the canonical JSON encoding of that report. Every `GET` re-hashes
+  the stored report and returns `500` if it no longer matches.
+- Editable notes: `title` (defaults to `<SYMBOL> execution review`, ≤120 chars),
+  `hypothesis` and `lesson` (≤4000 chars each), `tags` (trimmed, deduped
+  case-insensitively, ≤10 tags of ≤40 chars). `PUT /api/v1/reviews/{id}` replaces
+  only the notes, preserves evidence/run/import/symbol/created_at, bumps
+  `revision` (starts at 1) and advances `updated_at` (never backwards). Any other
+  JSON field (e.g. `run_id`, `revision`, `evidence`) is rejected with `400`
+  (`unknown field`).
+- Errors: `400` invalid id / bad body / unknown field / run without report or
+  symbol / note validation · `404` run, import or review not found · `500` store
+  failure or evidence digest mismatch. Bodies must be a single JSON object of at
+  most 1 MiB. Reviews are stored one JSON file per review at
+  `DATA_DIR/reviews/<id>.json` (atomic temp+rename); ids look like
+  `rv-<UTC yyyymmddThhmmssZ>-<8 hex>`. `GET /api/v1/reviews` lists summaries (no
+  evidence snapshot), newest first. Audited as `review_created` (subject id,
+  detail with run, import, symbol, matched count, charge flag, net diff and
+  digest prefix), `review_updated` (revision, lesson flag, tag count) and
+  `review_deleted`.
 
 Regime attribution and review (`internal/attribution`, `attribution-v1`):
 
@@ -697,6 +731,21 @@ curl -s -X POST http://localhost:8080/api/v1/reconcile -H 'Content-Type: applica
 #  "actual_charges":24.62,"actual_net_pnl":...,"costs_diff":...,"net_diff":...}],"actual_charge_breakdown":{...},
 #  "run_cost_breakdown":{...},"total_charges_diff":...,"total_net_diff":...,"warnings":[...],"assumptions":[...]}
 
+# 12b) save an evidence-linked execution review (freezes reconcile-v2 evidence; notes stay editable)
+curl -s -X POST http://localhost:8080/api/v1/reviews -H 'Content-Type: application/json' \
+  -d '{"run_id":"<saved run id>","import_id":"tb-20260427T160000Z-1a2b3c4d","title":"RELIANCE retest review","hypothesis":"Breakout retest holds","lesson":"Wait for the retest candle to close green","tags":["retest","ORB"]}'
+# {"review":{"id":"rv-20261228T101500Z-1a2b3c4d","revision":1,"run_id":"...","symbol":"RELIANCE",
+#  "title":"RELIANCE retest review","hypothesis":"...","lesson":"...","tags":["retest","ORB"],
+#  "evidence":{"run":{"strategy":"ema_cross","inputs_fingerprint":"sha256:..."},"import":{...},
+#  "reconcile":{"version":"reconcile-v2",...},"reconcile_digest":"<64 hex sha256>"},...}}
+curl -s http://localhost:8080/api/v1/reviews
+curl -s http://localhost:8080/api/v1/reviews/rv-20261228T101500Z-1a2b3c4d
+curl -s -X PUT http://localhost:8080/api/v1/reviews/rv-20261228T101500Z-1a2b3c4d -H 'Content-Type: application/json' \
+  -d '{"title":"RELIANCE retest review","hypothesis":"Breakout retest holds","lesson":"Enter only after the retest candle closes green","tags":["retest","ORB"]}'
+# {"review":{...,"revision":2,...}}  (evidence and digest unchanged)
+curl -s -X DELETE http://localhost:8080/api/v1/reviews/rv-20261228T101500Z-1a2b3c4d
+# {"deleted":"rv-20261228T101500Z-1a2b3c4d"}
+
 # 13) regime attribution and review for a saved symbol-based run (re-runs the classifier
 #     on the stored bars; each trade uses the regime point strictly before its entry)
 curl -s http://localhost:8080/api/v1/backtests/<saved run id>/attribution
@@ -735,6 +784,7 @@ the equity curve is a hand-rolled SVG component.
 | Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import` with optional provenance fields (source, dataset, licence, entitlement, as-of), auto-fills the symbol from the filename, confirms `inserted / updated` counts + source/licence/fingerprint; lists stored symbols with bar counts, IST range, source, licence/entitlement, as-of and imported-at (row tooltip shows the full SHA-256 fingerprint) |
 | Ingestion | Licensed dataset delivery over `/api/v1/ingestions`: pick a manifest JSON + the dataset files, Dry run (plans without writing) or Apply (multipart `POST`, all-or-nothing, rolls back on failure) → report card with provenance, resolved market/format, EOD session-close stamp, row counts (read / accepted / filtered / skipped / duplicates / inserted / updated / unchanged), warnings and a per-symbol table (rows, deltas, total bars, IST range, fingerprint); the receipts panel lists every applied delivery and opens the full stored receipt. Applying refreshes stored symbols and receipt list |
 | Reconcile | Broker tradebook import + fill reconciliation over `/api/v1/tradebooks` and `/api/v1/reconcile`: upload a broker CSV (optional source label, optional broker charge columns) → stored as an immutable import shown with row/accepted/duplicate counts, charges total and per-fill charges when present, symbol chips, fill range and a normalized fills table (first 200 fills); the stored-tradebooks list loads any import; pick a saved run with a symbol and an import → `reconcile-v2` report with match stats, quantity-weighted avg entry/exit diff bps, gross diff (matched and total), net diff (matched) and total charges diff, a matched-pairs table (expected vs actual entry/exit, Δ bps, qty/gross/timestamp diffs, plus costs Δ and net Δ when charges are included), unmatched expected trades and actual round trips (with charges and net when included), open qty, a charges & net P&L section (fills with charges, expected costs, actual charges, net totals, component comparison table brokerage/STT-CTT/exchange/stamp/SEBI/GST/total with modelled vs actual vs Δ), warnings and assumptions; charge-free imports state that the net comparison is unavailable |
+| Reviews | Evidence-linked execution reviews over `/api/v1/reviews`: create a review from a saved backtest run + stored tradebook import (optional title, hypothesis, lesson, tags) → the server freezes the `reconcile-v2` report, run/import provenance and SHA-256 digest; the saved list shows title/id/rev, symbol, run, import, matched/unmatched counts, gross Δ, net Δ (when charges exist) and lesson flag; Open loads the full review (notes, tags, frozen provenance card with digest, embedded fill reconciliation report), Edit notes updates title/hypothesis/lesson/tags (each save bumps the revision; evidence stays frozen), Delete prompts; empty notes show placeholders and charge-free imports show "not in import" |
 | Attribution | Regime attribution and review over `/api/v1/backtests/{id}/attribution`: pick a saved run with a symbol → `attribution-v1` report with an overall sample-tier badge, stat cards (trades/attributed, win rate + Wilson 95% CI, wins/losses/break-even, net P&L + mean CI, modelled costs, regime as-of IST), the current regime vector chips, warnings, per-dimension bucket tables (trend, volatility, participation, event proximity: trades, share of attributed, win rate + 95% CI, avg/net P&L + mean CI, sample tier badge), the trade-by-trade attribution table (entry vs regime point IST, four states, net P&L, outcome; unattributed rows shown as unknown), and an evidence card with thresholds, confidence level, bars, regime version, dataset provenance, inputs fingerprint, assumptions and limitations |
 | Quality | Bar data health over `/api/v1/quality/bars`: per-symbol summary table (bars, cadence, intraday gaps + missing slots, missing sessions, flat bars, outliers, staleness, overall status) and an Inspect view with the full check list, gap/outlier tables, missing-session dates and assumptions |
 | Instruments | Instrument master over `/api/v1/instruments`: searchable/filterable table (seed + custom; exchange NSE/BSE/MCX, types index/equity/future/option/commodity), built-in/custom badges, detail card with aliases, and an add/edit custom instrument form (index/equity/future/option/commodity with type-specific fields; built-ins return `409`; MCX commodity lot size in quote units). Also hosts the session calendar panel: exchange NSE/BSE/MCX + MCX category (non-agri/agri), check any date (session/holiday/weekend, hours, prev/next session) and list sessions for a date range with skipped-holiday chips |
@@ -769,7 +819,7 @@ Entries are illustrative placeholders, not validated strategies or advice.
 - Tick ingestion from broker feeds (Dhan / Angel One SmartAPI) and Parquet tick store
   (EOD/vendor dataset delivery is covered by `internal/ingest` + `cmd/ingest`; live
   vendor/broker adapters still need credentials and a licensed feed)
-- Postgres for users/runs/regime snapshots; auth, subscriptions (move bars/runs/journal off JSON files)
+- Postgres for users/runs/regime snapshots; auth, subscriptions (move bars/runs/journal/reviews off JSON files)
 - Regime engine: positioning / risk-tone dimensions (need option-chain and global feeds),
   macro event calendar feed, live fast-loop orchestration + alerts, slow-loop drift
   detection / shadow & paper proposals / promotion gate — see

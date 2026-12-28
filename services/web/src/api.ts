@@ -25,6 +25,10 @@ import type {
   RegimeResponse,
   ReconcileReport,
   Report,
+  Review,
+  ReviewInput,
+  ReviewNotesUpdate,
+  ReviewSummary,
   Run,
   RunSummary,
   StrategySpec,
@@ -257,6 +261,34 @@ export const api = {
   /** Attribute a saved symbol-based run's trades to the regime before each entry. */
   attribution: (runId: string) =>
     request<AttributionReport>(`/api/v1/backtests/${encodeURIComponent(runId)}/attribution`),
+
+  /** Evidence-linked execution reviews: frozen run/import reconciliation + editable notes. */
+  listReviews: () =>
+    request<{ reviews: ReviewSummary[] }>("/api/v1/reviews").then((r) => r.reviews ?? []),
+
+  getReview: (id: string) =>
+    request<{ review: Review }>(`/api/v1/reviews/${encodeURIComponent(id)}`).then(
+      (r) => r.review,
+    ),
+
+  createReview: (input: ReviewInput) =>
+    request<{ review: Review }>("/api/v1/reviews", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }).then((r) => r.review),
+
+  updateReview: (id: string, notes: ReviewNotesUpdate) =>
+    request<{ review: Review }>(`/api/v1/reviews/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(notes),
+    }).then((r) => r.review),
+
+  deleteReview: (id: string) =>
+    request<{ deleted: string }>(`/api/v1/reviews/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
 };
 
 export function errorMessage(e: unknown): string {
