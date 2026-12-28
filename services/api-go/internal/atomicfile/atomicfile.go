@@ -121,11 +121,11 @@ func CleanupStaleTemps(dir string, maxAge time.Duration, now time.Time) (int, er
 	cutoff := now.Add(-maxAge)
 	removed := 0
 	var firstErr error
-		for _, e := range entries {
-			name := e.Name()
-			if !IsTempName(name) {
-				continue
-			}
+	for _, e := range entries {
+		name := e.Name()
+		if !IsTempName(name) {
+			continue
+		}
 		info, err := os.Lstat(filepath.Join(dir, name))
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) && firstErr == nil {
