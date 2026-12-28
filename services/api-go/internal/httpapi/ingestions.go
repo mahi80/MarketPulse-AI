@@ -62,6 +62,10 @@ func (s *Server) handleIngestionRun(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("duplicate uploaded file %q", name)})
 			return
 		}
+		if fh.Size > ingest.MaxFileBytes {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("uploaded file %q is too large (max %d bytes)", name, ingest.MaxFileBytes)})
+			return
+		}
 		f, err := fh.Open()
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("read uploaded file %q: %v", name, err)})

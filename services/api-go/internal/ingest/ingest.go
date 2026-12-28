@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
@@ -20,9 +21,11 @@ import (
 )
 
 const (
-	maxFileBytes  = 32 << 20
-	maxTotalBytes = 64 << 20
-	maxFiles      = 64
+	// MaxFileBytes caps one dataset file, MaxTotalBytes caps the summed size
+	// of a delivery and MaxFiles caps the number of files in a manifest.
+	MaxFileBytes  = 32 << 20
+	MaxTotalBytes = 64 << 20
+	MaxFiles      = 64
 )
 
 var (
@@ -38,15 +41,16 @@ var (
 	ErrNotFound = errors.New("ingest: not found")
 )
 
-// Service runs dataset deliveries against a bar store. One Service is safe for
-// concurrent use as long as the underlying stores are; Run itself only reads
-// shared maps before writing.
+// Service runs dataset deliveries against a bar store. Run is serialized by an
+// internal mutex so concurrent requests cannot interleave partial writes or
+// rollbacks; use one Service per data directory.
 type Service struct {
 	store   *bars.Store
 	cal     *marketcal.Calendar
 	audit   *audit.Logger
 	dataDir string
 	now     func() time.Time
+	mu      sync.Mutex
 
 	// Actor is recorded on audit events and receipts ("api" or "cli").
 	Actor string
@@ -112,8 +116,13 @@ type Report struct {
 
 // Run validates the whole delivery and, unless DryRun is set, merges it into
 // the bar store and writes a receipt. Validation is all-or-nothing: no symbol
-// is written if any manifest, file or row is invalid.
+// is written if any manifest, file or row is invalid. If a store write or the
+// receipt write fails after validation, every symbol already written is rolled
+// back to its pre-delivery state before the error is returned.
 func (s *Service) Run(req Request) (*Report, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	m, err := ParseManifest(req.Manifest)
 	if err != nil {
 		return nil, err
@@ -218,6 +227,14 @@ func (s *Service) Run(req Request) (*Report, error) {
 		Entitlement: m.Entitlement,
 		AsOf:        m.AsOf,
 	}
+	var snaps []bars.Snapshot
+	if !req.DryRun {
+		snaps, err = s.store.SnapshotSymbols(symbols)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrStore, err)
+		}
+	}
+	applied := 0
 	for _, sym := range symbols {
 		rows := incoming[sym]
 		sort.Slice(rows, func(i, j int) bool { return rows[i].Ts < rows[j].Ts })
@@ -228,7 +245,15 @@ func (s *Service) Run(req Request) (*Report, error) {
 			sr, err = applySymbol(s.store, sym, rows, metaIn)
 		}
 		if err != nil {
+			// Include the symbol being attempted: applySymbol can fail after
+			// rewriting its CSV but before its metadata sidecar lands.
+			if !req.DryRun && applied < len(snaps) {
+				_ = s.store.RestoreSnapshots(snaps[:applied+1])
+			}
 			return nil, err
+		}
+		if !req.DryRun {
+			applied++
 		}
 		rep.Inserted += sr.Inserted
 		rep.Updated += sr.Updated
@@ -239,6 +264,7 @@ func (s *Service) Run(req Request) (*Report, error) {
 	if !req.DryRun {
 		id, err := s.writeReceipt(m, files, rep)
 		if err != nil {
+			_ = s.store.RestoreSnapshots(snaps)
 			return nil, err
 		}
 		rep.ReceiptID = id
@@ -276,8 +302,8 @@ func categoryFor(exchange, class string) marketcal.Category {
 // resolveFiles matches every manifest path to supplied bytes: exact path first,
 // then a unique basename match (browsers strip directory prefixes on upload).
 func resolveFiles(m Manifest, supplied map[string][]byte) (map[string][]byte, error) {
-	if len(m.Files) > maxFiles {
-		return nil, fmt.Errorf("%w: too many files (max %d)", ErrInvalidManifest, maxFiles)
+	if len(m.Files) > MaxFiles {
+		return nil, fmt.Errorf("%w: too many files (max %d)", ErrInvalidManifest, MaxFiles)
 	}
 	resolved := make(map[string][]byte, len(m.Files))
 	total := 0
@@ -300,12 +326,12 @@ func resolveFiles(m Manifest, supplied map[string][]byte) (map[string][]byte, er
 				return nil, fmt.Errorf("%w: file %q was not provided", ErrRequest, f.Path)
 			}
 		}
-		if len(data) > maxFileBytes {
-			return nil, fmt.Errorf("%w: file %q is too large (max %d bytes)", ErrRequest, f.Path, maxFileBytes)
+		if len(data) > MaxFileBytes {
+			return nil, fmt.Errorf("%w: file %q is too large (max %d bytes)", ErrRequest, f.Path, MaxFileBytes)
 		}
 		total += len(data)
-		if total > maxTotalBytes {
-			return nil, fmt.Errorf("%w: delivery exceeds %d bytes", ErrRequest, maxTotalBytes)
+		if total > MaxTotalBytes {
+			return nil, fmt.Errorf("%w: delivery exceeds %d bytes", ErrRequest, MaxTotalBytes)
 		}
 		resolved[f.Path] = data
 	}
@@ -327,6 +353,11 @@ func checkUniqueTs(name string, bs []engine.Bar) error {
 func planSymbol(store *bars.Store, symbol string, incoming []engine.Bar) (SymbolReport, error) {
 	existing, err := store.Load(symbol)
 	if err != nil && !errors.Is(err, bars.ErrNotFound) {
+		return SymbolReport{}, fmt.Errorf("%w: %v", ErrStore, err)
+	}
+	// Apply reads the provenance sidecar before writing; dry run must surface
+	// a corrupt sidecar too instead of predicting a success that apply fails.
+	if _, err := store.Meta(symbol); err != nil && !errors.Is(err, bars.ErrNotFound) {
 		return SymbolReport{}, fmt.Errorf("%w: %v", ErrStore, err)
 	}
 	byTs := make(map[int64]engine.Bar, len(existing))

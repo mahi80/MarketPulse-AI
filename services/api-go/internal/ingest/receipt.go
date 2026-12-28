@@ -49,10 +49,16 @@ type ReceiptSummary struct {
 
 func (s *Service) receiptDir() string { return filepath.Join(s.dataDir, "ingestions") }
 
+// maxReceiptSuffix bounds the -2, -3, ... suffix search for same-second
+// identical deliveries (each collision is an existing receipt file).
+const maxReceiptSuffix = 10000
+
 // writeReceipt names the delivery from its normalized manifest and file bytes
 // (ing-<UTC timestamp>-<8 hex digest>, with a -2, -3, ... suffix when the same
 // content is applied again within the same second), stores it under
-// ingestions/ and sets rep.ReceiptID. With no dataDir only the id is derived.
+// ingestions/ and sets rep.ReceiptID. The receipt file is reserved with an
+// exclusive create so concurrent writers can never overwrite each other. With
+// no dataDir only the id is derived.
 func (s *Service) writeReceipt(m Manifest, files map[string][]byte, rep *Report) (string, error) {
 	now := s.now().UTC()
 	enc, err := json.Marshal(m)
@@ -68,60 +74,54 @@ func (s *Service) writeReceipt(m Manifest, files map[string][]byte, rep *Report)
 		h.Write(files[f.Path])
 	}
 	base := fmt.Sprintf("ing-%s-%s", now.Format("20060102T150405Z"), hex.EncodeToString(h.Sum(nil)[:4]))
-	id := base
-	if s.dataDir != "" {
-		dir := s.receiptDir()
-		for n := 2; ; n++ {
-			if _, err := os.Stat(filepath.Join(dir, id+".json")); os.IsNotExist(err) {
-				break
-			}
-			id = fmt.Sprintf("%s-%d", base, n)
-		}
-	}
-	rep.ReceiptID = id
 	if s.dataDir == "" {
-		return id, nil
+		rep.ReceiptID = base
+		return base, nil
 	}
-
-	rec := Receipt{
-		ReceiptID:  id,
-		IngestedAt: now.Format(time.RFC3339),
-		Actor:      s.Actor,
-		Manifest:   m,
-		Report:     *rep,
-	}
-	raw, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return "", fmt.Errorf("%w: encode receipt: %v", ErrStore, err)
-	}
-	raw = append(raw, '\n')
 
 	dir := s.receiptDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("%w: create receipt dir: %v", ErrStore, err)
 	}
-	tmp, err := os.CreateTemp(dir, id+".*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("%w: receipt temp file: %v", ErrStore, err)
-	}
-	tmpName := tmp.Name()
-	defer func() {
-		if tmpName != "" {
-			_ = os.Remove(tmpName)
+	for n := 1; n <= maxReceiptSuffix; n++ {
+		id := base
+		if n > 1 {
+			id = fmt.Sprintf("%s-%d", base, n)
 		}
-	}()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return "", fmt.Errorf("%w: write receipt: %v", ErrStore, err)
+		rec := Receipt{
+			ReceiptID:  id,
+			IngestedAt: now.Format(time.RFC3339),
+			Actor:      s.Actor,
+			Manifest:   m,
+			Report:     *rep,
+		}
+		raw, err := json.MarshalIndent(rec, "", "  ")
+		if err != nil {
+			return "", fmt.Errorf("%w: encode receipt: %v", ErrStore, err)
+		}
+		raw = append(raw, '\n')
+
+		target := filepath.Join(dir, id+".json")
+		f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			if os.IsExist(err) {
+				continue // another delivery holds this id; try the next suffix
+			}
+			return "", fmt.Errorf("%w: create receipt: %v", ErrStore, err)
+		}
+		if _, err := f.Write(raw); err != nil {
+			_ = f.Close()
+			_ = os.Remove(target)
+			return "", fmt.Errorf("%w: write receipt: %v", ErrStore, err)
+		}
+		if err := f.Close(); err != nil {
+			_ = os.Remove(target)
+			return "", fmt.Errorf("%w: close receipt: %v", ErrStore, err)
+		}
+		rep.ReceiptID = id
+		return id, nil
 	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("%w: close receipt temp file: %v", ErrStore, err)
-	}
-	if err := os.Rename(tmpName, filepath.Join(dir, id+".json")); err != nil {
-		return "", fmt.Errorf("%w: install receipt: %v", ErrStore, err)
-	}
-	tmpName = ""
-	return id, nil
+	return "", fmt.Errorf("%w: too many receipts for %s", ErrStore, base)
 }
 
 // Receipts lists stored receipts newest first.

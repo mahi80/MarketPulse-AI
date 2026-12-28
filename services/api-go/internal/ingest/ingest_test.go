@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -536,5 +537,142 @@ func TestRequestFileErrors(t *testing.T) {
 	_, err := svc.Run(Request{Manifest: raw, Files: map[string][]byte{}})
 	if !errors.Is(err, ErrRequest) || !strings.Contains(err.Error(), `file "bhavcopy_20260428.csv" was not provided`) {
 		t.Fatalf("missing file err = %v", err)
+	}
+}
+
+func TestRollbackOnStoreFailure(t *testing.T) {
+	dir := t.TempDir()
+	store := bars.New(filepath.Join(dir, "bars"))
+	auditBuf := &bytes.Buffer{}
+	svc := New(store, marketcal.New(nil), audit.New(auditBuf), dir)
+
+	// TCS already has bars with a corrupt metadata sidecar: snapshot succeeds,
+	// RELIANCE (sorted first) applies, then TCS fails before it is written.
+	if err := os.MkdirAll(filepath.Join(dir, "bars"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tcsCSV := "ts,open,high,low,close,volume\n1777284000,10,11,9,10,5\n"
+	if err := os.WriteFile(filepath.Join(dir, "bars", "TCS.csv"), []byte(tcsCSV), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bars", "TCS.meta.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	man := baseUDiffManifest()
+	man.Files = []File{{Path: "a.csv"}}
+	body := udiffHeader +
+		"2026-04-27,RELIANCE,EQ,100,101,99,100,10,x\n" +
+		"2026-04-27,TCS,EQ,10,11,9,10,5,x\n"
+	_, err := svc.Run(Request{Manifest: mustJSON(t, man), Files: map[string][]byte{"a.csv": []byte(body)}})
+	if !errors.Is(err, ErrStore) {
+		t.Fatalf("err = %v, want ErrStore", err)
+	}
+	if _, err := store.Load("RELIANCE"); !errors.Is(err, bars.ErrNotFound) {
+		t.Fatalf("RELIANCE bars must be rolled back: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bars", "RELIANCE.meta.json")); !os.IsNotExist(err) {
+		t.Fatalf("RELIANCE meta must be rolled back: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "bars", "TCS.csv")); err != nil || string(got) != tcsCSV {
+		t.Fatalf("TCS csv must be untouched: %q err=%v", got, err)
+	}
+	if receipts, err := svc.Receipts(); err != nil || len(receipts) != 0 {
+		t.Fatalf("no receipt may be written: %v %v", receipts, err)
+	}
+	if strings.Contains(auditBuf.String(), "dataset_ingested") {
+		t.Fatalf("no dataset_ingested audit event on failure: %s", auditBuf.String())
+	}
+}
+
+func TestRollbackWhenReceiptCannotBeWritten(t *testing.T) {
+	dir := t.TempDir()
+	store := bars.New(filepath.Join(dir, "bars"))
+	svc := New(store, marketcal.New(nil), audit.New(&bytes.Buffer{}), dir)
+
+	// A regular file where the receipts directory should be blocks writeReceipt.
+	if err := os.WriteFile(filepath.Join(dir, "ingestions"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	man := baseUDiffManifest()
+	body := udiffHeader + "2026-04-27,RELIANCE,EQ,100,101,99,100,10,x\n"
+	_, err := svc.Run(Request{Manifest: mustJSON(t, man), Files: map[string][]byte{man.Files[0].Path: []byte(body)}})
+	if !errors.Is(err, ErrStore) {
+		t.Fatalf("err = %v, want ErrStore", err)
+	}
+	if list, err := store.List(); err != nil || len(list) != 0 {
+		t.Fatalf("bars must be rolled back when the receipt cannot be written: %v %v", list, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bars", "RELIANCE.meta.json")); !os.IsNotExist(err) {
+		t.Fatalf("RELIANCE meta must be rolled back: %v", err)
+	}
+}
+
+func TestDryRunMatchesApplyOnCorruptMeta(t *testing.T) {
+	dir := t.TempDir()
+	store := bars.New(filepath.Join(dir, "bars"))
+	svc := New(store, marketcal.New(nil), audit.New(&bytes.Buffer{}), dir)
+	man := baseUDiffManifest()
+	path := man.Files[0].Path
+	body := udiffHeader + "2026-04-27,RELIANCE,EQ,100,101,99,100,10,x\n"
+	if _, err := svc.Run(Request{Manifest: mustJSON(t, man), Files: map[string][]byte{path: []byte(body)}}); err != nil {
+		t.Fatalf("seed delivery: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bars", "RELIANCE.meta.json"), []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body2 := udiffHeader + "2026-04-27,RELIANCE,EQ,100,101,99,100.5,10,x\n"
+	_, dryErr := svc.Run(Request{Manifest: mustJSON(t, man), Files: map[string][]byte{path: []byte(body2)}, DryRun: true})
+	_, applyErr := svc.Run(Request{Manifest: mustJSON(t, man), Files: map[string][]byte{path: []byte(body2)}})
+	if !errors.Is(dryErr, ErrStore) || !errors.Is(applyErr, ErrStore) {
+		t.Fatalf("dry=%v apply=%v, want both ErrStore", dryErr, applyErr)
+	}
+}
+
+func TestConcurrentIdenticalDeliveriesKeepEveryReceipt(t *testing.T) {
+	svc, store, _ := newFixture(t, nil)
+	fixed := time.Date(2026, 4, 28, 13, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return fixed }
+	man := baseUDiffManifest()
+	raw := mustJSON(t, man)
+	body := []byte(udiffHeader + "2026-04-27,RELIANCE,EQ,100,101,99,100,10,x\n")
+
+	const n = 8
+	ids := make([]string, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			rep, err := svc.Run(Request{Manifest: raw, Files: map[string][]byte{man.Files[0].Path: body}})
+			if err == nil {
+				ids[i] = rep.ReceiptID
+			}
+			errs[i] = err
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	seen := make(map[string]bool, n)
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("run %d: %v", i, errs[i])
+		}
+		if seen[ids[i]] {
+			t.Fatalf("duplicate receipt id %q", ids[i])
+		}
+		seen[ids[i]] = true
+	}
+	receipts, err := svc.Receipts()
+	if err != nil || len(receipts) != n {
+		t.Fatalf("receipts = %d err=%v, want %d", len(receipts), err, n)
+	}
+	stored, err := store.Load("RELIANCE")
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("stored bars: %v err=%v", stored, err)
 	}
 }
