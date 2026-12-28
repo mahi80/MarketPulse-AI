@@ -382,6 +382,88 @@ Licensed dataset ingestion pipeline (`internal/ingest` + `cmd/ingest`):
   manifest, honours `DATA_DIR`/`AUDIT_FILE`, and prints the same report JSON (actor
   `cli`).
 
+Real broker market-data adapters (`internal/marketdata` + `cmd/fetch-bars`):
+
+- Pull historical OHLCV bars from a broker API and merge them into `DATA_DIR/bars`
+  through the normal bar store (`ImportCSVWithMeta`), with provenance and audit. The
+  adapters are read-only and paper-only: they never place orders, stream live ticks or
+  fetch news.
+  - `dhan` — DhanHQ v2 charts: daily `/v2/charts/historical`, intraday
+    `/v2/charts/intraday` (1m, 5m, 15m, 25m, 60m; at most 90 calendar days per request,
+    chunked automatically).
+  - `angelone` — Angel One SmartAPI historical candles: daily + 1m, 3m, 5m, 10m, 15m,
+    30m, 60m (30-day intraday chunks, 2000-day daily chunks). When no JWT is supplied,
+    the CLI logs in with client code + PIN + TOTP (RFC 6238 HMAC-SHA1, 6 digits, 30s)
+    before fetching.
+- Credentials come only from the environment, never flags: `DHAN_ACCESS_TOKEN`
+  (optional `DHAN_BASE_URL`); `ANGEL_ONE_API_KEY`, `ANGEL_ONE_CLIENT_CODE`,
+  `ANGEL_ONE_PIN`, `ANGEL_ONE_TOTP_SECRET` (optional `ANGEL_ONE_JWT_TOKEN`,
+  `ANGEL_ONE_BASE_URL`). Keep them in an untracked `chmod 600` env file; they are
+  never written to bars, metadata, reports or audit, and errors redact them.
+- Provenance is fail-closed: `-licence` and `-entitlement` are required and recorded
+  in `<symbol>.meta.json`; `-dataset` defaults to `<provider>-<interval>` and `-as-of`
+  defaults to the fetch time (UTC). Source labels are `dhanhq-v2-charts` and
+  `angelone-smartapi-historical`. Missing licence/entitlement fails before any network
+  call.
+- On apply the report JSON lists `provider`, `source`, `symbol`, `interval`, `rows`,
+  `fetched`, `inserted`, `updated`, `unchanged`, `total`, `first_ts`, `last_ts` and the
+  stored `meta`; `-dry-run` computes the same merge counts without writing bars,
+  metadata or audit. Audit actions: `bars_fetched` / `bars_fetch_planned` (actor `cli`).
+  The container image also ships `/app/bin/mp-fetch-bars`.
+
+What you need from your side:
+
+- **DhanHQ**: a Dhan trading account and an active DhanHQ **Data APIs** subscription
+  (₹499/month + GST; Data APIs Pro ₹999/month + GST — check current pricing). Generate
+  an access token at web.dhan.co → Profile → Trading & Data APIs (individual token is
+  valid 24h; API key/secret + OAuth consent is valid 12 months). Look up
+  `security-id`, `exchange-segment` and `instrument` in the Dhan instrument master CSV.
+  Static IP whitelisting applies to order APIs, not historical charts. Data API limits:
+  5 requests/sec and 100,000/day.
+- **Angel One**: an Angel One trading/demat account, a SmartAPI app (`API key`) created
+  at smartapi.angelone.in, your client code, 4-digit PIN, and the TOTP secret enrolled
+  for the account. SmartAPI is included with the account; sessions expire daily, which
+  is why the CLI performs TOTP login per run. Use the exchange and symbol token from
+  the Angel One instrument master JSON. Historical requests are chunked
+  (`30` days intraday / `2000` days daily).
+- **Licensing**: broker API credentials cover your own account/personal research use
+  under that broker's terms; they do **not** grant redistribution or multi-user SaaS
+  rights. Serving data to other users or redistributing it needs an exchange or
+  authorised-vendor licence (NSE/BSE/MCX; e.g. TrueData, Global Datafeeds, or licensed
+  files through `internal/ingest`). State the actual terms in `-licence` /
+  `-entitlement`. Zerodha Kite Connect (paid add-on + daily login token) and live tick
+  WebSocket feeds are not wired yet.
+
+```bash
+# Dhan daily (from services/api-go; env from an untracked mode-600 file)
+export DHAN_ACCESS_TOKEN=...   # never commit
+go run ./cmd/fetch-bars -provider dhan -symbol RELIANCE -interval daily \
+  -from 2026-01-01 -to 2026-12-24 \
+  -security-id 2885 -exchange-segment NSE_EQ -instrument EQUITY \
+  -licence "DhanHQ Data APIs subscription" -entitlement "personal research"
+
+# Dhan 5-minute index bars (auto-chunked into <=90-day windows)
+go run ./cmd/fetch-bars -provider dhan -symbol NIFTY -interval 5m \
+  -from 2026-10-01 -to 2026-12-24 \
+  -security-id 13 -exchange-segment IDX_I -instrument INDEX \
+  -licence "DhanHQ Data APIs subscription" -entitlement "personal research" -dry-run
+
+# Angel One daily (TOTP login handled by the CLI; env vars as above)
+export ANGEL_ONE_API_KEY=... ANGEL_ONE_CLIENT_CODE=... ANGEL_ONE_PIN=... \
+  ANGEL_ONE_TOTP_SECRET=...
+go run ./cmd/fetch-bars -provider angelone -symbol RELIANCE -interval daily \
+  -from 2026-01-01 -exchange NSE -symbol-token 3045 \
+  -licence "Angel One SmartAPI account data" -entitlement "personal research"
+```
+
+Flags: `-provider dhan|angelone`, `-symbol`, `-from` (required YYYY-MM-DD IST),
+`-to` (default today IST), `-interval` (default `daily`), `-dataset`, `-licence`,
+`-entitlement`, `-as-of`, `-dry-run`; Dhan: `-security-id`, `-exchange-segment`,
+`-instrument`, `-expiry-code` (default 0), `-oi`; Angel One: `-exchange`,
+`-symbol-token`. It honours `DATA_DIR`/`AUDIT_FILE` like `cmd/ingest`. Unit tests use
+`httptest` mock provider servers and the RFC 6238 TOTP test vector; CI never calls live
+provider APIs.
+
 Broker tradebook import and fill reconciliation (`internal/fills`, Evidence Loop step 4):
 
 - A tradebook is a CSV with a header row, matched unedited against common Indian broker
@@ -1174,9 +1256,11 @@ Entries are illustrative placeholders, not validated strategies or advice.
 ## Not done yet (next steps)
 
 - gRPC/protobuf contract between `api-go` and `engine-rs` (replacing the stdio transport)
-- Tick ingestion from broker feeds (Dhan / Angel One SmartAPI) and Parquet tick store
-  (EOD/vendor dataset delivery is covered by `internal/ingest` + `cmd/ingest`; live
-  vendor/broker adapters still need credentials and a licensed feed)
+- Tick ingestion and streaming: historical REST adapters for DhanHQ v2 and Angel One
+  SmartAPI are covered by `internal/marketdata` + `cmd/fetch-bars` (and licensed
+  EOD/vendor delivery by `internal/ingest` + `cmd/ingest`); live tick WebSocket feeds,
+  Zerodha Kite Connect, Parquet tick store and authorised-vendor adapters still need
+  credentials/subscriptions and a licensed redistribution agreement
 - Postgres for runs/regime snapshots and tenant-scoping of the remaining file-backed research stores (bars/runs/journal/reviews/tradebooks/watchlists/instruments); OIDC/SSO, email verification/password reset, subscriptions and billing; the account/assistant tables, sessions, RBAC roles and workspace switcher are implemented on Postgres (see above)
 - Assistant self-learning loop: feedback/traces, opt-in workspace memory and the golden-prompt evaluation harness are implemented; no SLM fine-tuning, adapters or automatic prompt/model promotion yet — only consider small-model training after repeated harness failures point to a specific task, using human-reviewed data (never private chats) and a human promotion gate
 - Regime engine: positioning / risk-tone dimensions (need option-chain and global feeds),
