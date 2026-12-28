@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ func serverWithHolidays(t *testing.T, content string) *Server {
 
 type calendarDayBody struct {
 	Exchange    string `json:"exchange"`
+	Category    string `json:"category"`
 	Date        string `json:"date"`
 	Weekday     string `json:"weekday"`
 	IsSession   bool   `json:"is_session"`
@@ -45,6 +47,7 @@ type calendarDayBody struct {
 
 type calendarSessionsBody struct {
 	Exchange string              `json:"exchange"`
+	Category string              `json:"category"`
 	From     string              `json:"from"`
 	To       string              `json:"to"`
 	Count    int                 `json:"count"`
@@ -155,12 +158,17 @@ func TestCalendarErrorsAndMethods(t *testing.T) {
 
 	badPaths := []string{
 		"/api/v1/calendar/day?date=29-12-2025",
-		"/api/v1/calendar/day?date=2025-12-29&exchange=MCX",
+		"/api/v1/calendar/day?date=2025-12-29&exchange=NYSE",
+		"/api/v1/calendar/day?date=2025-12-29&category=agri",
+		"/api/v1/calendar/day?date=2025-12-29&exchange=MCX&category=energy",
+		"/api/v1/calendar/day?date=2025-12-29&exchange=BSE&category=non_agri",
 		"/api/v1/calendar/sessions?from=bad",
 		"/api/v1/calendar/sessions?from=2025-12-29&to=bad",
 		"/api/v1/calendar/sessions?from=2026-01-02&to=2025-12-29",
 		"/api/v1/calendar/sessions?from=2025-01-01&to=2026-06-01",
-		"/api/v1/calendar/sessions?from=2025-12-29&exchange=mcx",
+		"/api/v1/calendar/sessions?from=2025-12-29&exchange=nyse",
+		"/api/v1/calendar/sessions?from=2025-12-29&exchange=NSE&category=agri",
+		"/api/v1/calendar/sessions?from=2025-12-29&exchange=MCX&category=energy",
 	}
 	for _, p := range badPaths {
 		if rec := do(t, h, http.MethodGet, p); rec.Code != http.StatusBadRequest {
@@ -173,5 +181,94 @@ func TestCalendarErrorsAndMethods(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST calendar day: %d, want 405", rec.Code)
+	}
+}
+
+func TestCalendarMCXCategories(t *testing.T) {
+	s := serverWithHolidays(t, "2025-12-30\n")
+	h := s.Handler()
+
+	// MCX defaults to the non-agri profile: 09:00-23:30 IST, pre-open 08:45.
+	nonAgri := getCalendarDay(t, h, "/api/v1/calendar/day?date=2025-12-29&exchange=mcx")
+	if nonAgri.Exchange != "MCX" || nonAgri.Category != "non_agri" || !nonAgri.IsSession {
+		t.Fatalf("mcx non-agri day: %+v", nonAgri)
+	}
+	if nonAgri.PreOpenIST != "08:45" || nonAgri.OpenIST != "09:00" || nonAgri.CloseIST != "23:30" {
+		t.Fatalf("mcx non-agri hours: %+v", nonAgri)
+	}
+	if nonAgri.PrevSession != "2025-12-26" || nonAgri.NextSession != "2025-12-31" {
+		t.Fatalf("mcx non-agri neighbours: %+v", nonAgri)
+	}
+	if !strings.Contains(nonAgri.Note, "MCX") {
+		t.Fatalf("mcx note = %q", nonAgri.Note)
+	}
+	// Explicit category is echoed too.
+	explicit := getCalendarDay(t, h, "/api/v1/calendar/day?date=2025-12-29&exchange=MCX&category=non_agri")
+	if explicit.Category != "non_agri" || explicit.CloseIST != "23:30" {
+		t.Fatalf("explicit non-agri: %+v", explicit)
+	}
+
+	// Agri profile closes at 17:00 IST.
+	agri := getCalendarDay(t, h, "/api/v1/calendar/day?date=2025-12-29&exchange=MCX&category=agri")
+	if agri.Exchange != "MCX" || agri.Category != "agri" || !agri.IsSession {
+		t.Fatalf("mcx agri day: %+v", agri)
+	}
+	if agri.PreOpenIST != "08:45" || agri.OpenIST != "09:00" || agri.CloseIST != "17:00" {
+		t.Fatalf("mcx agri hours: %+v", agri)
+	}
+
+	// Holidays carry no hours but keep the category label and neighbours.
+	hol := getCalendarDay(t, h, "/api/v1/calendar/day?date=2025-12-30&exchange=MCX&category=agri")
+	if hol.IsSession || hol.Reason != "holiday" || hol.OpenIST != "" || hol.CloseIST != "" || hol.Category != "agri" {
+		t.Fatalf("mcx holiday: %+v", hol)
+	}
+	if hol.PrevSession != "2025-12-29" || hol.NextSession != "2025-12-31" {
+		t.Fatalf("mcx holiday neighbours: %+v", hol)
+	}
+
+	// Equity responses must not include the category key.
+	rec := do(t, h, http.MethodGet, "/api/v1/calendar/day?date=2025-12-29")
+	if bytes.Contains(rec.Body.Bytes(), []byte(`"category"`)) {
+		t.Fatalf("equity day must omit category: %s", rec.Body.String())
+	}
+
+	// Sessions range for MCX agri carries the agri clocks.
+	rec = do(t, h, http.MethodGet, "/api/v1/calendar/sessions?exchange=MCX&category=agri&from=2025-12-27&to=2026-01-02")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mcx sessions: %d %s", rec.Code, rec.Body.String())
+	}
+	var mcxRange calendarSessionsBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &mcxRange); err != nil {
+		t.Fatal(err)
+	}
+	if mcxRange.Exchange != "MCX" || mcxRange.Category != "agri" || mcxRange.Count != 4 || len(mcxRange.Sessions) != 4 {
+		t.Fatalf("mcx sessions meta: %+v", mcxRange)
+	}
+	for _, sess := range mcxRange.Sessions {
+		if sess.PreOpenIST != "08:45" || sess.OpenIST != "09:00" || sess.CloseIST != "17:00" {
+			t.Fatalf("mcx session hours: %+v", sess)
+		}
+	}
+	if len(mcxRange.Holidays) != 1 || mcxRange.Holidays[0] != "2025-12-30" {
+		t.Fatalf("mcx holidays = %v", mcxRange.Holidays)
+	}
+
+	// Non-agri range closes at 23:30 and defaults category when omitted.
+	rec = do(t, h, http.MethodGet, "/api/v1/calendar/sessions?exchange=MCX&from=2025-12-29&to=2025-12-29")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mcx default sessions: %d %s", rec.Code, rec.Body.String())
+	}
+	var mcxDef calendarSessionsBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &mcxDef); err != nil {
+		t.Fatal(err)
+	}
+	if mcxDef.Category != "non_agri" || mcxDef.Count != 1 || mcxDef.Sessions[0].CloseIST != "23:30" {
+		t.Fatalf("mcx default sessions: %+v", mcxDef)
+	}
+
+	// Equity sessions omit category.
+	rec = do(t, h, http.MethodGet, "/api/v1/calendar/sessions?exchange=BSE&from=2025-12-29&to=2025-12-29")
+	if rec.Code != http.StatusOK || bytes.Contains(rec.Body.Bytes(), []byte(`"category"`)) {
+		t.Fatalf("bse sessions: %d %s", rec.Code, rec.Body.String())
 	}
 }

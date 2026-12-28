@@ -62,6 +62,21 @@ func TestInstrumentsListFilters(t *testing.T) {
 		}
 	}
 
+	// MCX commodity filter
+	rec = do(t, h, http.MethodGet, "/api/v1/instruments?exchange=mcx&type=commodity")
+	var mcx instrumentListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &mcx); err != nil {
+		t.Fatal(err)
+	}
+	if mcx.Count != 10 {
+		t.Fatalf("mcx commodity count = %d, want 10", mcx.Count)
+	}
+	for _, in := range mcx.Instruments {
+		if in.Exchange != "MCX" || in.Type != "commodity" || in.Segment != "COMMODITY" || in.LotSize <= 0 {
+			t.Fatalf("mcx row: %+v", in)
+		}
+	}
+
 	// free-text q matches symbol / name / aliases / isin
 	rec = do(t, h, http.MethodGet, "/api/v1/instruments?q=bank")
 	var bank instrumentListResponse
@@ -101,7 +116,7 @@ func TestInstrumentsListFilters(t *testing.T) {
 
 	// invalid filters
 	for _, path := range []string{
-		"/api/v1/instruments?exchange=MCX",
+		"/api/v1/instruments?exchange=NYSE",
 		"/api/v1/instruments?type=etf",
 		"/api/v1/instruments?status=paused",
 	} {
@@ -127,6 +142,21 @@ func TestInstrumentsGetAndErrors(t *testing.T) {
 	}
 	if got.Instrument.Symbol != "NIFTY" || got.Instrument.LotSize != 65 || !got.Instrument.Builtin || got.Instrument.Exchange != "NSE" {
 		t.Fatalf("nifty: %+v", got.Instrument)
+	}
+
+	rec = do(t, h, http.MethodGet, "/api/v1/instruments/gold")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get gold: %d %s", rec.Code, rec.Body.String())
+	}
+	var gold struct {
+		Instrument instruments.Instrument `json:"instrument"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &gold); err != nil {
+		t.Fatal(err)
+	}
+	if gold.Instrument.Symbol != "GOLD" || gold.Instrument.Exchange != "MCX" || gold.Instrument.Type != "commodity" ||
+		gold.Instrument.Segment != "COMMODITY" || gold.Instrument.LotSize != 100 || gold.Instrument.TickSize != 1 || !gold.Instrument.Builtin {
+		t.Fatalf("gold: %+v", gold.Instrument)
 	}
 
 	if rec := do(t, h, http.MethodGet, "/api/v1/instruments/NOPE"); rec.Code != http.StatusNotFound {
@@ -209,6 +239,33 @@ func TestInstrumentsCreateReplaceDelete(t *testing.T) {
 		t.Fatalf("filtered custom: %+v", filtered)
 	}
 
+	// Create a custom MCX commodity contract; segment is derived as COMMODITY.
+	comBody := `{"symbol":"crudeoil-2027-fut","name":"Crude Oil Jan 2027 Futures","exchange":"mcx","type":"commodity","lot_size":100,"tick_size":1}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/instruments", strings.NewReader(comBody))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create commodity: %d %s", rec.Code, rec.Body.String())
+	}
+	var com struct {
+		Instrument instruments.Instrument `json:"instrument"`
+		Created    bool                   `json:"created"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &com); err != nil {
+		t.Fatal(err)
+	}
+	if !com.Created || com.Instrument.Exchange != "MCX" || com.Instrument.Segment != "COMMODITY" || com.Instrument.LotSize != 100 || com.Instrument.TickSize != 1 {
+		t.Fatalf("created commodity: %+v", com)
+	}
+	// Built-in commodity contracts are protected too.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/instruments", strings.NewReader(
+		`{"symbol":"GOLD","name":"Spoof","exchange":"MCX","type":"commodity","lot_size":1}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("overwrite builtin commodity: %d %s, want 409", rec.Code, rec.Body.String())
+	}
+
 	// Built-in symbols are protected on save and delete.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/instruments", strings.NewReader(
 		`{"symbol":"NIFTY","name":"Hacked","exchange":"NSE","type":"index","lot_size":1}`))
@@ -245,14 +302,16 @@ func TestInstrumentsSaveRejectsBadBodies(t *testing.T) {
 	h := s.Handler()
 
 	cases := map[string]string{
-		"malformed json":  `{`,
-		"two objects":     `{}{}`,
-		"unknown field":   `{"symbol":"X1","name":"X One","exchange":"NSE","type":"equity","foo":1}`,
-		"bad type":        `{"symbol":"X1","name":"X One","exchange":"NSE","type":"etf"}`,
-		"bad exchange":    `{"symbol":"X1","name":"X One","exchange":"MCX","type":"equity"}`,
-		"option no chain": `{"symbol":"X1","name":"X One","exchange":"NSE","type":"option","underlying":"NIFTY","lot_size":65}`,
-		"bad symbol":      `{"symbol":"../x","name":"Bad","exchange":"NSE","type":"equity"}`,
-		"missing name":    `{"symbol":"X1","exchange":"NSE","type":"equity"}`,
+		"malformed json":   `{`,
+		"two objects":      `{}{}`,
+		"unknown field":    `{"symbol":"X1","name":"X One","exchange":"NSE","type":"equity","foo":1}`,
+		"bad type":         `{"symbol":"X1","name":"X One","exchange":"NSE","type":"etf"}`,
+		"bad exchange":     `{"symbol":"X1","name":"X One","exchange":"NYSE","type":"equity"}`,
+		"equity on mcx":    `{"symbol":"X1","name":"X One","exchange":"MCX","type":"equity"}`,
+		"commodity on nse": `{"symbol":"X1","name":"X One","exchange":"NSE","type":"commodity","lot_size":100}`,
+		"option no chain":  `{"symbol":"X1","name":"X One","exchange":"NSE","type":"option","underlying":"NIFTY","lot_size":65}`,
+		"bad symbol":       `{"symbol":"../x","name":"Bad","exchange":"NSE","type":"equity"}`,
+		"missing name":     `{"symbol":"X1","exchange":"NSE","type":"equity"}`,
 	}
 	for name, body := range cases {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/instruments", strings.NewReader(body))

@@ -18,7 +18,7 @@
 //! strategy proposal.
 
 use crate::backtest::{run, BacktestConfig, BacktestReport, Bar, Order, Strategy, Trade};
-use crate::costs::{CostOverrides, CostSchedule, Segment};
+use crate::costs::{CostMarket, CostOverrides, CostSchedule, Segment};
 use serde::Serialize;
 
 /// Pinned output version. Changing the protocol or metrics must bump this.
@@ -44,6 +44,8 @@ pub struct WalkForwardConfig {
     pub initial_equity: f64,
     pub slippage_bps: f64,
     pub segment: Segment,
+    /// Exchange/market whose cost schedules apply (equity F&O or MCX commodity).
+    pub market: CostMarket,
     /// `None` = effective-dated schedule per fill; `Some` pins one schedule.
     pub cost_schedule: Option<&'static CostSchedule>,
     pub cost_overrides: CostOverrides,
@@ -212,6 +214,7 @@ fn base_config(cfg: &WalkForwardConfig, initial_equity: f64) -> BacktestConfig {
         qty: cfg.qty,
         slippage_bps: cfg.slippage_bps,
         segment: cfg.segment,
+        market: cfg.market,
         cost_schedule: cfg.cost_schedule,
         cost_overrides: cfg.cost_overrides,
         close_at_end: true,
@@ -508,6 +511,7 @@ mod tests {
             initial_equity: 100_000.0,
             slippage_bps: 1.0,
             segment: Segment::Futures,
+            market: CostMarket::EquityFno,
             cost_schedule: None,
             cost_overrides: CostOverrides::default(),
             max_participation_pct: None,
@@ -857,6 +861,21 @@ mod tests {
         let capped_rep = run_walkforward(&bars, &capped).unwrap();
         assert!(capped_rep.benchmark.trades == 1);
         assert!(capped_rep.benchmark.total_costs > base_rep.benchmark.total_costs);
+
+        // The market flows into every window: on 1970 bars equity falls back to
+        // nse-fno-2023-04 (txn 0.0019%) while MCX non-agri charges 0.0021% txn
+        // with the same 0.01% sell-side CTT, so MCX costs strictly more here.
+        let mcx = WalkForwardConfig {
+            market: CostMarket::McxNonAgri,
+            ..base.clone()
+        };
+        let mcx_rep = run_walkforward(&bars, &mcx).unwrap();
+        assert!(
+            mcx_rep.benchmark.total_costs > base_rep.benchmark.total_costs,
+            "mcx {} vs equity {}",
+            mcx_rep.benchmark.total_costs,
+            base_rep.benchmark.total_costs
+        );
     }
 
     #[test]

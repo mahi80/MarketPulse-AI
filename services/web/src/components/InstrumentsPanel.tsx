@@ -19,6 +19,7 @@ const TYPE_LABEL: Record<InstrumentType, string> = {
   equity: "Equity",
   future: "Future",
   option: "Option",
+  commodity: "Commodity",
 };
 
 const REASON_TONE: Record<CalendarDay["reason"], string> = {
@@ -130,6 +131,7 @@ export function InstrumentsPanel() {
                 <option value="">All</option>
                 <option value="NSE">NSE</option>
                 <option value="BSE">BSE</option>
+                <option value="MCX">MCX</option>
               </select>
             </label>
             <label className="field">
@@ -140,6 +142,7 @@ export function InstrumentsPanel() {
                 <option value="equity">Equity</option>
                 <option value="future">Future</option>
                 <option value="option">Option</option>
+                <option value="commodity">Commodity</option>
               </select>
             </label>
           </div>
@@ -238,8 +241,9 @@ export function InstrumentsPanel() {
             </div>
           )}
           <p className="hint">
-            * custom (local) record. Seed lot sizes reflect NSE/BSE index-derivative market lots
-            for 2026 — reference metadata only, verify against the exchange contract master.
+            * custom (local) record. Seed lot sizes reflect NSE/BSE index-derivative market lots and
+            MCX commodity contract lots (in price-quote units) for 2026 — reference metadata only,
+            verify against the exchange contract master.
           </p>
         </section>
 
@@ -506,10 +510,23 @@ function InstrumentForm({
             <span>Exchange</span>
             <select
               value={form.exchange}
-              onChange={(e) => set("exchange", e.target.value as InstrumentExchange)}
+              onChange={(e) => {
+                const next = e.target.value as InstrumentExchange;
+                setForm((f) => {
+                  const isEqOrIdx = f.type === "index" || f.type === "equity";
+                  const type: InstrumentType =
+                    next === "MCX" && isEqOrIdx
+                      ? "commodity"
+                      : next !== "MCX" && f.type === "commodity"
+                        ? "future"
+                        : f.type;
+                  return { ...f, exchange: next, type };
+                });
+              }}
             >
               <option value="NSE">NSE</option>
               <option value="BSE">BSE</option>
+              <option value="MCX">MCX</option>
             </select>
           </label>
         </div>
@@ -535,6 +552,7 @@ function InstrumentForm({
               <option value="equity">Equity</option>
               <option value="future">Future</option>
               <option value="option">Option</option>
+              <option value="commodity">Commodity (MCX)</option>
             </select>
           </label>
           <label className="field">
@@ -576,25 +594,40 @@ function InstrumentForm({
         ) : (
           <div className="field-row">
             <label className="field">
-              <span>{form.type === "index" ? "Lot size (required)" : "Lot size (default 1)"}</span>
+              <span>
+                {form.type === "index"
+                  ? "Lot size (required)"
+                  : form.type === "commodity"
+                    ? "Lot size (required, quote units)"
+                    : "Lot size (default 1)"}
+              </span>
               <input
                 type="number"
                 min={1}
                 step={1}
                 value={form.lot_size}
-                placeholder={form.type === "index" ? "e.g. 65" : "1"}
+                placeholder={
+                  form.type === "index" ? "e.g. 65" : form.type === "commodity" ? "e.g. 100" : "1"
+                }
                 onChange={(e) => set("lot_size", e.target.value)}
               />
             </label>
             <label className="field">
-              <span>ISIN {form.type === "index" ? "(not allowed for indices)" : "(optional)"}</span>
+              <span>
+                ISIN{" "}
+                {form.type === "index"
+                  ? "(not allowed for indices)"
+                  : form.type === "commodity"
+                    ? "(not allowed for commodities)"
+                    : "(optional)"}
+              </span>
               <input
                 type="text"
                 value={form.isin}
                 placeholder="e.g. INE002A01018"
                 onChange={(e) => set("isin", e.target.value)}
                 spellCheck={false}
-                disabled={form.type === "index"}
+                disabled={form.type === "index" || form.type === "commodity"}
               />
             </label>
           </div>
@@ -647,7 +680,9 @@ function InstrumentForm({
               min={0}
               step="any"
               value={form.tick_size}
-              placeholder={form.type === "equity" ? "0.01" : "0.05"}
+              placeholder={
+                form.type === "equity" ? "0.01" : form.type === "commodity" ? "0.05 or 1" : "0.05"
+              }
               onChange={(e) => set("tick_size", e.target.value)}
             />
           </label>
@@ -669,9 +704,10 @@ function InstrumentForm({
         </button>
         <p className="hint">
           Server rules: index and derivative records need a lot size; futures need underlying and
-          lot size (expiry optional); options also need expiry, strike and CE/PE; ISIN is allowed
-          only for equities; currency is INR. Lot/tick defaults: equity 1 / 0.01, others
-          0.05 tick.
+          lot size (expiry optional); options also need expiry, strike and CE/PE; commodities are
+          MCX-only and need a lot size in price-quote units (no underlying, ISIN or expiry); ISIN
+          is allowed only for equities; currency is INR. Lot/tick defaults: equity 1 / 0.01,
+          others 0.05 tick.
         </p>
       </form>
     </section>
@@ -687,14 +723,17 @@ function CalendarPanel() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [exchange, setExchange] = useState<InstrumentExchange>("NSE");
+  const [category, setCategory] = useState<"non_agri" | "agri">("non_agri");
   const [range, setRange] = useState<CalendarSessionsResponse | null>(null);
   const [rangeErr, setRangeErr] = useState<string | null>(null);
   const [rangeBusy, setRangeBusy] = useState(false);
 
-  const loadDay = useCallback(async (d: string) => {
+  const categoryParam = exchange === "MCX" ? category : undefined;
+
+  const loadDay = useCallback(async (d: string, ex: string, cat?: string) => {
     setDayBusy(true);
     try {
-      setDay(await api.calendarDay(d || undefined));
+      setDay(await api.calendarDay(d || undefined, ex, cat));
       setDayErr(null);
     } catch (err) {
       setDayErr(errorMessage(err));
@@ -703,10 +742,12 @@ function CalendarPanel() {
     }
   }, []);
 
-  const loadRange = useCallback(async (f: string, t: string, ex: string) => {
+  const loadRange = useCallback(async (f: string, t: string, ex: string, cat?: string) => {
     setRangeBusy(true);
     try {
-      setRange(await api.calendarSessions({ from: f || undefined, to: t || undefined, exchange: ex }));
+      setRange(
+        await api.calendarSessions({ from: f || undefined, to: t || undefined, exchange: ex, category: cat }),
+      );
       setRangeErr(null);
     } catch (err) {
       setRangeErr(errorMessage(err));
@@ -716,8 +757,8 @@ function CalendarPanel() {
   }, []);
 
   useEffect(() => {
-    void loadDay("");
-    void loadRange("", "", "NSE");
+    void loadDay("", "NSE", undefined);
+    void loadRange("", "", "NSE", undefined);
   }, [loadDay, loadRange]);
 
   return (
@@ -726,7 +767,8 @@ function CalendarPanel() {
         <div>
           <h2 className="panel-title">Session calendar</h2>
           <p className="panel-sub inline">
-            Weekday sessions minus holidays from DATA_DIR/holidays.txt · 09:15–15:30 IST
+            Weekday sessions minus holidays from DATA_DIR/holidays.txt · NSE/BSE 09:15–15:30 IST ·
+            MCX 09:00–23:30 (non-agri) / 17:00 (agri) IST
           </p>
         </div>
       </div>
@@ -744,7 +786,7 @@ function CalendarPanel() {
             className="btn ghost small"
             type="button"
             disabled={dayBusy}
-            onClick={() => void loadDay(date)}
+            onClick={() => void loadDay(date, exchange, categoryParam)}
           >
             {dayBusy ? "…" : date ? "Check" : "Today"}
           </button>
@@ -754,7 +796,7 @@ function CalendarPanel() {
           <div className="calendar-day">
             <span className={`badge ${REASON_TONE[day.reason]}`}>{day.reason}</span>
             <span className="strong">
-              {day.date} ({day.weekday})
+              {day.date} ({day.weekday}){day.category ? ` · ${day.category}` : ""}
             </span>
             <span className="muted">
               {day.is_session
@@ -790,12 +832,23 @@ function CalendarPanel() {
           >
             <option value="NSE">NSE</option>
             <option value="BSE">BSE</option>
+            <option value="MCX">MCX</option>
           </select>
+          {exchange === "MCX" ? (
+            <select
+              value={category}
+              aria-label="Commodity class"
+              onChange={(e) => setCategory(e.target.value as "non_agri" | "agri")}
+            >
+              <option value="non_agri">Non-agri</option>
+              <option value="agri">Agri</option>
+            </select>
+          ) : null}
           <button
             className="btn ghost small"
             type="button"
             disabled={rangeBusy}
-            onClick={() => void loadRange(from, to, exchange)}
+            onClick={() => void loadRange(from, to, exchange, categoryParam)}
           >
             {rangeBusy ? "…" : "List"}
           </button>
@@ -804,7 +857,9 @@ function CalendarPanel() {
         {range ? (
           <div className="calendar-result">
             <div className="muted calendar-summary">
-              {range.exchange} · {range.from} → {range.to} · {range.count} session
+              {range.exchange}
+              {range.category ? ` · ${range.category}` : ""} · {range.from} → {range.to} ·{" "}
+              {range.count} session
               {range.count === 1 ? "" : "s"}
               {range.from === "" ? " (defaults: today → +30 days)" : ""}
             </div>
@@ -849,7 +904,8 @@ function CalendarPanel() {
         ) : null}
         <p className="hint">
           Dates without an explicit range default to today (IST) through the next 30 days; ranges
-          are capped at 366 days. NSE and BSE share the same regular session hours here.
+          are capped at 366 days. NSE and BSE share the same regular 09:15–15:30 IST hours; MCX
+          runs 09:00–23:30 IST (non-agri) or 09:00–17:00 IST (agri) with an 08:45 pre-open.
         </p>
       </div>
     </section>

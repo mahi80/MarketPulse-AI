@@ -4,8 +4,15 @@ package instruments
 // as published for 2026 (Zerodha contract-lot reference, Apr 2026): NIFTY 65,
 // BANKNIFTY 30, FINNIFTY 60, MIDCPNIFTY 120, NIFTYNXT50 25, SENSEX 20,
 // BANKEX 30, SENSEX50 75. Index/derivative tick size is 0.05; cash-equity tick
-// size is 0.01 and market lot is 1. Treat this as reference metadata, not a
-// live contract master.
+// size is 0.01 and market lot is 1.
+//
+// MCX commodity contracts (Dhan lot-size reference, as of 28 Dec 2026):
+// CRUDEOIL 100 BBL, CRUDEOILM 10 BBL, GOLD 1 kg (quoted per 10 g → 100 quote
+// units per lot), GOLDM 100 g (10 quote units), SILVER 30 kg, SILVERM 5 kg,
+// NATURALGAS 1250 mmBtu, NATGASMINI 250 mmBtu, COPPER 2500 kg, ZINC 5 MT
+// (5000 kg). Commodity lot_size is expressed in the contract's price-quote
+// units so that price × lot_size is the contract notional. Treat this as
+// reference metadata, not a live contract master.
 
 func seedIndex(symbol, name, exchange string, lot int, aliases ...string) Instrument {
 	return Instrument{
@@ -42,6 +49,23 @@ func seedEquity(symbol, name, isin string, aliases ...string) Instrument {
 	}
 }
 
+func seedCommodity(symbol, name string, quoteLot int, tick float64, aliases ...string) Instrument {
+	return Instrument{
+		Symbol:   symbol,
+		Name:     name,
+		Exchange: ExchangeMCX,
+		Segment:  SegmentCommodity,
+		Type:     TypeCommodity,
+		LotSize:  quoteLot,
+		TickSize: tick,
+		Currency: CurrencyINR,
+		Status:   StatusActive,
+		Aliases:  aliases,
+		Source:   SourceSeed,
+		Builtin:  true,
+	}
+}
+
 var builtinList = []Instrument{
 	// NSE indices (underlying index of NSE F&O contracts).
 	seedIndex("NIFTY", "Nifty 50", ExchangeNSE, 65, "NIFTY 50", "NIFTY50"),
@@ -68,6 +92,18 @@ var builtinList = []Instrument{
 	seedEquity("AXISBANK", "Axis Bank", "INE238A01034"),
 	seedEquity("HINDUNILVR", "Hindustan Unilever", "INE030A01027"),
 	seedEquity("SUNPHARMA", "Sun Pharmaceutical Industries", "INE044A01036"),
+
+	// MCX commodity futures (lot size in price-quote units; tick per quote unit).
+	seedCommodity("CRUDEOIL", "Crude Oil Futures (MCX, 100 bbl)", 100, 1, "CRUDE OIL", "CRUDEOIL FUT"),
+	seedCommodity("CRUDEOILM", "Crude Oil Mini Futures (MCX, 10 bbl)", 10, 1, "CRUDE OIL MINI", "CRUDEOIL MINI"),
+	seedCommodity("GOLD", "Gold Futures (MCX, 1 kg, quoted per 10 g)", 100, 1, "GOLD 1KG", "GOLD FUT"),
+	seedCommodity("GOLDM", "Gold Mini Futures (MCX, 100 g, quoted per 10 g)", 10, 1, "GOLD MINI"),
+	seedCommodity("SILVER", "Silver Futures (MCX, 30 kg)", 30, 1, "SILVER 30KG"),
+	seedCommodity("SILVERM", "Silver Mini Futures (MCX, 5 kg)", 5, 1, "SILVER MINI"),
+	seedCommodity("NATURALGAS", "Natural Gas Futures (MCX, 1250 mmBtu)", 1250, 0.1, "NAT GAS", "NATURAL GAS"),
+	seedCommodity("NATGASMINI", "Natural Gas Mini Futures (MCX, 250 mmBtu)", 250, 0.1, "NATURAL GAS MINI", "NATGAS MINI"),
+	seedCommodity("COPPER", "Copper Futures (MCX, 2500 kg)", 2500, defaultDerivTick, "COPPER FUT"),
+	seedCommodity("ZINC", "Zinc Futures (MCX, 5 MT = 5000 kg)", 5000, defaultDerivTick, "ZINC 5MT"),
 }
 
 var builtinBySymbol = func() map[string]Instrument {

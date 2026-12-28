@@ -1,9 +1,12 @@
-//! Indian F&O cost model with effective-dated NSE schedules.
+//! Indian derivatives cost model with effective-dated schedules.
 //!
 //! Rates are fractions (0.001 = 0.1%). The schedule in force for a fill is
-//! selected from the bar timestamp ([`schedule_for_ts`]) unless a run pins one
-//! explicitly. Schedules encode published NSE/SEBI rate revisions for the
-//! derivatives segment:
+//! selected from the market and the bar timestamp ([`schedule_for`]) unless a
+//! run pins one explicitly. Schedules encode published rate revisions for two
+//! markets: NSE equity F&O ([`CostMarket::EquityFno`]) and MCX commodity
+//! derivatives ([`CostMarket::McxNonAgri`], [`CostMarket::McxAgri`]).
+//!
+//! NSE F&O schedules:
 //!
 //! | schedule            | effective (IST) | STT options sell | STT futures sell | NSE txn options | NSE txn futures |
 //! |---------------------|-----------------|------------------|------------------|-----------------|-----------------|
@@ -12,12 +15,20 @@
 //! | `nse-fno-2026-03`   | 2026-03-01      | 0.10% premium    | 0.02% notional   | 0.03553% premium| 0.00183% notional|
 //! | `nse-fno-2026-04`   | 2026-04-01      | 0.15% premium    | 0.05% notional   | 0.03553% premium| 0.00183% notional|
 //!
-//! Stamp duty (0.003% options / 0.002% futures, buy side), the SEBI turnover fee
-//! (₹10 per crore, both sides), GST (18% on brokerage + exchange txn + SEBI) and
-//! flat ₹20 brokerage per executed order are held constant across schedules.
-//! Verify rates against the latest exchange, SEBI and broker circulars before
-//! production use; every component can be overridden per run via
-//! [`CostOverrides`]. IPFT charges and STT on exercised options are not modelled.
+//! MCX commodity schedules (published rates as of 2026-04):
+//!
+//! | schedule               | effective (IST) | CTT options sell | CTT futures sell | MCX txn options | MCX txn futures | SEBI fee |
+//! |------------------------|-----------------|------------------|------------------|-----------------|-----------------|----------|
+//! | `mcx-com-2026-04`      | 2026-04-01      | 0.05% premium    | 0.01% notional   | 0.0418% premium | 0.0021% notional| ₹10/crore|
+//! | `mcx-com-agri-2026-04` | 2026-04-01      | exempt (0)       | exempt (0)       | 0.0418% premium | 0.0021% notional| ₹1/crore |
+//!
+//! Stamp duty (0.003% options / 0.002% futures, buy side), GST (18% on
+//! brokerage + exchange txn + SEBI) and flat ₹20 brokerage per executed order
+//! are held constant across schedules. Verify rates against the latest
+//! exchange, SEBI and broker circulars before production use; every component
+//! can be overridden per run via [`CostOverrides`]. IPFT charges and STT on
+//! exercised options are not modelled, and NSE Commodities (NSE's separate
+//! commodity segment with lower transaction charges) is not modelled.
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +39,43 @@ pub enum Segment {
     Options,
     /// Futures: `turnover` is price × lot quantity.
     Futures,
+}
+
+/// Exchange/market whose charge schedule applies to a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CostMarket {
+    /// NSE/BSE equity derivatives (STT, NSE transaction charges).
+    #[default]
+    EquityFno,
+    /// MCX non-agri commodities (bullion, energy, base metals): CTT applies.
+    McxNonAgri,
+    /// MCX agri commodities: CTT exempt, SEBI fee ₹1 per crore.
+    McxAgri,
+}
+
+impl CostMarket {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CostMarket::EquityFno => "equity_fno",
+            CostMarket::McxNonAgri => "mcx_non_agri",
+            CostMarket::McxAgri => "mcx_agri",
+        }
+    }
+
+    /// Parses the wire labels written by [`CostMarket::as_str`].
+    pub fn parse(s: &str) -> Option<CostMarket> {
+        match s {
+            "equity_fno" => Some(CostMarket::EquityFno),
+            "mcx_non_agri" => Some(CostMarket::McxNonAgri),
+            "mcx_agri" => Some(CostMarket::McxAgri),
+            _ => None,
+        }
+    }
+
+    /// True for MCX commodity markets.
+    pub fn is_commodity(&self) -> bool {
+        matches!(self, CostMarket::McxNonAgri | CostMarket::McxAgri)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,16 +109,23 @@ pub struct CostConfig {
 
 impl Default for CostConfig {
     fn default() -> Self {
-        // Current schedule (`nse-fno-2026-04`).
-        COST_SCHEDULES[COST_SCHEDULES.len() - 1].config
+        // Current NSE F&O schedule (`nse-fno-2026-04`).
+        COST_SCHEDULES
+            .iter()
+            .rev()
+            .find(|s| s.market == CostMarket::EquityFno)
+            .expect("equity F&O schedule exists")
+            .config
     }
 }
 
-/// One effective-dated NSE F&O schedule.
+/// One effective-dated cost schedule for a market.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CostSchedule {
     /// Stable identifier persisted in reports and run provenance.
     pub id: &'static str,
+    /// Market this schedule belongs to.
+    pub market: CostMarket,
     /// First instant (UTC epoch seconds) at which this schedule applies;
     /// corresponds to 00:00 IST on the effective date.
     pub effective_from_ts: i64,
@@ -79,10 +134,12 @@ pub struct CostSchedule {
     pub config: CostConfig,
 }
 
-/// Schedules sorted by `effective_from_ts` ascending.
-pub static COST_SCHEDULES: [CostSchedule; 4] = [
+/// Schedules sorted by market and, within a market, by `effective_from_ts`
+/// ascending. Equity F&O schedules come first so the legacy lookups are stable.
+pub static COST_SCHEDULES: [CostSchedule; 6] = [
     CostSchedule {
         id: "nse-fno-2023-04",
+        market: CostMarket::EquityFno,
         effective_from_ts: 1_680_287_400, // 2023-04-01 00:00 IST
         effective_from: "2023-04-01",
         config: CostConfig {
@@ -99,6 +156,7 @@ pub static COST_SCHEDULES: [CostSchedule; 4] = [
     },
     CostSchedule {
         id: "nse-fno-2024-10",
+        market: CostMarket::EquityFno,
         effective_from_ts: 1_727_721_000, // 2024-10-01 00:00 IST
         effective_from: "2024-10-01",
         config: CostConfig {
@@ -115,6 +173,7 @@ pub static COST_SCHEDULES: [CostSchedule; 4] = [
     },
     CostSchedule {
         id: "nse-fno-2026-03",
+        market: CostMarket::EquityFno,
         effective_from_ts: 1_772_303_400, // 2026-03-01 00:00 IST
         effective_from: "2026-03-01",
         config: CostConfig {
@@ -131,6 +190,7 @@ pub static COST_SCHEDULES: [CostSchedule; 4] = [
     },
     CostSchedule {
         id: "nse-fno-2026-04",
+        market: CostMarket::EquityFno,
         effective_from_ts: 1_774_981_800, // 2026-04-01 00:00 IST
         effective_from: "2026-04-01",
         config: CostConfig {
@@ -145,17 +205,66 @@ pub static COST_SCHEDULES: [CostSchedule; 4] = [
             gst: 0.18,
         },
     },
+    CostSchedule {
+        id: "mcx-com-2026-04",
+        market: CostMarket::McxNonAgri,
+        effective_from_ts: 1_774_981_800, // 2026-04-01 00:00 IST
+        effective_from: "2026-04-01",
+        config: CostConfig {
+            brokerage_per_order: 20.0,
+            stt_options_sell: 0.0005,        // CTT 0.05% of premium on sell
+            stt_futures_sell: 0.0001,        // CTT 0.01% of notional on sell
+            exchange_txn_options: 0.000418,  // MCX 0.0418% of premium
+            exchange_txn_futures: 0.000021,  // MCX 0.0021% of notional
+            stamp_duty_options_buy: 0.00003, // 0.003% of premium on buy
+            stamp_duty_futures_buy: 0.00002, // 0.002% of notional on buy
+            sebi_fee: 0.000001,              // ₹10 per crore
+            gst: 0.18,
+        },
+    },
+    CostSchedule {
+        id: "mcx-com-agri-2026-04",
+        market: CostMarket::McxAgri,
+        effective_from_ts: 1_774_981_800, // 2026-04-01 00:00 IST
+        effective_from: "2026-04-01",
+        config: CostConfig {
+            brokerage_per_order: 20.0,
+            stt_options_sell: 0.0,           // CTT exempt on agri
+            stt_futures_sell: 0.0,           // CTT exempt on agri
+            exchange_txn_options: 0.000418,  // MCX 0.0418% of premium
+            exchange_txn_futures: 0.000021,  // MCX 0.0021% of notional
+            stamp_duty_options_buy: 0.00003, // 0.003% of premium on buy
+            stamp_duty_futures_buy: 0.00002, // 0.002% of notional on buy
+            sebi_fee: 0.0000001,             // ₹1 per crore (agri)
+            gst: 0.18,
+        },
+    },
 ];
 
-/// Schedule in force at `ts` (UTC epoch seconds); before the first effective
-/// date the earliest schedule is returned and is the caller's cue to warn.
-pub fn schedule_for_ts(ts: i64) -> &'static CostSchedule {
+/// Earliest schedule defined for `market`.
+pub fn earliest_schedule(market: CostMarket) -> &'static CostSchedule {
+    COST_SCHEDULES
+        .iter()
+        .find(|s| s.market == market)
+        .expect("every CostMarket has at least one schedule")
+}
+
+/// Schedule for `market` in force at `ts` (UTC epoch seconds); before the first
+/// effective date the earliest schedule for that market is returned and is the
+/// caller's cue to warn.
+pub fn schedule_for(market: CostMarket, ts: i64) -> &'static CostSchedule {
     for s in COST_SCHEDULES.iter().rev() {
-        if ts >= s.effective_from_ts {
+        if s.market == market && ts >= s.effective_from_ts {
             return s;
         }
     }
-    &COST_SCHEDULES[0]
+    earliest_schedule(market)
+}
+
+/// Equity F&O schedule in force at `ts`. Prefer [`schedule_for`], which is
+/// market-aware; this wrapper keeps the NSE F&O call sites unchanged.
+pub fn schedule_for_ts(ts: i64) -> &'static CostSchedule {
+    schedule_for(CostMarket::EquityFno, ts)
 }
 
 /// Looks up a schedule by its stable id (e.g. `nse-fno-2024-10`).
@@ -322,28 +431,158 @@ mod tests {
 
     #[test]
     fn schedules_are_sorted_and_well_formed() {
+        // Schedules are grouped by market and ascend by effective date inside each.
         for w in COST_SCHEDULES.windows(2) {
-            assert!(
-                w[0].effective_from_ts < w[1].effective_from_ts,
-                "schedules must ascend"
-            );
+            if w[0].market == w[1].market {
+                assert!(
+                    w[0].effective_from_ts < w[1].effective_from_ts,
+                    "schedules must ascend within a market"
+                );
+            }
             assert_ne!(w[0].id, w[1].id);
+        }
+        for i in 0..COST_SCHEDULES.len() {
+            for j in (i + 2)..COST_SCHEDULES.len() {
+                assert!(
+                    !(COST_SCHEDULES[i].market == COST_SCHEDULES[j].market
+                        && COST_SCHEDULES[j - 1].market != COST_SCHEDULES[i].market),
+                    "a market's schedules must be contiguous"
+                );
+            }
         }
         for s in &COST_SCHEDULES {
             assert!(s.effective_from_ts > 0);
             assert_eq!(find_schedule(s.id).map(|x| x.id), Some(s.id));
+            assert_eq!(CostMarket::parse(s.market.as_str()), Some(s.market));
             let c = &s.config;
             assert!(c.brokerage_per_order >= 0.0);
-            assert!(c.stt_options_sell > 0.0 && c.stt_futures_sell > 0.0);
+            if s.market == CostMarket::McxAgri {
+                // CTT is exempt on agri commodities.
+                assert_eq!(c.stt_options_sell, 0.0);
+                assert_eq!(c.stt_futures_sell, 0.0);
+            } else {
+                assert!(c.stt_options_sell > 0.0 && c.stt_futures_sell > 0.0);
+            }
             assert!(c.exchange_txn_options > 0.0 && c.exchange_txn_futures > 0.0);
             assert!(c.stamp_duty_options_buy > 0.0 && c.stamp_duty_futures_buy > 0.0);
             assert!(c.sebi_fee > 0.0 && c.gst > 0.0);
         }
-        assert_eq!(
-            CostConfig::default(),
-            COST_SCHEDULES[COST_SCHEDULES.len() - 1].config
-        );
+        assert_eq!(CostConfig::default(), sched("nse-fno-2026-04").config);
         assert!(find_schedule("nse-fno-1999-01").is_none());
+        assert!(find_schedule("mcx-com-1999-01").is_none());
+    }
+
+    #[test]
+    fn mcx_schedules_are_market_scoped() {
+        let apr26 = sched("nse-fno-2026-04").effective_from_ts;
+        assert_eq!(
+            schedule_for(CostMarket::EquityFno, apr26).id,
+            "nse-fno-2026-04"
+        );
+        assert_eq!(
+            schedule_for(CostMarket::McxNonAgri, apr26).id,
+            "mcx-com-2026-04"
+        );
+        assert_eq!(
+            schedule_for(CostMarket::McxAgri, apr26).id,
+            "mcx-com-agri-2026-04"
+        );
+        // Before the first MCX schedule the earliest MCX schedule is returned.
+        assert_eq!(
+            schedule_for(CostMarket::McxNonAgri, 0).id,
+            "mcx-com-2026-04"
+        );
+        assert_eq!(
+            schedule_for(CostMarket::McxAgri, 0).id,
+            "mcx-com-agri-2026-04"
+        );
+        assert_eq!(
+            earliest_schedule(CostMarket::McxNonAgri).id,
+            "mcx-com-2026-04"
+        );
+        assert_eq!(
+            earliest_schedule(CostMarket::McxAgri).id,
+            "mcx-com-agri-2026-04"
+        );
+        // Legacy equity lookup ignores MCX schedules and stays on the NSE chain.
+        assert_eq!(schedule_for_ts(apr26).id, "nse-fno-2026-04");
+        assert_eq!(
+            schedule_for_ts(apr26 + 10 * 365 * 86_400).id,
+            "nse-fno-2026-04"
+        );
+        assert!(CostMarket::McxNonAgri.is_commodity() && CostMarket::McxAgri.is_commodity());
+        assert!(!CostMarket::EquityFno.is_commodity());
+        assert_eq!(CostMarket::parse("bogus"), None);
+    }
+
+    #[test]
+    fn mcx_non_agri_futures_and_options_match_published_rates() {
+        // One CRUDEOIL lot = 100 bbl; buy @₹6,000 (₹6,00,000), sell @₹6,100 (₹6,10,000).
+        let cfg = sched("mcx-com-2026-04").config;
+        let buy = leg_cost(&cfg, Segment::Futures, Side::Buy, 6_000.0 * 100.0);
+        assert!((buy.brokerage - 20.0).abs() < 1e-12);
+        assert_eq!(buy.stt, 0.0); // CTT is sell-side only
+        assert!((buy.exchange_txn - 12.6).abs() < 1e-9); // 0.0021%
+        assert!((buy.stamp_duty - 12.0).abs() < 1e-9); // 0.002%
+        assert!((buy.sebi_fee - 0.6).abs() < 1e-12); // ₹10/crore
+        assert!((buy.gst - 5.976).abs() < 1e-9); // 18% × (20 + 12.60 + 0.60)
+        assert!((buy.total() - 51.176).abs() < 1e-9);
+
+        let sell = leg_cost(&cfg, Segment::Futures, Side::Sell, 6_100.0 * 100.0);
+        assert!((sell.stt - 61.0).abs() < 1e-9); // CTT 0.01% of 6,10,000
+        assert_eq!(sell.stamp_duty, 0.0);
+        assert!((sell.exchange_txn - 12.81).abs() < 1e-9); // 0.0021%
+        assert!((sell.sebi_fee - 0.61).abs() < 1e-12);
+        assert!((sell.gst - 6.0156).abs() < 1e-9);
+        assert!((sell.total() - 100.4356).abs() < 1e-9);
+        assert!(
+            (round_trip(&cfg, Segment::Futures, 6_000.0, 6_100.0, 100.0).total() - 151.6116).abs()
+                < 1e-9
+        );
+
+        // Options: premium 50 × 100 = 5,000 buy; 80 × 100 = 8,000 sell.
+        let obuy = leg_cost(&cfg, Segment::Options, Side::Buy, 5_000.0);
+        assert!((obuy.exchange_txn - 2.09).abs() < 1e-9); // 0.0418%
+        assert!((obuy.stamp_duty - 0.15).abs() < 1e-9); // 0.003%
+        assert!((obuy.sebi_fee - 0.005).abs() < 1e-12);
+        assert!((obuy.gst - 3.9771).abs() < 1e-9);
+        assert!((obuy.total() - 26.2221).abs() < 1e-9);
+        let osell = leg_cost(&cfg, Segment::Options, Side::Sell, 8_000.0);
+        assert!((osell.stt - 4.0).abs() < 1e-9); // CTT 0.05% of premium
+        assert!((osell.exchange_txn - 3.344).abs() < 1e-9);
+        assert!((osell.sebi_fee - 0.008).abs() < 1e-12);
+        assert!((osell.gst - 4.20336).abs() < 1e-9);
+        assert!((osell.total() - 31.55536).abs() < 1e-9);
+        assert!(
+            (round_trip(&cfg, Segment::Options, 50.0, 80.0, 100.0).total() - 57.77746).abs() < 1e-9
+        );
+    }
+
+    #[test]
+    fn mcx_agri_schedule_exempts_ctt_and_lowers_sebi_fee() {
+        let cfg = sched("mcx-com-agri-2026-04").config;
+        let buy = leg_cost(&cfg, Segment::Futures, Side::Buy, 6_000.0 * 100.0);
+        assert_eq!(buy.stt, 0.0);
+        assert!((buy.exchange_txn - 12.6).abs() < 1e-9);
+        assert!((buy.stamp_duty - 12.0).abs() < 1e-9);
+        assert!((buy.sebi_fee - 0.06).abs() < 1e-12); // ₹1/crore
+        assert!((buy.gst - 5.8788).abs() < 1e-9); // 18% × (20 + 12.60 + 0.06)
+        assert!((buy.total() - 50.5388).abs() < 1e-9);
+
+        let sell = leg_cost(&cfg, Segment::Futures, Side::Sell, 6_100.0 * 100.0);
+        assert_eq!(sell.stt, 0.0); // CTT exempt
+        assert!((sell.exchange_txn - 12.81).abs() < 1e-9);
+        assert!((sell.sebi_fee - 0.061).abs() < 1e-12);
+        assert!((sell.gst - 5.91678).abs() < 1e-9);
+        assert!((sell.total() - 38.78778).abs() < 1e-9);
+
+        let osell = leg_cost(&cfg, Segment::Options, Side::Sell, 8_000.0);
+        assert_eq!(osell.stt, 0.0);
+        assert!((osell.exchange_txn - 3.344).abs() < 1e-9);
+        assert!(
+            (round_trip(&cfg, Segment::Futures, 6_000.0, 6_100.0, 100.0).total() - 89.32658).abs()
+                < 1e-9
+        );
     }
 
     #[test]

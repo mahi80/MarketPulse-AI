@@ -46,6 +46,7 @@ const v2Report: Report = {
     first_ts: 1777261500,
     last_ts: 1777283100,
     segment: "options",
+    market: "equity_fno",
     slippage_bps: 1,
     close_at_end: false,
     max_participation_pct: 2.5,
@@ -91,6 +92,7 @@ describe("RunDetail", () => {
     expect(html).toContain("mp-engine 0.1.0");
     expect(html).toContain("nse-fno-2026-04");
     expect(html).toContain("used nse-fno-2026-04");
+    expect(html).toContain("Equity &amp; F&amp;O (NSE/BSE)");
     expect(html).toContain("2.5% of bar volume");
     expect(html).toContain("Fills");
     expect(html).toContain("3 across 1 trade");
@@ -156,5 +158,26 @@ describe("RunDetail", () => {
     expect(html).not.toContain("Execution warnings");
     expect(html).not.toContain("Lot revisions");
     expect(html).not.toContain("Total friction");
+  });
+
+  it("shows the resolved commodity market and MCX schedules", () => {
+    const html = renderToStaticMarkup(
+      <RunDetail
+        report={{
+          ...v2Report,
+          warnings: [],
+          execution: {
+            ...v2Report.execution!,
+            segment: "futures",
+            market: "mcx_non_agri",
+            cost_schedule: "auto",
+            cost_schedules_used: ["mcx-com-2026-04"],
+          },
+        }}
+      />,
+    );
+    expect(html).toContain("Commodity — MCX non-agri");
+    expect(html).toContain("used mcx-com-2026-04");
+    expect(html).not.toContain("Equity &amp; F&amp;O (NSE/BSE)");
   });
 });

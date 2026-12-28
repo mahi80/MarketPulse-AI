@@ -12,15 +12,45 @@ import (
 
 const calendarNote = "NSE and BSE equity/F&O regular sessions share the 09:15-15:30 IST window (pre-open 09:00-09:15); holidays come from DATA_DIR/holidays.txt; special sessions and partial sessions are not modelled."
 
+const mcxCalendarNote = "MCX commodity sessions run 09:00-23:30 IST (non-agri: bullion, energy, base metals) or 09:00-17:00 IST (agri) with a 08:45-08:59 IST special pre-open window (order cancellation only); holidays come from DATA_DIR/holidays.txt; the separate commodity holiday calendar, the US-DST winter close (23:55) and the 21:00 IST close for internationally referenceable agri contracts are not modelled."
+
 func parseExchange(raw string) (string, bool) {
 	s := strings.ToUpper(strings.TrimSpace(raw))
 	if s == "" {
 		return marketcal.ExchangeNSE, true
 	}
-	if s == marketcal.ExchangeNSE || s == marketcal.ExchangeBSE {
+	switch s {
+	case marketcal.ExchangeNSE, marketcal.ExchangeBSE, marketcal.ExchangeMCX:
 		return s, true
 	}
 	return "", false
+}
+
+// parseCategory resolves the session-hours profile from the exchange and the
+// optional ?category= query value (MCX only: "non_agri" default or "agri").
+func parseCategory(exchange, raw string) (marketcal.Category, error) {
+	c := strings.ToLower(strings.TrimSpace(raw))
+	if exchange != marketcal.ExchangeMCX {
+		if c != "" {
+			return "", fmt.Errorf("category: only valid with exchange=MCX")
+		}
+		return marketcal.CategoryEquity, nil
+	}
+	switch c {
+	case "", "non_agri":
+		return marketcal.CategoryMcxNonAgri, nil
+	case "agri":
+		return marketcal.CategoryMcxAgri, nil
+	default:
+		return "", fmt.Errorf("category: unknown %q (want non_agri or agri)", raw)
+	}
+}
+
+func calendarNoteFor(cat marketcal.Category) string {
+	if cat == marketcal.CategoryEquity {
+		return calendarNote
+	}
+	return mcxCalendarNote
 }
 
 func (s *Server) todayIST() time.Time {
@@ -30,6 +60,7 @@ func (s *Server) todayIST() time.Time {
 
 type calendarDayResponse struct {
 	Exchange string `json:"exchange"`
+	Category string `json:"category,omitempty"`
 	marketcal.Day
 	Note string `json:"note"`
 }
@@ -40,7 +71,12 @@ func (s *Server) handleCalendarDay(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	exchange, ok := parseExchange(q.Get("exchange"))
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("exchange: unknown %q (want NSE or BSE)", q.Get("exchange"))})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("exchange: unknown %q (want NSE, BSE or MCX)", q.Get("exchange"))})
+		return
+	}
+	cat, err := parseCategory(exchange, q.Get("category"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	day := s.todayIST()
@@ -52,11 +88,15 @@ func (s *Server) handleCalendarDay(w http.ResponseWriter, r *http.Request) {
 		}
 		day = d
 	}
-	writeJSON(w, http.StatusOK, calendarDayResponse{
+	resp := calendarDayResponse{
 		Exchange: exchange,
-		Day:      s.calendar.Status(day),
-		Note:     calendarNote,
-	})
+		Day:      s.calendar.StatusFor(cat, day),
+		Note:     calendarNoteFor(cat),
+	}
+	if exchange == marketcal.ExchangeMCX {
+		resp.Category = cat.QueryValue()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // handleCalendarSessions lists sessions between ?from= and ?to= (inclusive).
@@ -66,7 +106,12 @@ func (s *Server) handleCalendarSessions(w http.ResponseWriter, r *http.Request) 
 	q := r.URL.Query()
 	exchange, ok := parseExchange(q.Get("exchange"))
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("exchange: unknown %q (want NSE or BSE)", q.Get("exchange"))})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("exchange: unknown %q (want NSE, BSE or MCX)", q.Get("exchange"))})
+		return
+	}
+	cat, err := parseCategory(exchange, q.Get("category"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	from := s.todayIST()
@@ -95,14 +140,18 @@ func (s *Server) handleCalendarSessions(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("range too large (max %d days)", marketcal.MaxRangeDays)})
 		return
 	}
-	sessions, holidays := s.calendar.Range(from, to)
-	writeJSON(w, http.StatusOK, map[string]any{
+	sessions, holidays := s.calendar.RangeFor(cat, from, to)
+	out := map[string]any{
 		"exchange": exchange,
 		"from":     from.Format("2006-01-02"),
 		"to":       to.Format("2006-01-02"),
 		"count":    len(sessions),
 		"sessions": sessions,
 		"holidays": holidays,
-		"note":     calendarNote,
-	})
+		"note":     calendarNoteFor(cat),
+	}
+	if exchange == marketcal.ExchangeMCX {
+		out["category"] = cat.QueryValue()
+	}
+	writeJSON(w, http.StatusOK, out)
 }

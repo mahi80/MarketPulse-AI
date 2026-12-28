@@ -39,16 +39,16 @@ func decodeInstrumentBody(w http.ResponseWriter, r *http.Request, dst *instrumen
 func (s *Server) handleInstrumentList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	exchange := strings.ToUpper(strings.TrimSpace(q.Get("exchange")))
-	if exchange != "" && exchange != instruments.ExchangeNSE && exchange != instruments.ExchangeBSE {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("exchange: unknown %q (want NSE or BSE)", q.Get("exchange"))})
+	if exchange != "" && exchange != instruments.ExchangeNSE && exchange != instruments.ExchangeBSE && exchange != instruments.ExchangeMCX {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("exchange: unknown %q (want NSE, BSE or MCX)", q.Get("exchange"))})
 		return
 	}
 	typ := strings.ToLower(strings.TrimSpace(q.Get("type")))
 	if typ != "" {
 		switch typ {
-		case instruments.TypeIndex, instruments.TypeEquity, instruments.TypeFuture, instruments.TypeOption:
+		case instruments.TypeIndex, instruments.TypeEquity, instruments.TypeFuture, instruments.TypeOption, instruments.TypeCommodity:
 		default:
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("type: unknown %q (want index, equity, future or option)", q.Get("type"))})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("type: unknown %q (want index, equity, future, option or commodity)", q.Get("type"))})
 			return
 		}
 	}

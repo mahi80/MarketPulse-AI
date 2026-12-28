@@ -21,7 +21,7 @@ use mp_engine::backtest::{
     UnitsSpec,
 };
 use mp_engine::calendar::{Exchange, HolidayCalendar};
-use mp_engine::costs::{find_schedule, CostOverrides, Segment, COST_SCHEDULES};
+use mp_engine::costs::{find_schedule, CostMarket, CostOverrides, Segment, COST_SCHEDULES};
 use mp_engine::indicators::{atr, bollinger, ema, macd, rsi, sma, vwap};
 use mp_engine::payoff::{
     run_payoff, Leg, PayoffConfig, DEFAULT_IV_SHIFT_PCT, DEFAULT_PRICE_RANGE_PCT,
@@ -158,6 +158,10 @@ struct ConfigSpec {
     qty: Option<f64>,
     slippage_bps: Option<f64>,
     segment: Option<String>,
+    /// Exchange whose cost schedules apply: `NSE` (default), `BSE` or `MCX`.
+    exchange: Option<String>,
+    /// MCX commodity class: `non_agri` (default) or `agri`.
+    commodity_class: Option<String>,
     close_at_end: Option<bool>,
     /// `"auto"` (default) or a schedule id such as `"nse-fno-2026-04"`.
     cost_schedule: Option<String>,
@@ -289,6 +293,46 @@ fn build_config(spec: ConfigSpec, bars: &[Bar]) -> Result<BacktestConfig, String
     if let Some(v) = spec.close_at_end {
         cfg.close_at_end = v;
     }
+    // Exchange + commodity class resolve the cost market.
+    let exchange = match spec.exchange {
+        Some(raw) => {
+            let e = raw.trim().to_ascii_uppercase();
+            if e.is_empty() {
+                "NSE".to_string()
+            } else {
+                e
+            }
+        }
+        None => "NSE".to_string(),
+    };
+    let commodity_class = spec
+        .commodity_class
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|c| !c.is_empty());
+    cfg.market = match exchange.as_str() {
+        "NSE" | "BSE" => {
+            if let Some(c) = commodity_class {
+                return Err(format!(
+                    "config.commodity_class: {c:?} is only valid with config.exchange MCX"
+                ));
+            }
+            CostMarket::EquityFno
+        }
+        "MCX" => match commodity_class.as_deref() {
+            None | Some("non_agri") => CostMarket::McxNonAgri,
+            Some("agri") => CostMarket::McxAgri,
+            Some(other) => {
+                return Err(format!(
+                    "config.commodity_class: unknown class {other:?} (want non_agri or agri)"
+                ))
+            }
+        },
+        other => {
+            return Err(format!(
+                "config.exchange: unknown exchange {other:?} (want NSE, BSE or MCX)"
+            ))
+        }
+    };
     if let Some(s) = spec.cost_schedule {
         let id = s.trim();
         if !id.is_empty() && !id.eq_ignore_ascii_case("auto") {
@@ -299,6 +343,14 @@ fn build_config(spec: ConfigSpec, bars: &[Bar]) -> Result<BacktestConfig, String
                     known.join(", ")
                 )
             })?;
+            if sched.market != cfg.market {
+                return Err(format!(
+                    "config.cost_schedule: schedule {:?} applies to market {} but config resolves to {}",
+                    sched.id,
+                    sched.market.as_str(),
+                    cfg.market.as_str()
+                ));
+            }
             cfg.cost_schedule = Some(sched);
         }
     }
@@ -492,6 +544,7 @@ fn walkforward(req: Request) -> Result<Value, String> {
         initial_equity: cfg.initial_equity,
         slippage_bps: cfg.slippage_bps,
         segment: cfg.segment,
+        market: cfg.market,
         cost_schedule: cfg.cost_schedule,
         cost_overrides: cfg.cost_overrides,
         max_participation_pct: cfg.max_participation_pct,
@@ -959,6 +1012,37 @@ mod tests {
                        "walkforward":{"train_bars":20,"test_bars":10}}),
                 "not supported in walk-forward",
             ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"exchange":"NYSE"}}),
+                "config.exchange: unknown exchange",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"exchange":"NSE","commodity_class":"agri"}}),
+                "only valid with config.exchange MCX",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"exchange":"MCX","commodity_class":"energy"}}),
+                "config.commodity_class: unknown class",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"exchange":"MCX","cost_schedule":"nse-fno-2026-04"}}),
+                "applies to market equity_fno",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"exchange":"MCX","commodity_class":"agri",
+                                 "cost_schedule":"mcx-com-2026-04"}}),
+                "applies to market mcx_non_agri",
+            ),
+            (
+                json!({"action":"backtest","bars":bars,"strategy":{"type":"buy_and_hold","qty":5.0},
+                       "config":{"exchange":"NSE","cost_schedule":"mcx-com-2026-04"}}),
+                "applies to market mcx_non_agri",
+            ),
         ];
         for (req, needle) in cases {
             let (code, out) = handle(&req.to_string());
@@ -1040,6 +1124,62 @@ mod tests {
             .unwrap()
             .iter()
             .any(|w| w.as_str().unwrap().contains("forced exit")));
+    }
+
+    #[test]
+    fn backtest_mcx_exchange_and_commodity_class_wire_market() {
+        // Non-agri MCX futures: exchange "MCX" (case/space tolerant) picks mcx-com-2026-04.
+        let req = json!({
+            "action": "backtest",
+            "bars": apr26_bars(8),
+            "strategy": {"type": "buy_and_hold", "qty": 100.0},
+            "config": {"exchange": " mcx ", "segment": "futures"}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        let rep = &v["report"];
+        assert_eq!(rep["execution"]["market"], "mcx_non_agri");
+        assert_eq!(
+            rep["execution"]["cost_schedules_used"],
+            json!(["mcx-com-2026-04"])
+        );
+        assert!(rep["cost_breakdown"]["stt"].as_f64().unwrap() > 0.0);
+        assert!(rep["assumptions"].as_array().unwrap().iter().any(|a| a
+            .as_str()
+            .unwrap()
+            .contains("MCX commodity schedules (non-agri")));
+
+        // Agri MCX: CTT exempt, agri schedule used, pinned schedule accepted.
+        let req = json!({
+            "action": "backtest",
+            "bars": apr26_bars(8),
+            "strategy": {"type": "buy_and_hold", "qty": 100.0},
+            "config": {"exchange": "MCX", "commodity_class": "agri", "segment": "futures",
+                       "cost_schedule": "mcx-com-agri-2026-04"}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        let rep = &v["report"];
+        assert_eq!(rep["execution"]["market"], "mcx_agri");
+        assert_eq!(rep["execution"]["cost_schedule"], "mcx-com-agri-2026-04");
+        assert_eq!(
+            rep["execution"]["cost_schedules_used"],
+            json!(["mcx-com-agri-2026-04"])
+        );
+        assert_eq!(rep["cost_breakdown"]["stt"], 0.0);
+
+        // Walk-forward forwards the market into every window.
+        let req = json!({
+            "action": "walkforward",
+            "bars": wavy_bars(40),
+            "config": {"exchange": "MCX", "segment": "futures", "qty": 10.0,
+                       "cost_schedule": "mcx-com-2026-04"},
+            "walkforward": {"train_bars": 20, "test_bars": 10}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
     }
 
     #[test]

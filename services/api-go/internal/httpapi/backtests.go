@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
@@ -26,14 +25,78 @@ const (
 	maxContractLots = 100_000
 )
 
-// knownCostSchedules are the schedule ids accepted by config.cost_schedule
-// (plus "auto"). The engine re-validates against its compiled schedule table.
-var knownCostSchedules = map[string]bool{
-	"auto":            true,
-	"nse-fno-2023-04": true,
-	"nse-fno-2024-10": true,
-	"nse-fno-2026-03": true,
-	"nse-fno-2026-04": true,
+// costScheduleMarket maps each schedule id accepted by config.cost_schedule
+// (besides "auto") to the cost market it applies to. The engine re-validates
+// against its compiled schedule table.
+var costScheduleMarket = map[string]string{
+	"nse-fno-2023-04":      "equity_fno",
+	"nse-fno-2024-10":      "equity_fno",
+	"nse-fno-2026-03":      "equity_fno",
+	"nse-fno-2026-04":      "equity_fno",
+	"mcx-com-2026-04":      "mcx_non_agri",
+	"mcx-com-agri-2026-04": "mcx_agri",
+}
+
+const (
+	marketEquityFno  = "equity_fno"
+	marketMcxNonAgri = "mcx_non_agri"
+	marketMcxAgri    = "mcx_agri"
+)
+
+const knownScheduleList = "auto, nse-fno-2023-04, nse-fno-2024-10, nse-fno-2026-03, nse-fno-2026-04, mcx-com-2026-04 or mcx-com-agri-2026-04"
+
+// resolveMarket validates config.exchange / config.commodity_class, writes the
+// normalised values back to cfg and returns the cost market the engine will
+// resolve. An empty exchange means the NSE/BSE equity+F&O market.
+func resolveMarket(cfg *engine.ConfigSpec) (string, error) {
+	exchange := strings.ToUpper(strings.TrimSpace(cfg.Exchange))
+	class := strings.ToLower(strings.TrimSpace(cfg.CommodityClass))
+	if exchange == "" {
+		exchange = marketcal.ExchangeNSE
+	}
+	switch exchange {
+	case marketcal.ExchangeNSE, marketcal.ExchangeBSE:
+		if class != "" {
+			return "", fmt.Errorf("config.commodity_class: %q is only valid with config.exchange MCX", cfg.CommodityClass)
+		}
+	case marketcal.ExchangeMCX:
+		switch class {
+		case "":
+			class = "non_agri"
+		case "non_agri", "agri":
+		default:
+			return "", fmt.Errorf("config.commodity_class: unknown class %q (want non_agri or agri)", cfg.CommodityClass)
+		}
+	default:
+		return "", fmt.Errorf("config.exchange: unknown %q (want NSE, BSE or MCX)", cfg.Exchange)
+	}
+
+	if cfg.Exchange != "" {
+		cfg.Exchange = exchange
+	}
+	if class != "" {
+		cfg.CommodityClass = class
+	}
+	if exchange != marketcal.ExchangeMCX {
+		return marketEquityFno, nil
+	}
+	if class == "agri" {
+		return marketMcxAgri, nil
+	}
+	return marketMcxNonAgri, nil
+}
+
+// categoryForMarket maps a resolved cost market to its session calendar
+// category (used for contract expiry settlement clocks).
+func categoryForMarket(market string) marketcal.Category {
+	switch market {
+	case marketMcxNonAgri:
+		return marketcal.CategoryMcxNonAgri
+	case marketMcxAgri:
+		return marketcal.CategoryMcxAgri
+	default:
+		return marketcal.CategoryEquity
+	}
 }
 
 // handleBacktestRun accepts either inline `bars` or a `symbol` referencing the
@@ -176,16 +239,6 @@ func validateBars(bars []engine.Bar) error {
 	return nil
 }
 
-// closeClock is the exchange session close (IST hour, minute) used as the
-// expiry settlement timestamp for contract specs given as a date.
-var closeHour, closeMinute = func() (int, int) {
-	t, err := time.ParseInLocation("15:04", marketcal.CloseIST, marketcal.IST)
-	if err != nil {
-		return 15, 30
-	}
-	return t.Hour(), t.Minute()
-}()
-
 func checkRate(name string, v *float64, max float64) error {
 	if v == nil {
 		return nil
@@ -225,7 +278,9 @@ func validateCostOverrides(o *engine.CostOverrides) error {
 // normalizeContract validates the contract lifecycle block in place: it
 // resolves date-based expiry and lot-change dates to IST epoch timestamps,
 // clears the date strings, and enforces lot/lot-size/revision invariants.
-func normalizeContract(c *engine.ContractSpec) error {
+// A date-based expiry settles at the session close of category cat (15:30 IST
+// for NSE/BSE equity+F&O, 23:30 IST for MCX non-agri, 17:00 IST for MCX agri).
+func normalizeContract(c *engine.ContractSpec, cat marketcal.Category) error {
 	if (c.Expiry == "") == (c.ExpiryTs == 0) {
 		return fmt.Errorf("config.contract: provide exactly one of expiry (YYYY-MM-DD) or expiry_ts")
 	}
@@ -234,8 +289,8 @@ func normalizeContract(c *engine.ContractSpec) error {
 		if err != nil {
 			return fmt.Errorf("config.contract.expiry: %v", err)
 		}
-		// Expiry settles at the exchange session close (15:30 IST) on that date.
-		c.ExpiryTs = time.Date(day.Year(), day.Month(), day.Day(), closeHour, closeMinute, 0, 0, marketcal.IST).Unix()
+		// Expiry settles at the exchange session close on that date.
+		c.ExpiryTs = marketcal.SessionClose(cat, day).Unix()
 		c.Expiry = ""
 	} else if c.ExpiryTs <= 0 {
 		return fmt.Errorf("config.contract.expiry_ts must be > 0")
@@ -288,10 +343,20 @@ func validateConfig(cfg *engine.ConfigSpec) error {
 	if cfg.Segment != "" && cfg.Segment != "options" && cfg.Segment != "futures" {
 		return fmt.Errorf("config.segment: unknown %q (want options or futures)", cfg.Segment)
 	}
+	market, err := resolveMarket(cfg)
+	if err != nil {
+		return err
+	}
 	if cfg.CostSchedule != "" {
 		s := strings.ToLower(strings.TrimSpace(cfg.CostSchedule))
-		if !knownCostSchedules[s] {
-			return fmt.Errorf("config.cost_schedule: unknown %q (want auto, nse-fno-2023-04, nse-fno-2024-10, nse-fno-2026-03 or nse-fno-2026-04)", cfg.CostSchedule)
+		if s != "auto" {
+			sm, ok := costScheduleMarket[s]
+			if !ok {
+				return fmt.Errorf("config.cost_schedule: unknown %q (want %s)", cfg.CostSchedule, knownScheduleList)
+			}
+			if sm != market {
+				return fmt.Errorf("config.cost_schedule: schedule %q applies to market %s but config resolves to %s", s, sm, market)
+			}
 		}
 		cfg.CostSchedule = s
 	}
@@ -309,7 +374,7 @@ func validateConfig(cfg *engine.ConfigSpec) error {
 		if cfg.Qty != nil {
 			return fmt.Errorf("config.qty must be omitted when config.contract is set")
 		}
-		if err := normalizeContract(cfg.Contract); err != nil {
+		if err := normalizeContract(cfg.Contract, categoryForMarket(market)); err != nil {
 			return err
 		}
 	}

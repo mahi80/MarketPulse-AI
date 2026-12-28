@@ -128,6 +128,78 @@ cat > "$DATA/req_wf_contract.json" <<'JSON'
 JSON
 post /api/v1/walkforward req_wf_contract.json res_err_wf_contract.json
 
+# 5c) commodity (MCX) runs: non-agri futures/options, agri futures, expiry settlement
+# CRUDEOIL lot = 100 bbl: buy @6,000 → sell @6,100, 22:00 IST bar (after NSE close)
+cat > "$DATA/req_mcx_fut.json" <<'JSON'
+{"bars":[
+  {"ts":1777261500,"open":6000,"high":6010,"low":5990,"close":6000,"volume":100000},
+  {"ts":1777262400,"open":6000,"high":6060,"low":6000,"close":6050,"volume":100000},
+  {"ts":1777307400,"open":6050,"high":6110,"low":6040,"close":6100,"volume":100000}],
+ "strategy":{"type":"buy_and_hold","qty":100},
+ "config":{"initial_equity":500000,"slippage_bps":0,"segment":"futures","exchange":"MCX",
+           "close_at_end":true,"cost_schedule":"mcx-com-2026-04","max_participation_pct":5}}
+JSON
+post /api/v1/backtests req_mcx_fut.json res_mcx_fut.json
+
+# MCX options: premium 50 × 100 buy → 80 × 100 sell (CTT 0.05% of premium on sell)
+cat > "$DATA/req_mcx_opt.json" <<'JSON'
+{"bars":[
+  {"ts":1777261500,"open":50,"high":51,"low":49,"close":50,"volume":100000},
+  {"ts":1777262400,"open":50,"high":62,"low":50,"close":60,"volume":100000},
+  {"ts":1777307400,"open":60,"high":82,"low":60,"close":80,"volume":100000}],
+ "strategy":{"type":"buy_and_hold","qty":100},
+ "config":{"initial_equity":500000,"slippage_bps":0,"segment":"options","exchange":"MCX",
+           "close_at_end":true,"cost_schedule":"auto","max_participation_pct":5}}
+JSON
+post /api/v1/backtests req_mcx_opt.json res_mcx_opt.json
+
+# MCX agri futures: CTT exempt, SEBI fee ₹1/crore, 16:00 IST bar inside the 17:00 agri close
+cat > "$DATA/req_mcx_agri.json" <<'JSON'
+{"bars":[
+  {"ts":1777261500,"open":6000,"high":6010,"low":5990,"close":6000,"volume":100000},
+  {"ts":1777262400,"open":6000,"high":6060,"low":6000,"close":6050,"volume":100000},
+  {"ts":1777285800,"open":6050,"high":6110,"low":6040,"close":6100,"volume":100000}],
+ "strategy":{"type":"buy_and_hold","qty":100},
+ "config":{"initial_equity":500000,"slippage_bps":0,"segment":"futures","exchange":"MCX",
+           "commodity_class":"agri","close_at_end":true,"cost_schedule":"auto",
+           "max_participation_pct":5}}
+JSON
+post /api/v1/backtests req_mcx_agri.json res_mcx_agri.json
+
+# MCX contract mode: expiry 2026-04-28 settles at 23:30 IST, so a 22:00 IST expiry-day bar is valid
+cat > "$DATA/req_mcx_contract.json" <<'JSON'
+{"bars":[
+  {"ts":1777261500,"open":6000,"high":6010,"low":5990,"close":6000,"volume":100000},
+  {"ts":1777365000,"open":6000,"high":6060,"low":6000,"close":6050,"volume":100000},
+  {"ts":1777393800,"open":6050,"high":6110,"low":6040,"close":6100,"volume":100000}],
+ "strategy":{"type":"buy_and_hold"},
+ "config":{"initial_equity":500000,"slippage_bps":0,"segment":"futures","exchange":"MCX",
+           "close_at_end":false,"cost_schedule":"auto","max_participation_pct":5,
+           "contract":{"expiry":"2026-04-28","lots":1,"lot_size":100}}}
+JSON
+post /api/v1/backtests req_mcx_contract.json res_mcx_contract.json
+
+# MCX validation errors (all 400)
+sed 's/"cost_schedule":"mcx-com-2026-04"/"cost_schedule":"nse-fno-2026-04"/' "$DATA/req_mcx_fut.json" > "$DATA/req_err_mcx_nse_sched.json"
+sed 's/"exchange":"MCX"/"exchange":"NSE"/' "$DATA/req_mcx_fut.json" > "$DATA/req_err_nse_mcx_sched.json"
+sed 's/"cost_schedule":"auto"/"cost_schedule":"mcx-com-2026-04"/' "$DATA/req_mcx_agri.json" > "$DATA/req_err_mcx_agri_sched.json"
+sed 's/"exchange":"MCX"/"exchange":"NSE"/' "$DATA/req_mcx_agri.json" > "$DATA/req_err_mcx_class_on_nse.json"
+sed 's/"exchange":"MCX"/"exchange":"NYSE"/' "$DATA/req_mcx_fut.json" > "$DATA/req_err_mcx_exchange.json"
+sed 's/"commodity_class":"agri"/"commodity_class":"energy"/' "$DATA/req_mcx_agri.json" > "$DATA/req_err_mcx_class_unknown.json"
+sed 's/"exchange":"MCX"/"exchange":"NSE"/' "$DATA/req_mcx_contract.json" > "$DATA/req_err_mcx_expiry_nse.json"
+for e in mcx_nse_sched nse_mcx_sched mcx_agri_sched mcx_class_on_nse mcx_exchange mcx_class_unknown mcx_expiry_nse; do
+  post /api/v1/backtests "req_err_$e.json" "res_err_$e.json"
+done
+
+# 5d) MCX calendar + instrument reference data
+get "/api/v1/calendar/day?date=2026-04-27&exchange=MCX" cal_mcx_day.json
+get "/api/v1/calendar/day?date=2026-04-27&exchange=MCX&category=agri" cal_mcx_agri_day.json
+get "/api/v1/calendar/sessions?from=2026-04-27&to=2026-04-28&exchange=MCX&category=agri" cal_mcx_agri_sessions.json
+get "/api/v1/calendar/day?date=2026-04-27&exchange=NSE&category=agri" cal_err_nse_cat.json
+get "/api/v1/calendar/day?date=2026-04-27&exchange=NYSE" cal_err_exchange.json
+get "/api/v1/instruments?exchange=MCX&type=commodity" inst_mcx.json
+get "/api/v1/instruments/gold" inst_gold.json
+
 # 6) fetch the persisted runs 1 and 4 and the CSV/JSON exports of run 1
 RUN1=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$DATA/res_run1.json")
 RUN4=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$DATA/res_run4.json")
@@ -249,6 +321,77 @@ err("res_err_lot_order", "strictly increasing")
 err("res_err_schedule", "config.cost_schedule: unknown")
 err("res_err_participation", "config.max_participation_pct must be within (0, 100]")
 err("res_err_override", "config.cost_overrides.gst must be within 0..=1")
+
+# MCX non-agri futures: CRUDEOIL 100 bbl buy @6,000 / sell @6,100 (hand-check §MCX)
+mf = load("res_mcx_fut.json"); repmf = mf["report"]; exmf = repmf["execution"]; tmf = repmf["trades"][0]
+check("mcx_fut.status_200", status("res_mcx_fut.json") == 200)
+check("mcx_fut.market", exmf["market"] == "mcx_non_agri" and exmf["cost_schedules_used"] == ["mcx-com-2026-04"], str(exmf.get("market")))
+check("mcx_fut.trade", tmf["qty"] == 100 and close(tmf["entry_price"], 6000.0) and close(tmf["exit_price"], 6100.0), str(tmf))
+check("mcx_fut.entry_cost", close(tmf["entry_cost"], 51.176, 1e-9), str(tmf["entry_cost"]))
+check("mcx_fut.exit_cost", close(tmf["exit_cost"], 100.4356, 1e-9), str(tmf["exit_cost"]))
+check("mcx_fut.total_costs", close(repmf["total_costs"], 151.6116, 1e-9), str(repmf["total_costs"]))
+check("mcx_fut.ctt_sell_only", close(repmf["cost_breakdown"]["stt"], 61.0, 1e-9), str(repmf["cost_breakdown"]["stt"]))
+check("mcx_fut.assumption", any("MCX commodity schedules (non-agri" in a for a in repmf["assumptions"]))
+
+# MCX non-agri options: premium 50 × 100 → 80 × 100
+mo = load("res_mcx_opt.json"); repmo = mo["report"]; exmo = repmo["execution"]; tmo = repmo["trades"][0]
+check("mcx_opt.status_200", status("res_mcx_opt.json") == 200)
+check("mcx_opt.market", exmo["segment"] == "options" and exmo["market"] == "mcx_non_agri", str(exmo.get("market")))
+check("mcx_opt.entry_cost", close(tmo["entry_cost"], 26.2221, 1e-9), str(tmo["entry_cost"]))
+check("mcx_opt.exit_cost", close(tmo["exit_cost"], 31.55536, 1e-9), str(tmo["exit_cost"]))
+check("mcx_opt.total_costs", close(repmo["total_costs"], 57.77746, 1e-9), str(repmo["total_costs"]))
+check("mcx_opt.ctt_premium", close(repmo["cost_breakdown"]["stt"], 4.0, 1e-9), str(repmo["cost_breakdown"]["stt"]))
+
+# MCX agri futures: CTT exempt, SEBI ₹1/crore
+ma = load("res_mcx_agri.json"); repma = ma["report"]; exma = repma["execution"]; tma = repma["trades"][0]
+check("mcx_agri.status_200", status("res_mcx_agri.json") == 200)
+check("mcx_agri.market", exma["market"] == "mcx_agri" and exma["cost_schedules_used"] == ["mcx-com-agri-2026-04"], str(exma.get("market")))
+check("mcx_agri.entry_cost", close(tma["entry_cost"], 50.5388, 1e-9), str(tma["entry_cost"]))
+check("mcx_agri.exit_cost", close(tma["exit_cost"], 38.78778, 1e-9), str(tma["exit_cost"]))
+check("mcx_agri.total_costs", close(repma["total_costs"], 89.32658, 1e-9), str(repma["total_costs"]))
+check("mcx_agri.stt_exempt", repma["cost_breakdown"]["stt"] == 0)
+check("mcx_agri.assumption", any("agri: CTT exempt" in a for a in repma["assumptions"]))
+
+# MCX contract mode: 23:30 IST expiry close accepts a 22:00 IST expiry-day bar
+mc = load("res_mcx_contract.json"); repmc = mc["report"]; exmc = repmc["execution"]; tmc = repmc["trades"][0]; cmc = repmc["contract"]
+check("mcx_contract.status_200", status("res_mcx_contract.json") == 200)
+check("mcx_contract.expiry_close", cmc is not None and cmc["expiry_ts"] == 1777399200 and cmc["expired_in_position"] is True, str(cmc))
+check("mcx_contract.trade", tmc["qty"] == 100 and close(tmc["entry_price"], 6000.0) and close(tmc["exit_price"], 6100.0), str(tmc))
+check("mcx_contract.settlement_warning", "settled at the contract expiry session close" in " | ".join(repmc.get("warnings", [])))
+check("mcx_contract.market", exmc["market"] == "mcx_non_agri")
+
+# MCX validation errors
+err("res_err_mcx_nse_sched", "applies to market equity_fno but config resolves to mcx_non_agri")
+err("res_err_nse_mcx_sched", "applies to market mcx_non_agri but config resolves to equity_fno")
+err("res_err_mcx_agri_sched", "applies to market mcx_non_agri but config resolves to mcx_agri")
+err("res_err_mcx_class_on_nse", 'config.commodity_class: "agri" is only valid with config.exchange MCX')
+err("res_err_mcx_exchange", 'config.exchange: unknown "NYSE" (want NSE, BSE or MCX)')
+err("res_err_mcx_class_unknown", 'config.commodity_class: unknown class "energy" (want non_agri or agri)')
+err("res_err_mcx_expiry_nse", "bars extend beyond contract expiry")
+
+# MCX calendar
+cmd = load("cal_mcx_day.json")
+check("cal.mcx_non_agri_day", status("cal_mcx_day.json") == 200 and cmd.get("exchange") == "MCX" and cmd.get("category") == "non_agri"
+      and cmd.get("is_session") is True and cmd.get("pre_open_ist") == "08:45" and cmd.get("open_ist") == "09:00"
+      and cmd.get("close_ist") == "23:30", str(cmd))
+cma = load("cal_mcx_agri_day.json")
+check("cal.mcx_agri_day", status("cal_mcx_agri_day.json") == 200 and cma.get("category") == "agri"
+      and cma.get("is_session") is True and cma.get("open_ist") == "09:00" and cma.get("close_ist") == "17:00", str(cma))
+cms = load("cal_mcx_agri_sessions.json")
+check("cal.mcx_agri_sessions", status("cal_mcx_agri_sessions.json") == 200 and cms.get("count") == 2
+      and cms.get("category") == "agri" and [s["date"] for s in cms["sessions"]] == ["2026-04-27", "2026-04-28"]
+      and all(s["close_ist"] == "17:00" for s in cms["sessions"]), str(cms)[:200])
+check("cal.err_nse_category", status("cal_err_nse_cat.json") == 400 and "only valid with exchange=MCX" in load("cal_err_nse_cat.json").get("error", ""))
+check("cal.err_exchange", status("cal_err_exchange.json") == 400 and "(want NSE, BSE or MCX)" in load("cal_err_exchange.json").get("error", ""))
+
+# MCX instruments
+imcx = load("inst_mcx.json")
+check("inst.mcx_commodity_list", status("inst_mcx.json") == 200 and imcx.get("count") == 10
+      and all(i["exchange"] == "MCX" and i["type"] == "commodity" for i in imcx["instruments"]), f"count={imcx.get('count')}")
+gold = load("inst_gold.json").get("instrument", {})
+check("inst.gold", status("inst_gold.json") == 200 and gold.get("symbol") == "GOLD" and gold.get("exchange") == "MCX"
+      and gold.get("type") == "commodity" and gold.get("lot_size") == 100 and gold.get("tick_size") == 1
+      and gold.get("builtin") is True, str(gold))
 
 # walk-forward
 wfr = load("res_wf.json")

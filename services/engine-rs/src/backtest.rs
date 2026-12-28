@@ -24,8 +24,8 @@
 //! be reproduced and audited.
 
 use crate::costs::{
-    apply_overrides, leg_cost, schedule_for_ts, CostBreakdown, CostOverrides, CostSchedule,
-    Segment, Side, COST_SCHEDULES,
+    apply_overrides, earliest_schedule, leg_cost, schedule_for, CostBreakdown, CostMarket,
+    CostOverrides, CostSchedule, Segment, Side, COST_SCHEDULES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -172,6 +172,8 @@ pub struct BacktestConfig {
     /// Adverse slippage applied to every fill, in basis points (1 bp = 0.01%).
     pub slippage_bps: f64,
     pub segment: Segment,
+    /// Exchange/market whose cost schedules apply (NSE/BSE equity F&O or MCX commodity).
+    pub market: CostMarket,
     /// `None` picks the effective-dated schedule per fill timestamp; `Some`
     /// pins one schedule for every fill in the run.
     pub cost_schedule: Option<&'static CostSchedule>,
@@ -193,6 +195,7 @@ impl Default for BacktestConfig {
             qty: 1.0,
             slippage_bps: 0.0,
             segment: Segment::Options,
+            market: CostMarket::EquityFno,
             cost_schedule: None,
             cost_overrides: CostOverrides::default(),
             close_at_end: true,
@@ -225,6 +228,8 @@ pub struct ExecutionSummary {
     pub first_ts: i64,
     pub last_ts: i64,
     pub segment: &'static str,
+    /// Resolved market label: `equity_fno`, `mcx_non_agri` or `mcx_agri`.
+    pub market: &'static str,
     pub slippage_bps: f64,
     pub close_at_end: bool,
     pub max_participation_pct: Option<f64>,
@@ -303,7 +308,7 @@ impl ExecCtx<'_> {
         let sched = self
             .cfg
             .cost_schedule
-            .unwrap_or_else(|| schedule_for_ts(ts));
+            .unwrap_or_else(|| schedule_for(self.cfg.market, ts));
         (
             sched,
             apply_overrides(&sched.config, &self.cfg.cost_overrides),
@@ -593,7 +598,7 @@ pub fn run(bars: &[Bar], strategy: &mut dyn Strategy, cfg: &BacktestConfig) -> B
     }
     if cfg.cost_schedule.is_none() {
         if let Some(first) = bars.first() {
-            let earliest = &COST_SCHEDULES[0];
+            let earliest = earliest_schedule(cfg.market);
             if first.ts < earliest.effective_from_ts {
                 warnings.push(format!(
                     "bars start before the earliest cost schedule ({} effective {}); earlier rates are not modelled and the earliest schedule was applied",
@@ -604,11 +609,25 @@ pub fn run(bars: &[Bar], strategy: &mut dyn Strategy, cfg: &BacktestConfig) -> B
     }
 
     // ---- Assumptions ----
+    let (fee_assumption, not_modelled_assumption) = match cfg.market {
+        CostMarket::EquityFno => (
+            "fees follow effective-dated NSE F&O schedules selected by fill timestamp unless a schedule is pinned",
+            "STT on exercised options, IPFT charges and broker-specific brokerage slabs are not modelled",
+        ),
+        CostMarket::McxNonAgri => (
+            "fees follow effective-dated MCX commodity schedules (non-agri: CTT on sell legs, MCX transaction charges on both sides, SEBI fee Rs 10 per crore) selected by fill timestamp unless a schedule is pinned",
+            "CTT on exercised options, NSE Commodities rates, physical delivery and broker-specific brokerage slabs are not modelled",
+        ),
+        CostMarket::McxAgri => (
+            "fees follow effective-dated MCX commodity schedules (agri: CTT exempt, MCX transaction charges on both sides, SEBI fee Rs 1 per crore) selected by fill timestamp unless a schedule is pinned",
+            "agri options are assumed CTT-exempt like agri futures; NSE Commodities rates, physical delivery, state agri cesses and broker-specific brokerage slabs are not modelled",
+        ),
+    };
     let mut assumptions: Vec<String> = vec![
         "signals are evaluated at bar close and orders execute at the next bar open with adverse slippage".to_string(),
         "single long position only: fully cash funded, with no leverage, margin or short selling".to_string(),
-        "fees follow effective-dated NSE F&O schedules selected by fill timestamp unless a schedule is pinned".to_string(),
-        "STT on exercised options, IPFT charges and broker-specific brokerage slabs are not modelled".to_string(),
+        fee_assumption.to_string(),
+        not_modelled_assumption.to_string(),
     ];
     match cfg.cost_schedule {
         Some(s) => assumptions.push(format!(
@@ -684,6 +703,7 @@ pub fn run(bars: &[Bar], strategy: &mut dyn Strategy, cfg: &BacktestConfig) -> B
             Segment::Options => "options",
             Segment::Futures => "futures",
         },
+        market: cfg.market.as_str(),
         slippage_bps: cfg.slippage_bps,
         close_at_end: cfg.close_at_end,
         max_participation_pct: cfg.max_participation_pct,
@@ -894,7 +914,95 @@ mod tests {
         assert_eq!(rep.execution.cost_schedules_used, vec!["nse-fno-2023-04"]);
         assert_eq!(rep.execution.fills, 2);
         assert_eq!(rep.execution.segment, "options");
+        assert_eq!(rep.execution.market, "equity_fno");
         assert!(rep.contract.is_none());
+    }
+
+    #[test]
+    fn mcx_market_prices_ctt_and_agri_exemption() {
+        // 2026-04-27 IST session bars; buy_and_hold-style 10 units.
+        let ts: Vec<i64> = (0..4).map(|i| 1_777_261_500 + i * 900).collect();
+        let bars = ts_bars(&ts, &[6_000.0, 6_000.0, 6_050.0, 6_100.0], 100_000.0);
+
+        let mut cfg = BacktestConfig::default();
+        cfg.segment = Segment::Futures;
+        cfg.market = CostMarket::McxNonAgri;
+        let rep = run(&bars, &mut BuyOnce, &cfg);
+        let t = &rep.trades[0];
+        // Entry at bar1 open 6,000 (turnover 60,000); exit at bar3 close 6,100 (61,000).
+        assert!((t.entry_price - 6_000.0).abs() < 1e-9 && (t.exit_price - 6_100.0).abs() < 1e-9);
+        // Buy: 20 + txn 1.26 + stamp 1.20 + SEBI 0.06 + GST 3.8376 = 26.3576.
+        assert!(
+            (t.entry_cost - 26.3576).abs() < 1e-6,
+            "entry {}",
+            t.entry_cost
+        );
+        // Sell: 20 + CTT 6.10 + txn 1.281 + SEBI 0.061 + GST 3.84156 = 31.28356.
+        assert!(
+            (t.exit_cost - 31.28356).abs() < 1e-6,
+            "exit {}",
+            t.exit_cost
+        );
+        assert!((rep.cost_breakdown.stt - 6.1).abs() < 1e-6);
+        assert!((rep.cost_breakdown.exchange_txn - 2.541).abs() < 1e-6);
+        assert!(
+            (rep.total_costs - 57.64116).abs() < 1e-6,
+            "costs {}",
+            rep.total_costs
+        );
+        assert_eq!(rep.execution.market, "mcx_non_agri");
+        assert_eq!(rep.execution.segment, "futures");
+        assert_eq!(rep.execution.cost_schedules_used, vec!["mcx-com-2026-04"]);
+        assert!(
+            rep.warnings.is_empty(),
+            "no early-schedule warning: {:?}",
+            rep.warnings
+        );
+        assert!(rep
+            .assumptions
+            .iter()
+            .any(|a| a.contains("MCX commodity schedules (non-agri")));
+
+        // Agri: CTT exempt and SEBI fee at ₹1 per crore.
+        cfg.market = CostMarket::McxAgri;
+        let rep_agri = run(&bars, &mut BuyOnce, &cfg);
+        assert_eq!(rep_agri.cost_breakdown.stt, 0.0);
+        assert_eq!(rep_agri.execution.market, "mcx_agri");
+        assert_eq!(
+            rep_agri.execution.cost_schedules_used,
+            vec!["mcx-com-agri-2026-04"]
+        );
+        // Buy: 20 + 1.26 + 1.20 + 0.006 + GST 3.82788 = 26.29388.
+        // Sell: 20 + 1.281 + 0.0061 + GST 3.831678 = 25.118778.
+        assert!(
+            (rep_agri.total_costs - 51.412658).abs() < 1e-6,
+            "agri costs {}",
+            rep_agri.total_costs
+        );
+        assert!(rep_agri
+            .assumptions
+            .iter()
+            .any(|a| a.contains("agri: CTT exempt")));
+    }
+
+    #[test]
+    fn mcx_bars_before_earliest_schedule_warn_and_use_earliest_mcx() {
+        let bars = bars_from_closes(&[100.0, 100.0, 100.0], true);
+        let mut cfg = BacktestConfig::default();
+        cfg.segment = Segment::Futures;
+        cfg.market = CostMarket::McxAgri;
+        let rep = run(&bars, &mut BuyOnce, &cfg);
+        assert_eq!(
+            rep.execution.cost_schedules_used,
+            vec!["mcx-com-agri-2026-04"]
+        );
+        assert!(
+            rep.warnings
+                .iter()
+                .any(|w| w.contains("mcx-com-agri-2026-04") && w.contains("earliest cost schedule")),
+            "warnings: {:?}",
+            rep.warnings
+        );
     }
 
     #[test]

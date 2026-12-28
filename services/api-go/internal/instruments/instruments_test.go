@@ -11,8 +11,8 @@ import (
 
 func TestSeedRegistryIsValid(t *testing.T) {
 	all := Builtins()
-	if len(all) != 20 {
-		t.Fatalf("seed count = %d, want 20", len(all))
+	if len(all) != 30 {
+		t.Fatalf("seed count = %d, want 30", len(all))
 	}
 	seen := map[string]bool{}
 	for _, in := range all {
@@ -26,7 +26,7 @@ func TestSeedRegistryIsValid(t *testing.T) {
 		if in.Currency != CurrencyINR || in.Status != StatusActive {
 			t.Fatalf("%s: currency/status = %q/%q", in.Symbol, in.Currency, in.Status)
 		}
-		if in.Exchange != ExchangeNSE && in.Exchange != ExchangeBSE {
+		if in.Exchange != ExchangeNSE && in.Exchange != ExchangeBSE && in.Exchange != ExchangeMCX {
 			t.Fatalf("%s: exchange %q", in.Symbol, in.Exchange)
 		}
 		if in.LotSize <= 0 || in.TickSize <= 0 {
@@ -47,6 +47,11 @@ func TestSeedRegistryIsValid(t *testing.T) {
 		if in.Type == TypeIndex && in.ISIN != "" {
 			t.Fatalf("%s: index must not carry an ISIN", in.Symbol)
 		}
+		if in.Type == TypeCommodity {
+			if in.Exchange != ExchangeMCX || in.Segment != SegmentCommodity || in.ISIN != "" {
+				t.Fatalf("%s: commodity exchange/segment/isin = %q/%q/%q", in.Symbol, in.Exchange, in.Segment, in.ISIN)
+			}
+		}
 	}
 	// Spot-check published index lot sizes.
 	wantLots := map[string]int{
@@ -60,6 +65,34 @@ func TestSeedRegistryIsValid(t *testing.T) {
 		}
 		if b.LotSize != lot || b.TickSize != defaultDerivTick || b.Segment != SegmentIndex {
 			t.Fatalf("%s: lot=%d tick=%v segment=%q", sym, b.LotSize, b.TickSize, b.Segment)
+		}
+	}
+	// Spot-check seeded MCX commodity contracts (lot size in price-quote units).
+	wantCommodities := map[string]struct {
+		lot  int
+		tick float64
+	}{
+		"CRUDEOIL":   {100, 1},
+		"CRUDEOILM":  {10, 1},
+		"GOLD":       {100, 1},
+		"GOLDM":      {10, 1},
+		"SILVER":     {30, 1},
+		"SILVERM":    {5, 1},
+		"NATURALGAS": {1250, 0.1},
+		"NATGASMINI": {250, 0.1},
+		"COPPER":     {2500, defaultDerivTick},
+		"ZINC":       {5000, defaultDerivTick},
+	}
+	for sym, want := range wantCommodities {
+		b, ok := builtinBySymbol[sym]
+		if !ok {
+			t.Fatalf("missing seed commodity %s", sym)
+		}
+		if b.Exchange != ExchangeMCX || b.Type != TypeCommodity || b.Segment != SegmentCommodity {
+			t.Fatalf("%s: exchange/type/segment = %q/%q/%q", sym, b.Exchange, b.Type, b.Segment)
+		}
+		if b.LotSize != want.lot || b.TickSize != want.tick {
+			t.Fatalf("%s: lot=%d tick=%v (want %d/%v)", sym, b.LotSize, b.TickSize, want.lot, want.tick)
 		}
 	}
 }
@@ -103,6 +136,14 @@ func TestNormalizeValidCasesAndDefaults(t *testing.T) {
 	if opt.OptionType != "CE" || opt.Segment != SegmentOptions {
 		t.Fatalf("option normalized: %+v", opt)
 	}
+
+	com := Instrument{Symbol: "crudeoil-fut", Name: "Crude Oil Futures", Exchange: "mcx", Type: "commodity", LotSize: 100, TickSize: 1}
+	if err := Normalize(&com); err != nil {
+		t.Fatalf("commodity: %v", err)
+	}
+	if com.Symbol != "CRUDEOIL-FUT" || com.Exchange != "MCX" || com.Segment != SegmentCommodity || com.TickSize != 1 {
+		t.Fatalf("commodity normalized: %+v", com)
+	}
 }
 
 func TestNormalizeRejectsInvalid(t *testing.T) {
@@ -118,6 +159,9 @@ func TestNormalizeRejectsInvalid(t *testing.T) {
 	equity := func() Instrument {
 		return Instrument{Symbol: "XYZ", Name: "Xyz Ltd", Exchange: "NSE", Type: "equity", ISIN: "INE002A01018"}
 	}
+	commodity := func() Instrument {
+		return Instrument{Symbol: "CRUDEOIL-FUT", Name: "Crude Oil Futures", Exchange: "MCX", Type: "commodity", LotSize: 100}
+	}
 	cases := []struct {
 		name   string
 		mutate func(*Instrument)
@@ -127,8 +171,8 @@ func TestNormalizeRejectsInvalid(t *testing.T) {
 		{"bad symbol", func(i *Instrument) { i.Symbol = "../evil" }, "invalid symbol"},
 		{"empty name", func(i *Instrument) { i.Name = "  " }, "name is required"},
 		{"long name", func(i *Instrument) { i.Name = strings.Repeat("x", 121) }, "name is too long"},
-		{"bad exchange", func(i *Instrument) { i.Exchange = "MCX" }, "exchange must be NSE or BSE"},
-		{"bad type", func(i *Instrument) { i.Type = "etf" }, "type must be index, equity, future or option"},
+		{"bad exchange", func(i *Instrument) { i.Exchange = "NYSE" }, "exchange must be NSE, BSE or MCX"},
+		{"bad type", func(i *Instrument) { i.Type = "etf" }, "type must be index, equity, future, option or commodity"},
 		{"bad currency", func(i *Instrument) { i.Currency = "USD" }, "currency must be INR"},
 		{"bad status", func(i *Instrument) { i.Status = "paused" }, "status must be active or inactive"},
 		{"future no underlying", func(i *Instrument) { i.Underlying = "" }, "underlying is required for futures"},
@@ -174,6 +218,15 @@ func TestNormalizeRejectsInvalid(t *testing.T) {
 		{"option no lot", option, func(i *Instrument) { i.LotSize = 0 }, "lot_size must be > 0 for options"},
 		{"option no underlying", option, func(i *Instrument) { i.Underlying = "" }, "underlying is required for options"},
 		{"option isin", option, func(i *Instrument) { i.ISIN = "INE002A01018" }, "isin is only valid for equities"},
+		{"commodity on nse", commodity, func(i *Instrument) { i.Exchange = "NSE" }, "commodity instruments must be listed on MCX"},
+		{"commodity on bse", commodity, func(i *Instrument) { i.Exchange = "BSE" }, "commodity instruments must be listed on MCX"},
+		{"index on mcx", index, func(i *Instrument) { i.Exchange = "MCX" }, "must be listed on NSE or BSE"},
+		{"equity on mcx", equity, func(i *Instrument) { i.Exchange = "MCX" }, "must be listed on NSE or BSE"},
+		{"commodity underlying", commodity, func(i *Instrument) { i.Underlying = "CRUDEOIL" }, "only valid for future and option"},
+		{"commodity isin", commodity, func(i *Instrument) { i.ISIN = "INE002A01018" }, "isin is only valid for equities"},
+		{"commodity expiry", commodity, func(i *Instrument) { i.Expiry = "2026-12-31" }, "only valid for derivative"},
+		{"commodity strike", commodity, func(i *Instrument) { i.Strike = 100 }, "only valid for derivative"},
+		{"commodity no lot", commodity, func(i *Instrument) { i.LotSize = 0 }, "lot_size must be > 0 for commodity"},
 	}
 	for _, tc := range typeCheck {
 		in := tc.base()
@@ -192,7 +245,7 @@ func TestStoreCRUDAndBuiltinProtection(t *testing.T) {
 	s.now = func() time.Time { return t1 }
 
 	list, err := s.List()
-	if err != nil || len(list) != 20 {
+	if err != nil || len(list) != 30 {
 		t.Fatalf("list seed: %d %v", len(list), err)
 	}
 	for i := 1; i < len(list); i++ {
@@ -211,6 +264,13 @@ func TestStoreCRUDAndBuiltinProtection(t *testing.T) {
 	got, err := s.Get("nifty")
 	if err != nil || got.Symbol != "NIFTY" || got.LotSize != 65 || !got.Builtin {
 		t.Fatalf("get builtin: %+v %v", got, err)
+	}
+	gold, err := s.Get("gold")
+	if err != nil || gold.Exchange != ExchangeMCX || gold.Type != TypeCommodity || gold.LotSize != 100 || gold.TickSize != 1 || !gold.Builtin {
+		t.Fatalf("get builtin commodity: %+v %v", gold, err)
+	}
+	if _, _, err := s.Upsert(Instrument{Symbol: "GOLD", Name: "Spoof", Exchange: "MCX", Type: "commodity", LotSize: 1}); !errors.Is(err, ErrBuiltin) {
+		t.Fatalf("upsert builtin commodity: %v, want ErrBuiltin", err)
 	}
 
 	// Create custom future; spoofed store-managed fields are ignored.
@@ -250,7 +310,7 @@ func TestStoreCRUDAndBuiltinProtection(t *testing.T) {
 	}
 
 	list, err = s.List()
-	if err != nil || len(list) != 21 {
+	if err != nil || len(list) != 31 {
 		t.Fatalf("list with custom: %d %v", len(list), err)
 	}
 
