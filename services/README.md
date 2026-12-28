@@ -19,7 +19,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs 
 | Rust engine | `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked --all-targets` |
 | Go API | `gofmt -l .`, `go vet ./...`, `go test -race ./...` |
 | Web SPA | `npx tsc --noEmit`, `npm test` (vitest, `src/**/*.test.{ts,tsx}`), `npm run build` |
-| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
+| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit, optional broker charge columns and net P&L comparison against modelled costs) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
 
 Run the smoke test locally from the repo root with `bash scripts/smoke-backtest-v2.sh` (uses port `18100`; override with `SMOKE_PORT`).
 
@@ -224,10 +224,10 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `POST /api/v1/ingestions` | Run a licensed dataset delivery (`multipart/form-data`): a `manifest` part (or plain field) plus one `files` part per manifest file (matched by manifest path or unique basename); optional `?dry_run=true\|1\|yes` plans without writing bars or a receipt. Strict manifest (version 1; `source`, `licence`, `entitlement`, `as_of`, `exchange` NSE\|BSE\|MCX, `format` `nse-udiff-eod`\|`column-map`\|`bar-csv`, optional MCX `commodity_class`, `filters`, `remap`, `files`). EOD rows are stamped at the market's session close on their IST date; weekends/holidays, bad prices/volumes and conflicting duplicates reject the whole delivery (all-or-nothing, no partial writes). Returns the report (`rows_read/accepted/filtered/skipped/duplicate`, `inserted`, `updated`, `unchanged`, per-symbol `meta`, `receipt_id` on apply); `400` manifest/validation/upload error · `413` upload cap (65 MiB total, 32 MiB/file, 64 files) · `500` store failure; audited as `dataset_ingest_planned` / `dataset_ingested` |
 | `GET /api/v1/ingestions` | List ingestion receipt summaries, newest first → `{"ingestions":[...]}` |
 | `GET /api/v1/ingestions/{id}` | One full receipt (manifest + report + actor + `ingested_at`) → receipt JSON; `400` invalid id · `404` not found |
-| `POST /api/v1/tradebooks` | Import a broker tradebook CSV (raw `text/csv` body; optional `?source=` and `?file_name=` provenance labels). The header is matched against common Indian broker export aliases (`symbol`/`tradingsymbol`/`instrument`, `side`/`trade_type`/`transaction_type`, `qty`/`quantity`/`filled_quantity`, `price`/`trade_price`/`avg_price`, `timestamp`/`order_execution_time`/`trade_time`/`date`, optional `order_id`, `trade_id`, `exchange`); sides accept buy/b/long and sell/s/short; timestamps accept epoch s/ms/µs, RFC3339 and naive IST forms. All-or-nothing validation (1-based line numbers); identical repeated `trade_id` rows are dropped (`duplicates`), conflicting repeats and multiple timestamp columns reject the file; rows without `trade_id` are never de-duplicated. Returns the stored import (counts, first/last ts, sorted `symbols`, normalized `fills`); `400` invalid CSV · `413` body over 16 MiB · `500` store failure; audited as `tradebook_imported` |
-| `GET /api/v1/tradebooks` | List tradebook import summaries (no fills), newest first → `{"imports":[...]}` |
-| `GET /api/v1/tradebooks/{id}` | One stored import with its normalized fills → import JSON; `400` invalid id · `404` not found |
-| `POST /api/v1/reconcile` | Reconcile a saved backtest run against a stored tradebook: body `{"run_id","import_id"}` → `reconcile-v1` report. Fills for the run's symbol are netted flat-to-flat in timestamp order (quantity-weighted entry/exit prices, long/short, flip and open-position handling) and paired chronologically with the run's trades; reports per-pair `entry_diff`, `exit_diff`, `*_diff_bps` (diff / expected price × 10,000), `qty_diff`, `gross_diff`, `entry_ts_diff`, `exit_ts_diff`, quantity-weighted average diff bps, expected/actual/matched/total gross figures, unmatched trades/trips, `open_qty`, `warnings` and `assumptions`; `400` bad body / run without report or symbol · `404` run or import not found · `500`; audited as `fills_reconciled` |
+| `POST /api/v1/tradebooks` | Import a broker tradebook CSV (raw `text/csv` body; optional `?source=` and `?file_name=` provenance labels). The header is matched against common Indian broker export aliases (`symbol`/`tradingsymbol`/`instrument`, `side`/`trade_type`/`transaction_type`, `qty`/`quantity`/`filled_quantity`, `price`/`trade_price`/`avg_price`, `timestamp`/`order_execution_time`/`trade_time`/`date`, optional `order_id`, `trade_id`, `exchange`, and optional charge columns: `brokerage`, `stt`/`ctt`, `exchange_charges`/`exchange_txn`, `stamp_duty`, `sebi_fee`, `gst`, `total_charges`/`charges`/`taxes_and_charges` — a total column wins, else the total is the sum of the components); sides accept buy/b/long and sell/s/short; timestamps accept epoch s/ms/µs, RFC3339 and naive IST forms. All-or-nothing validation (1-based line numbers); identical repeated `trade_id` rows are dropped (`duplicates`), conflicting repeats and multiple timestamp columns reject the file; rows without `trade_id` are never de-duplicated; negative or non-numeric charges reject the row. Returns the stored import (counts, first/last ts, sorted `symbols`, per-fill `charges`, `charges_included`, `total_charges`, normalized `fills`); `400` invalid CSV · `413` body over 16 MiB · `500` store failure; audited as `tradebook_imported` |
+| `GET /api/v1/tradebooks` | List tradebook import summaries (no fills; includes `charges_included`/`total_charges`), newest first → `{"imports":[...]}` |
+| `GET /api/v1/tradebooks/{id}` | One stored import with its normalized fills (and per-fill charges when present) → import JSON; `400` invalid id · `404` not found |
+| `POST /api/v1/reconcile` | Reconcile a saved backtest run against a stored tradebook: body `{"run_id","import_id"}` → `reconcile-v2` report. Fills for the run's symbol are netted flat-to-flat in timestamp order (quantity-weighted entry/exit prices, long/short, flip and open-position handling) and paired chronologically with the run's trades; reports per-pair `entry_diff`, `exit_diff`, `*_diff_bps` (diff / expected price × 10,000), `qty_diff`, `gross_diff`, `actual_charges`, `actual_net_pnl`, `costs_diff`, `net_diff`, `entry_ts_diff`, `exit_ts_diff`, quantity-weighted average diff bps, expected/actual/matched/total gross, cost and net figures, unmatched trades/trips, `open_qty`, `charges_included`, `fills_with_charges`, `actual_fill_charges`, `actual_charge_breakdown`, `run_cost_breakdown`, `total_charges_diff`, `warnings` and `assumptions`; `400` bad body / run without report or symbol · `404` run or import not found · `500`; audited as `fills_reconciled` |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
 rewrite on merge) with `DATA_DIR/bars/<symbol>.meta.json` (dataset provenance, atomically
@@ -339,6 +339,14 @@ Broker tradebook import and fill reconciliation (`internal/fills`, Evidence Loop
   `trade_date`, `date`, `time`; several timestamp columns are rejected — keep one combined
   column); optional `order_id`, `trade_id` and `exchange` (`exch`), unknown columns are
   ignored.
+- Optional broker charges: `brokerage`, `stt` (`ctt`, `stt_ctt`), `exchange_charges`
+  (`exchange_txn`, `txn_charges`, `transaction_charges`), `stamp_duty` (`stamp`),
+  `sebi_fee` (`sebi`), `gst` (`igst`) and a total (`total_charges`, `charges`,
+  `total_taxes_and_charges`, `taxes_and_charges`, `total_costs`). Blank cells (`-`, `na`)
+  are treated as absent, negative or non-numeric values reject the row. When a total cell
+  is filled it is authoritative; otherwise the total is the sum of the components. A row
+  with no charge cell carries no `charges` object; imports record `charges_included` and
+  `total_charges`.
 - Values: symbols are upper-cased and cleaned against `^[A-Z0-9][A-Z0-9._&-]{0,47}$`
   (looser than the bar-store rule so broker symbols like `M&M-L` parse); sides accept
   buy/b/long and sell/s/short; quantity and price must be positive finite numbers;
@@ -360,23 +368,34 @@ Broker tradebook import and fill reconciliation (`internal/fills`, Evidence Loop
   fills that built and closed the position; same-side fills add to the open position, an
   opposite fill that exceeds it closes the position and flips the remainder into a new one
   at the same timestamp and price. A position still open at the end of the fills is not a
-  round trip: its quantity is returned as `open_qty` with a warning.
-- Reconciliation (`POST /api/v1/reconcile`, `reconcile-v1`): only fills for the run's
+  round trip: its quantity is returned as `open_qty` with a warning. Fill charges are
+  allocated pro-rata by quantity (a fill split across round trips by a flip or partial
+  exit splits its charges the same way); `net_pnl = gross_pnl − charges`, and charges on
+  fills left in an open position are excluded.
+- Reconciliation (`POST /api/v1/reconcile`, `reconcile-v2`): only fills for the run's
   symbol are used (other symbols are counted in `other_symbol_fills` / `other_symbols` with
   a warning); actual round trips are paired with the run's expected trades in chronological
   order by index, so the first `min(expected, actual)` trades pair and the rest are
   reported as `unmatched_expected_trades` / `unmatched_actual_trips`. Diffs are actual
   minus expected (positive entry diff = higher buy price, positive exit diff = higher sell
   price); bps = diff / expected price × 10,000; averages are quantity-weighted over matched
-  pairs by expected qty (actual qty fallback). P&L comparison is gross only — broker
-  charges are not on the actual side, so `net_pnl` is not compared. Totals cover all
-  expected vs all actual trades (matched totals are also reported separately). The report
-  carries `warnings` (other-symbol fills ignored, no fills for symbol, run has no trades,
-  open position, unmatched counts) and the five `assumptions` strings verbatim. Audited as
-  `fills_reconciled` (subject run id, detail with import id, symbol, counts and gross
-  diff). Note: the "backtest expects trades on the same side/order as the broker
-  fills" pairing is positional — a skipped trade shifts every later pair, which surfaces
-  as large `entry_ts_diff` values and unmatched counts.
+  pairs by expected qty (actual qty fallback). `costs_diff` = actual charges − expected
+  costs and `net_diff` = actual net P&L − expected net P&L per pair; totals cover all
+  expected vs all actual trades and costs/net (matched totals are also reported
+  separately). `total_charges_diff` = actual fill charges over all symbol fills − total
+  modelled costs over all run trades; `actual_charge_breakdown` sums the six charge
+  components over the symbol fills and `run_cost_breakdown` echoes the run's modelled
+  breakdown. When the import has no charges for the symbol, `charges_included` is false,
+  actual charges are zero (not a zero-cost result), the breakdowns are omitted and a
+  warning states that the net comparison is unavailable; partial charges warn that missing
+  fills are treated as zero; unmatched trades or open positions warn that the charge
+  comparison scope covers all fills and trades. The report carries `warnings` (other-symbol
+  fills ignored, no fills for symbol, run has no trades, open position, unmatched counts,
+  charge availability/scope) and nine `assumptions` strings verbatim. Audited as
+  `fills_reconciled` (subject run id, detail with import id, symbol, counts, gross diff,
+  whether charges were included and net diff). Note: the "backtest expects trades on the
+  same side/order as the broker fills" pairing is positional — a skipped trade shifts
+  every later pair, which surfaces as large `entry_ts_diff` values and unmatched counts.
 
 Regime attribution and review (`internal/attribution`, `attribution-v1`):
 
@@ -662,18 +681,21 @@ curl -s http://localhost:8080/api/v1/ingestions/ing-20260428T123500Z-1a2b3c4d
 # (cd services/api-go && go run ./cmd/ingest -manifest manifest.json -dry-run)
 
 # 12) import a broker tradebook CSV and reconcile it against a saved run
-# tradebook.csv: symbol,trade_type,quantity,price,trade_id,order_id,order_execution_time,exchange
-#   RELIANCE,buy,10,985.50,T1,O1,2026-04-27 10:15:00,NSE
-#   RELIANCE,sell,10,990.25,T2,O2,2026-04-27 13:45:00,NSE
+# tradebook.csv: symbol,trade_type,quantity,price,trade_id,order_id,order_execution_time,exchange[,brokerage,stt,exchange_charges,stamp_duty,sebi_fee,gst,total_charges]
+#   RELIANCE,buy,10,985.50,T1,O1,2026-04-27 10:15:00,NSE[,5,0,2,1,0.1,1.26,9.36]
+#   RELIANCE,sell,10,990.25,T2,O2,2026-04-27 13:45:00,NSE[,5,6.9,2,0,0.1,1.26,15.26]
 curl -s -X POST 'http://localhost:8080/api/v1/tradebooks?source=zerodha&file_name=tradebook.csv' \
   -H 'Content-Type: text/csv' --data-binary @tradebook.csv
-# {"import_id":"tb-20260427T160000Z-1a2b3c4d","rows":2,"accepted":2,"duplicates":0,"symbols":["RELIANCE"],"fills":[...]}
+# {"import_id":"tb-20260427T160000Z-1a2b3c4d","rows":2,"accepted":2,"duplicates":0,"symbols":["RELIANCE"],
+#  "charges_included":true,"total_charges":24.62,"fills":[...]}
 curl -s http://localhost:8080/api/v1/tradebooks
 curl -s http://localhost:8080/api/v1/tradebooks/tb-20260427T160000Z-1a2b3c4d
 curl -s -X POST http://localhost:8080/api/v1/reconcile -H 'Content-Type: application/json' \
   -d '{"run_id":"<saved run id>","import_id":"tb-20260427T160000Z-1a2b3c4d"}'
-# {"version":"reconcile-v1","symbol":"RELIANCE","expected_trades":1,"actual_trades":1,"matched":1,
-#  "pairs":[{"entry_diff":1,"exit_diff":-0.25,"entry_diff_bps":...,"gross_diff":...,...}],"warnings":[...],"assumptions":[...]}
+# {"version":"reconcile-v2","symbol":"RELIANCE","expected_trades":1,"actual_trades":1,"matched":1,
+#  "charges_included":true,"pairs":[{"entry_diff":1,"exit_diff":-0.25,"entry_diff_bps":...,"gross_diff":...,
+#  "actual_charges":24.62,"actual_net_pnl":...,"costs_diff":...,"net_diff":...}],"actual_charge_breakdown":{...},
+#  "run_cost_breakdown":{...},"total_charges_diff":...,"total_net_diff":...,"warnings":[...],"assumptions":[...]}
 
 # 13) regime attribution and review for a saved symbol-based run (re-runs the classifier
 #     on the stored bars; each trade uses the regime point strictly before its entry)
@@ -712,7 +734,7 @@ the equity curve is a hand-rolled SVG component.
 | Journal | Paper trade journal over `/api/v1/journal`: create/edit form (symbol, side, status, segment, strategy, confidence, entry/stop/target/qty, auto-preview 1R risk, exit + review when closed, tags, thesis/risk plan/review) and entry cards with derived realized P&L and R-multiple, plus a summary strip (open/planned/closed counts, closed win rate, total realized, avg R) |
 | Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import` with optional provenance fields (source, dataset, licence, entitlement, as-of), auto-fills the symbol from the filename, confirms `inserted / updated` counts + source/licence/fingerprint; lists stored symbols with bar counts, IST range, source, licence/entitlement, as-of and imported-at (row tooltip shows the full SHA-256 fingerprint) |
 | Ingestion | Licensed dataset delivery over `/api/v1/ingestions`: pick a manifest JSON + the dataset files, Dry run (plans without writing) or Apply (multipart `POST`, all-or-nothing, rolls back on failure) → report card with provenance, resolved market/format, EOD session-close stamp, row counts (read / accepted / filtered / skipped / duplicates / inserted / updated / unchanged), warnings and a per-symbol table (rows, deltas, total bars, IST range, fingerprint); the receipts panel lists every applied delivery and opens the full stored receipt. Applying refreshes stored symbols and receipt list |
-| Reconcile | Broker tradebook import + fill reconciliation over `/api/v1/tradebooks` and `/api/v1/reconcile`: upload a broker CSV (optional source label) → stored as an immutable import shown with row/accepted/duplicate counts, symbol chips, fill range and a normalized fills table (first 200 fills); the stored-tradebooks list loads any import; pick a saved run with a symbol and an import → `reconcile-v1` report with match stats, quantity-weighted avg entry/exit diff bps, gross diff (matched and total), a matched-pairs table (expected vs actual entry/exit, Δ bps, qty/gross/timestamp diffs), unmatched expected trades and actual round trips, open qty, warnings and assumptions |
+| Reconcile | Broker tradebook import + fill reconciliation over `/api/v1/tradebooks` and `/api/v1/reconcile`: upload a broker CSV (optional source label, optional broker charge columns) → stored as an immutable import shown with row/accepted/duplicate counts, charges total and per-fill charges when present, symbol chips, fill range and a normalized fills table (first 200 fills); the stored-tradebooks list loads any import; pick a saved run with a symbol and an import → `reconcile-v2` report with match stats, quantity-weighted avg entry/exit diff bps, gross diff (matched and total), net diff (matched) and total charges diff, a matched-pairs table (expected vs actual entry/exit, Δ bps, qty/gross/timestamp diffs, plus costs Δ and net Δ when charges are included), unmatched expected trades and actual round trips (with charges and net when included), open qty, a charges & net P&L section (fills with charges, expected costs, actual charges, net totals, component comparison table brokerage/STT-CTT/exchange/stamp/SEBI/GST/total with modelled vs actual vs Δ), warnings and assumptions; charge-free imports state that the net comparison is unavailable |
 | Attribution | Regime attribution and review over `/api/v1/backtests/{id}/attribution`: pick a saved run with a symbol → `attribution-v1` report with an overall sample-tier badge, stat cards (trades/attributed, win rate + Wilson 95% CI, wins/losses/break-even, net P&L + mean CI, modelled costs, regime as-of IST), the current regime vector chips, warnings, per-dimension bucket tables (trend, volatility, participation, event proximity: trades, share of attributed, win rate + 95% CI, avg/net P&L + mean CI, sample tier badge), the trade-by-trade attribution table (entry vs regime point IST, four states, net P&L, outcome; unattributed rows shown as unknown), and an evidence card with thresholds, confidence level, bars, regime version, dataset provenance, inputs fingerprint, assumptions and limitations |
 | Quality | Bar data health over `/api/v1/quality/bars`: per-symbol summary table (bars, cadence, intraday gaps + missing slots, missing sessions, flat bars, outliers, staleness, overall status) and an Inspect view with the full check list, gap/outlier tables, missing-session dates and assumptions |
 | Instruments | Instrument master over `/api/v1/instruments`: searchable/filterable table (seed + custom; exchange NSE/BSE/MCX, types index/equity/future/option/commodity), built-in/custom badges, detail card with aliases, and an add/edit custom instrument form (index/equity/future/option/commodity with type-specific fields; built-ins return `409`; MCX commodity lot size in quote units). Also hosts the session calendar panel: exchange NSE/BSE/MCX + MCX category (non-agri/agri), check any date (session/holiday/weekend, hours, prev/next session) and list sessions for a date range with skipped-holiday chips |

@@ -194,3 +194,109 @@ func TestImportStoreFailureOnBlockedDirectory(t *testing.T) {
 		t.Fatalf("error = %v, want ErrStore", err)
 	}
 }
+
+func TestParseChargeColumns(t *testing.T) {
+	valid := "symbol,side,qty,price,time,brokerage,stt,exchange charges,stamp duty,sebi fee,gst,total charges\n" +
+		"RELIANCE,buy,10,100,2026-04-27 09:15,5,0,2,1,0.1,1.26,9.36\n" +
+		"RELIANCE,sell,10,105,2026-04-27 15:15,5,7,2,0,0.1,1.26,\n" +
+		"TCS,buy,1,50,2026-04-27 09:15,,,,,,,\n"
+	got, _, _, err := parseTradebook(strings.NewReader(valid))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("fills = %d, want 3", len(got))
+	}
+	want0 := &ChargeBreakdown{Brokerage: 5, ExchangeTxn: 2, StampDuty: 1, SEBIFee: 0.1, GST: 1.26, Total: 9.36}
+	if got[0].Charges == nil || *got[0].Charges != *want0 {
+		t.Fatalf("row 0 charges = %+v, want %+v", got[0].Charges, want0)
+	}
+	// Blank total falls back to the component sum.
+	want1 := &ChargeBreakdown{Brokerage: 5, STT: 7, ExchangeTxn: 2, SEBIFee: 0.1, GST: 1.26, Total: 15.36}
+	if got[1].Charges == nil || *got[1].Charges != *want1 {
+		t.Fatalf("row 1 charges = %+v, want %+v", got[1].Charges, want1)
+	}
+	if got[2].Charges != nil {
+		t.Fatalf("row 2 charges = %+v, want nil for blank cells", got[2].Charges)
+	}
+
+	// Total-only columns are accepted as-is, components stay zero.
+	totalOnly := "symbol,side,qty,price,time,charges\nX,buy,1,10,2026-04-27 09:15,4.5\n"
+	got, _, _, err = parseTradebook(strings.NewReader(totalOnly))
+	if err != nil {
+		t.Fatalf("parse total-only: %v", err)
+	}
+	if got[0].Charges == nil || got[0].Charges.Total != 4.5 || got[0].Charges.Brokerage != 0 {
+		t.Fatalf("total-only charges = %+v", got[0].Charges)
+	}
+
+	// Component-only columns sum into the total.
+	compOnly := "symbol,side,qty,price,time,brokerage,gst\nX,buy,1,10,2026-04-27 09:15,2,0.5\n"
+	got, _, _, err = parseTradebook(strings.NewReader(compOnly))
+	if err != nil {
+		t.Fatalf("parse component-only: %v", err)
+	}
+	if got[0].Charges == nil || got[0].Charges.Total != 2.5 {
+		t.Fatalf("component-only charges = %+v", got[0].Charges)
+	}
+
+	// Negative charges and junk are rejected.
+	for _, bad := range []struct{ csv, want string }{
+		{"symbol,side,qty,price,time,brokerage\nX,buy,1,10,2026-04-27 09:15,-1\n", "invalid brokerage"},
+		{"symbol,side,qty,price,time,total_charges\nX,buy,1,10,2026-04-27 09:15,abc\n", "invalid total charges"},
+	} {
+		if _, _, _, err := parseTradebook(strings.NewReader(bad.csv)); err == nil || !strings.Contains(err.Error(), bad.want) {
+			t.Fatalf("error = %v, want substring %q", err, bad.want)
+		}
+	}
+
+	// Identical duplicate rows with equal charge values de-duplicate.
+	dupCSV := "symbol,side,qty,price,time,trade_id,charges\nX,buy,1,10,2026-04-27 09:15,T1,2\nX,buy,1,10,2026-04-27 09:15,T1,2\n"
+	got, _, dupes, err := parseTradebook(strings.NewReader(dupCSV))
+	if err != nil {
+		t.Fatalf("parse duplicate charges: %v", err)
+	}
+	if len(got) != 1 || dupes != 1 {
+		t.Fatalf("fills=%d dupes=%d, want 1/1", len(got), dupes)
+	}
+}
+
+func TestImportRecordsChargesSummary(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tradebooks")
+	svc := New(dir, "api")
+	svc.now = fixedClock(time.Date(2026, 4, 27, 16, 0, 0, 0, time.UTC))
+
+	withCharges := "symbol,side,qty,price,time,trade_id,brokerage,gst,total_charges\n" +
+		"RELIANCE,buy,10,100,2026-04-27 09:15,T1,5,1.26,9.36\n" +
+		"RELIANCE,sell,10,105,2026-04-27 15:15,T2,5,1.26,15.36\n"
+	imp, err := svc.ImportCSV(strings.NewReader(withCharges), "zerodha", "note.csv")
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if !imp.ChargesIncluded || imp.TotalCharges != 24.72 {
+		t.Fatalf("charges summary = included %t total %v", imp.ChargesIncluded, imp.TotalCharges)
+	}
+	got, err := svc.Import(imp.ImportID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if !got.ChargesIncluded || got.TotalCharges != 24.72 || got.Fills[0].Charges == nil || got.Fills[0].Charges.Total != 9.36 {
+		t.Fatalf("stored charges = %+v", got)
+	}
+	list, err := svc.Imports()
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(list) != 1 || !list[0].ChargesIncluded || list[0].TotalCharges != 24.72 {
+		t.Fatalf("list summary = %+v", list)
+	}
+
+	// Imports without charge columns stay charge-free.
+	plain, err := svc.ImportCSV(strings.NewReader(zerodhaCSV), "", "")
+	if err != nil {
+		t.Fatalf("plain import: %v", err)
+	}
+	if plain.ChargesIncluded || plain.TotalCharges != 0 || plain.Fills[0].Charges != nil {
+		t.Fatalf("plain charges = %+v", plain)
+	}
+}

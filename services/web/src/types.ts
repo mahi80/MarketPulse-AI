@@ -804,6 +804,13 @@ export interface Fill {
   order_id?: string;
   trade_id?: string;
   exchange?: string;
+  /** Actual broker charges for this fill when the tradebook carried charge columns. */
+  charges?: ChargeBreakdown;
+}
+
+/** Actual charges parsed from a tradebook row; Total is authoritative when present. */
+export interface ChargeBreakdown extends CostBreakdown {
+  total: number;
 }
 
 export interface TradebookImportSummary {
@@ -819,6 +826,10 @@ export interface TradebookImportSummary {
   first_ts: number;
   last_ts: number;
   symbols: string[];
+  /** True when at least one parsed fill carried charge columns. */
+  charges_included: boolean;
+  /** Sum of parsed fill charges across the import. */
+  total_charges: number;
 }
 
 export interface TradebookImport extends TradebookImportSummary {
@@ -834,6 +845,10 @@ export interface RoundTrip {
   entry_price: number;
   exit_price: number;
   gross_pnl: number;
+  /** Fill charges allocated to this round trip (pro-rata by quantity when a fill is split). */
+  charges: number;
+  /** gross_pnl minus charges; equals gross_pnl when no charges were imported. */
+  net_pnl: number;
   entry_fills: number;
   exit_fills: number;
 }
@@ -849,6 +864,12 @@ export interface ReconcilePair {
   exit_diff_bps: number;
   qty_diff: number;
   gross_diff: number;
+  /** Actual round-trip allocated charges and net P&L (zero/gross when charges are unavailable). */
+  actual_charges: number;
+  actual_net_pnl: number;
+  /** actual charges minus expected costs, and actual net P&L minus expected net P&L. */
+  costs_diff: number;
+  net_diff: number;
   /** seconds, actual minus expected */
   entry_ts_diff: number;
   exit_ts_diff: number;
@@ -879,6 +900,24 @@ export interface ReconcileReport {
   matched_gross_diff: number;
   avg_entry_diff_bps: number;
   avg_exit_diff_bps: number;
+  /** False when no fill of the reconciled symbol carried charges; net/cost figures are then unavailable, not zero-cost. */
+  charges_included: boolean;
+  fills_with_charges: number;
+  actual_fill_charges: number;
+  actual_charge_breakdown?: ChargeBreakdown;
+  total_expected_costs: number;
+  total_charges_diff: number;
+  run_cost_breakdown?: CostBreakdown;
+  total_expected_net: number;
+  total_actual_charges: number;
+  total_actual_net: number;
+  total_net_diff: number;
+  matched_expected_costs: number;
+  matched_expected_net: number;
+  matched_actual_charges: number;
+  matched_actual_net: number;
+  matched_costs_diff: number;
+  matched_net_diff: number;
   warnings: string[];
   assumptions: string[];
 }
