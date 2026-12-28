@@ -22,11 +22,14 @@ import type {
   QualitySummary,
   RegimeConfig,
   RegimeResponse,
+  ReconcileReport,
   Report,
   Run,
   RunSummary,
   StrategySpec,
   SymbolInfo,
+  TradebookImport,
+  TradebookImportSummary,
   WalkForwardResponse,
   WalkForwardSpec,
 } from "./types";
@@ -221,6 +224,34 @@ export const api = {
 
   getIngestion: (id: string) =>
     request<IngestReceipt>(`/api/v1/ingestions/${encodeURIComponent(id)}`),
+
+  /** Import a broker tradebook CSV (raw text/csv body) with optional provenance labels. */
+  importTradebook: (csv: string, source?: string, fileName?: string) => {
+    const sp = new URLSearchParams();
+    if (source && source.trim()) sp.set("source", source.trim());
+    if (fileName && fileName.trim()) sp.set("file_name", fileName.trim());
+    const qs = sp.toString();
+    return request<TradebookImport>(`/api/v1/tradebooks${qs ? `?${qs}` : ""}`, {
+      method: "POST",
+      headers: { "Content-Type": "text/csv" },
+      body: csv,
+    });
+  },
+
+  listTradebooks: () =>
+    request<{ imports: TradebookImportSummary[] }>("/api/v1/tradebooks").then(
+      (r) => r.imports ?? [],
+    ),
+
+  getTradebook: (id: string) =>
+    request<TradebookImport>(`/api/v1/tradebooks/${encodeURIComponent(id)}`),
+
+  reconcile: (runId: string, importId: string) =>
+    request<ReconcileReport>("/api/v1/reconcile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ run_id: runId, import_id: importId }),
+    }),
 };
 
 export function errorMessage(e: unknown): string {

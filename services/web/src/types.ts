@@ -792,3 +792,93 @@ export interface IngestReceipt {
   manifest: IngestManifest;
   report: IngestReport;
 }
+
+// ---- Broker tradebook import and fill reconciliation ----
+
+export interface Fill {
+  ts: number;
+  symbol: string;
+  side: "buy" | "sell";
+  qty: number;
+  price: number;
+  order_id?: string;
+  trade_id?: string;
+  exchange?: string;
+}
+
+export interface TradebookImportSummary {
+  import_id: string;
+  imported_at: string;
+  actor?: string;
+  source?: string;
+  file_name?: string;
+  rows: number;
+  /** Data rows that added a fill (after duplicate trade-id rows are dropped). */
+  accepted: number;
+  duplicates: number;
+  first_ts: number;
+  last_ts: number;
+  symbols: string[];
+}
+
+export interface TradebookImport extends TradebookImportSummary {
+  fills: Fill[];
+}
+
+export interface RoundTrip {
+  symbol: string;
+  side: "long" | "short";
+  entry_ts: number;
+  exit_ts: number;
+  qty: number;
+  entry_price: number;
+  exit_price: number;
+  gross_pnl: number;
+  entry_fills: number;
+  exit_fills: number;
+}
+
+export interface ReconcilePair {
+  index: number;
+  expected: Trade;
+  actual: RoundTrip;
+  /** actual minus expected */
+  entry_diff: number;
+  exit_diff: number;
+  entry_diff_bps: number;
+  exit_diff_bps: number;
+  qty_diff: number;
+  gross_diff: number;
+  /** seconds, actual minus expected */
+  entry_ts_diff: number;
+  exit_ts_diff: number;
+}
+
+export interface ReconcileReport {
+  version: string;
+  run_id: string;
+  import_id: string;
+  symbol: string;
+  actual_fills: number;
+  other_symbol_fills: number;
+  other_symbols?: string[];
+  expected_trades: number;
+  actual_trades: number;
+  matched: number;
+  unmatched_expected: number;
+  unmatched_actual: number;
+  open_qty: number;
+  pairs: ReconcilePair[];
+  unmatched_expected_trades: Trade[];
+  unmatched_actual_trips: RoundTrip[];
+  total_expected_gross: number;
+  total_actual_gross: number;
+  total_gross_diff: number;
+  matched_expected_gross: number;
+  matched_actual_gross: number;
+  matched_gross_diff: number;
+  avg_entry_diff_bps: number;
+  avg_exit_diff_bps: number;
+  warnings: string[];
+  assumptions: string[];
+}
