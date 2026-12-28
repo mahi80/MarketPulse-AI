@@ -722,6 +722,7 @@ Environment:
 | `ACCOUNT_SESSION_TTL` | `720h` | Lifetime of an account session (`mp_session` cookie + `sessions.expires_at`) |
 | `LLM_TIMEOUT` | `60s` | Timeout for one Ollama chat request |
 | `STT_TIMEOUT` | `120s` | Timeout for one speech-to-text request |
+| `WEB_DIR` | *(empty)* | Directory with the built web SPA (`npm run build` → `dist/`); when set, non-`/api` GET requests are served from it with `index.html` fallback, so the API and SPA share one origin. Empty disables static hosting |
 
 Run tests and the server (with the engine wired in):
 
