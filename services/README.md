@@ -19,7 +19,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs 
 | Rust engine | `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked --all-targets` |
 | Go API | `gofmt -l .`, `go vet ./...`, `go test -race ./...` |
 | Web SPA | `npx tsc --noEmit`, `npm test` (vitest, `src/**/*.test.{ts,tsx}`), `npm run build` |
-| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit, optional broker charge columns and net P&L comparison against modelled costs) and evidence-linked execution reviews (frozen run/import reconciliation evidence with SHA-256 digest, editable notes, revisions, delete, audit) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
+| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit, optional broker charge columns and net P&L comparison against modelled costs) and evidence-linked execution reviews (frozen run/import reconciliation evidence with SHA-256 digest, editable notes, revisions, delete, audit) and readiness probes plus data backup/verify/restore (SHA-256 manifest, tamper rejection, restore destination guards) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
 
 Run the smoke test locally from the repo root with `bash scripts/smoke-backtest-v2.sh` (uses port `18100`; override with `SMOKE_PORT`).
 
@@ -192,8 +192,8 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 
 | Route | Purpose |
 |---|---|
-| `GET /healthz` | Liveness |
-| `GET /readyz` | Readiness (dependency checks land with Postgres/engine wiring) |
+| `GET /healthz` | Liveness probe (always `200` while the process serves) |
+| `GET /readyz` | Readiness probe with live checks: `data_dir` (temp-file write probe), `audit` (opens `AUDIT_FILE` in append mode; `disabled` when unset) and `engine` (configured `ENGINE_BIN` must resolve through `exec.LookPath`; `disabled` when no engine). `200` `{"status":"ready","version","env","checks":[{"name","ok","status","detail"}]}` with `status` `ok` \| `disabled` \| `failed` per check; `503` `{"status":"not_ready",...}` when any check fails. Failure details are generic and never echo filesystem paths or raw errors |
 | `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled`, `regime_enabled`, `walkforward_enabled`, `payoff_enabled`, `indicators_enabled` |
 | `POST /api/v1/bars/import?symbol=NAME` | Import CSV bars (header optional; ts epoch s/ms/µs or IST datetime; merged by ts); response includes `rows`, `inserted`, `updated`, `total`, `meta`. Optional provenance params: `source`, `dataset`, `licence`, `entitlement`, `as_of` (RFC3339 or IST `YYYY-MM-DD[ HH:MM]`); omitted fields keep stored values; invalid provenance → `400`; audited as `bars_imported` (detail includes `source=`) |
 | `GET /api/v1/bars` | List stored symbols with count, ts range and `meta` (provenance; defaults when a legacy series has none) |
@@ -431,6 +431,57 @@ Execution review rules (`internal/reviews`):
   digest prefix), `review_updated` (revision, lesson flag, tag count) and
   `review_deleted`.
 
+Readiness and backups (`internal/backup`, `cmd/backup`):
+
+- `GET /readyz` runs three probes on every call and returns `200` when all pass or
+  `503` with `status: not_ready` otherwise. `data_dir` creates and removes a temp file
+  under `DATA_DIR` (creating the directory if missing); `audit` opens `AUDIT_FILE` in
+  append mode (reported `disabled` when the variable is empty); `engine` resolves the
+  configured `ENGINE_BIN` via `exec.LookPath` without starting a process (`disabled`
+  when the API has no engine, which keeps `/api/v1/backtests` at `503`). `version` and
+  `env` echo `APP_VERSION` / `APP_ENV`. `/healthz` stays liveness-only.
+- `mp-backup create -data DATA_DIR [-audit AUDIT_FILE] -out ARCHIVE [-version V]`
+  writes a gzip tar archive: the first entry is `backup-manifest.json`
+  (`format_version` 1, `created_at`, `app_version`, `file_count`, `total_bytes`,
+  sorted `files` of `{path, size, sha256}`), followed by every regular file under
+  `DATA_DIR` as `data/<rel>` and, when present, the audit log as `audit.jsonl`.
+  Files are hashed while planning and re-hashed while streaming (a file modified
+  mid-backup fails the command). Symlinks and other non-regular entries are
+  rejected. Output is written to a temp file and renamed; an existing output path
+  is refused.
+- `mp-backup verify -in ARCHIVE` validates the whole archive without extracting:
+  manifest must be the first entry, `format_version` must be 1, counts/totals must
+  match, paths may only be `audit.jsonl` or clean forward-slash `data/<rel>` paths
+  (no absolute paths, backslashes, `.`/`..` segments, duplicates or the reserved
+  manifest name), entries must be regular files matching the manifest size and
+  SHA-256, and no listed file may be missing or extra entries present. Failures
+  wrap `backup.ErrInvalidArchive`.
+- `mp-backup restore -in ARCHIVE -dest NEW_DIR` requires a destination that does
+  not exist yet, streams into a sibling staging directory while checking every
+  path, size and checksum, and renames it into place only after full validation;
+  on failure the staging directory is removed and nothing is written outside
+  `NEW_DIR`. The restored layout is `NEW_DIR/data/...` plus `NEW_DIR/audit.jsonl`,
+  so the restored service runs with `DATA_DIR=NEW_DIR/data` and
+  `AUDIT_FILE=NEW_DIR/audit.jsonl`. Empty directories are not archived; empty
+  reviews/journal/tradebook stores are recreated on demand.
+- Every subcommand prints the archive manifest as JSON to stdout; exit codes are
+  `0` ok, `1` failure, `2` usage. Archives are not encrypted: store backups with
+  the same access control as `DATA_DIR` and the audit log. The CLI does not call
+  the API and does not append audit events itself.
+
+Example backup and recovery cycle:
+
+```bash
+cd services/api-go
+go run ./cmd/backup create -data ../../data -audit ../../audit.jsonl \
+  -out ../../backups/marketpulse-$(date -u +%Y%m%dT%H%M%SZ).tar.gz -version 0.1.0
+go run ./cmd/backup verify -in ../../backups/marketpulse-20261228T120000Z.tar.gz
+go run ./cmd/backup restore -in ../../backups/marketpulse-20261228T120000Z.tar.gz \
+  -dest ../../restore-20261228
+# run the API against the restored copy: DATA_DIR=../../restore-20261228/data
+#                                        AUDIT_FILE=../../restore-20261228/audit.jsonl
+```
+
 Regime attribution and review (`internal/attribution`, `attribution-v1`):
 
 - `GET /api/v1/backtests/{id}/attribution` reviews a saved symbol-based run against the
@@ -542,7 +593,7 @@ Environment:
 | `APP_ENV` | `development` | Environment label |
 | `APP_VERSION` | `0.1.0-dev` | Version exposed on `/api/v1/meta` |
 | `AUDIT_FILE` | `audit.jsonl` | Append-only JSONL audit log |
-| `DATA_DIR` | `data` | Root for local `bars/`, `runs/`, `journal/` and `instruments/` stores and `holidays.txt` |
+| `DATA_DIR` | `data` | Root for local `bars/`, `runs/`, `journal/`, `reviews/`, `tradebooks/`, `ingestions/` and `instruments/` stores and `holidays.txt` |
 | `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → backtest, regime, walk-forward, payoff and indicators endpoints return 503 |
 | `ENGINE_TIMEOUT` | `10s` | Per-call timeout for the engine process |
 

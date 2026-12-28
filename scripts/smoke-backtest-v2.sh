@@ -19,6 +19,7 @@ cd "$ROOT/services/engine-rs"
 cargo build --quiet
 cd "$ROOT/services/api-go"
 go build -o "$DATA/mp-api" ./cmd/api
+go build -o "$DATA/mp-backup" ./cmd/backup
 ENGINE="$ROOT/services/engine-rs/target/debug/mp-engine"
 
 go run ./cmd/seed-demo -data "$DATA" -sessions 250 -end 2026-12-24 > "$DATA/seed.json"
@@ -47,6 +48,7 @@ post() { # path infile outfile
 }
 
 get /api/v1/meta meta.json
+get /readyz readyz.json
 get /api/v1/bars bars.json
 
 # 1) stored symbol, auto schedule, 5% participation cap
@@ -355,6 +357,61 @@ get "/api/v1/reviews/$REVIEW_ID" rv_after_delete.json
 get "/api/v1/backtests/$RUN1/attribution" run1_attribution.json
 get "/api/v1/backtests/does-not-exist/attribution" attr_missing.json
 
+# 6d) readiness probes + backup/verify/restore of local persistence and audit log
+BK="$DATA/backup"
+mkdir -p "$BK/src/data"
+for store in bars runs journal reviews tradebooks ingestions instruments; do
+  if [ -d "$DATA/$store" ]; then cp -R "$DATA/$store" "$BK/src/data/"; fi
+done
+if [ -f "$DATA/holidays.txt" ]; then cp "$DATA/holidays.txt" "$BK/src/data/"; fi
+cp "$DATA/audit.jsonl" "$BK/src/audit.jsonl"
+"$DATA/mp-backup" create -data "$BK/src/data" -audit "$BK/src/audit.jsonl" \
+  -out "$BK/persistence.tar.gz" -version 0.1.0-smoke > "$BK/create.json"
+"$DATA/mp-backup" verify -in "$BK/persistence.tar.gz" > "$BK/verify.json"
+"$DATA/mp-backup" restore -in "$BK/persistence.tar.gz" -dest "$BK/restored" > "$BK/restore.json"
+# compare regular files byte for byte (empty directories such as reviews/ are not archived)
+python3 - "$BK/src/data" "$BK/restored/data" <<'PY'
+import os, sys
+def files(root):
+    out = {}
+    for dirpath, _, names in os.walk(root):
+        for n in names:
+            p = os.path.join(dirpath, n)
+            with open(p, "rb") as f:
+                out[os.path.relpath(p, root).replace(os.sep, "/")] = f.read()
+    return out
+a, b = files(sys.argv[1]), files(sys.argv[2])
+if a != b:
+    print("restored data mismatch:", sorted(set(a) ^ set(b)), [k for k in a if k in b and a[k] != b[k]])
+    sys.exit(1)
+PY
+cmp "$BK/src/audit.jsonl" "$BK/restored/audit.jsonl"
+# tamper one payload byte per data file (manifest untouched): verify and restore must fail
+python3 - "$BK/persistence.tar.gz" "$BK/tampered.tar.gz" <<'PY'
+import io, sys, tarfile
+src, dst = sys.argv[1], sys.argv[2]
+with tarfile.open(src, "r:gz") as tin, tarfile.open(dst, "w:gz") as tout:
+    for m in tin.getmembers():
+        data = tin.extractfile(m).read()
+        if m.name.startswith("data/") and len(data) > 0:
+            data = data[:-1] + bytes([data[-1] ^ 0x01])
+        ti = tarfile.TarInfo(m.name)
+        ti.size = len(data)
+        ti.mode = 0o644
+        ti.mtime = int(m.mtime)
+        tout.addfile(ti, io.BytesIO(data))
+PY
+set +e
+"$DATA/mp-backup" verify -in "$BK/tampered.tar.gz" > "$BK/tamper_verify.out" 2> "$BK/tamper_verify.err"
+echo $? > "$BK/tamper_verify.status"
+"$DATA/mp-backup" restore -in "$BK/tampered.tar.gz" -dest "$BK/tampered_restore" > "$BK/tamper_restore.out" 2> "$BK/tamper_restore.err"
+echo $? > "$BK/tamper_restore.status"
+"$DATA/mp-backup" restore -in "$BK/persistence.tar.gz" -dest "$BK/restored" > "$BK/existing_restore.out" 2> "$BK/existing_restore.err"
+echo $? > "$BK/existing_restore.status"
+"$DATA/mp-backup" create -data "$BK/src/data" -out "$BK/persistence.tar.gz" > "$BK/overwrite.out" 2> "$BK/overwrite.err"
+echo $? > "$BK/overwrite.status"
+set -e
+
 # 7) assertions
 python3 - "$DATA" <<'PY'
 import json, os, sys
@@ -385,6 +442,12 @@ def close(a, b, tol=1e-6):
 
 # meta + bars
 check("meta.backtest_enabled", status("meta.json") == 200 and load("meta.json").get("backtest_enabled") is True)
+rdz = load("readyz.json")
+check("readyz.ready", status("readyz.json") == 200 and rdz.get("status") == "ready"
+      and rdz.get("version") == "0.1.0-smoke" and rdz.get("env") == "development"
+      and [c.get("name") for c in rdz.get("checks", [])] == ["data_dir", "audit", "engine"]
+      and all(c.get("ok") is True and c.get("status") == "ok" for c in rdz.get("checks", [])),
+      str(rdz)[:300])
 bars = load("bars.json")
 sym = {s["symbol"]: s for s in bars["symbols"]}
 check("bars.seeded", "SIMNIFTY" in sym and sym["SIMNIFTY"]["count"] == 250)
@@ -843,6 +906,44 @@ check("export.json", status("run1_export.json") == 200 and exported["report"]["v
 # audit trail
 audit = open(os.path.join(DATA, "audit.jsonl"), encoding="utf-8").read()
 check("audit.backtest_run", "backtest_run" in audit and "version=backtest-v2" in audit)
+
+# backup / verify / restore of local persistence + audit log
+bk_create = load("backup/create.json")
+bk_verify = load("backup/verify.json")
+bk_restore = load("backup/restore.json")
+bk_files = bk_create.get("files", [])
+bk_paths = [f.get("path", "") for f in bk_files]
+check("backup.create_manifest", bk_create.get("format_version") == 1
+      and bk_create.get("app_version") == "0.1.0-smoke" and bool(bk_create.get("created_at"))
+      and bk_create.get("file_count") == len(bk_files) and len(bk_files) >= 3
+      and bk_create.get("total_bytes") == sum(f.get("size", -1) for f in bk_files)
+      and bk_paths == sorted(bk_paths) and "audit.jsonl" in bk_paths
+      and any(p.startswith("data/bars/") for p in bk_paths)
+      and any(p.startswith("data/tradebooks/") for p in bk_paths)
+      and all(len(f.get("sha256", "")) == 64 and f["sha256"] == f["sha256"].lower() for f in bk_files),
+      str(bk_create)[:300])
+check("backup.verify_matches_create", bk_verify == bk_create, str(bk_verify)[:200])
+check("backup.restore_matches_create", bk_restore == bk_create, str(bk_restore)[:200])
+restored_root = os.path.join(DATA, "backup", "restored")
+restored_count = sum(len(fs) for _, _, fs in os.walk(restored_root))
+check("backup.restored_tree_count", restored_count == bk_create.get("file_count"),
+      f"{restored_count} vs {bk_create.get('file_count')}")
+tamper_err = open(os.path.join(DATA, "backup", "tamper_verify.err"), encoding="utf-8").read()
+check("backup.tampered_rejected", status("backup/tamper_verify") != 0 and "checksum mismatch" in tamper_err,
+      tamper_err[:200])
+tamper_restore_err = open(os.path.join(DATA, "backup", "tamper_restore.err"), encoding="utf-8").read()
+check("backup.tampered_restore_rejected", status("backup/tamper_restore") != 0
+      and "checksum mismatch" in tamper_restore_err
+      and not os.path.exists(os.path.join(DATA, "backup", "tampered_restore")),
+      tamper_restore_err[:200])
+existing_err = open(os.path.join(DATA, "backup", "existing_restore.err"), encoding="utf-8").read()
+check("backup.restore_refuses_existing_dest", status("backup/existing_restore") != 0
+      and "already exists" in existing_err, existing_err[:200])
+overwrite_err = open(os.path.join(DATA, "backup", "overwrite.err"), encoding="utf-8").read()
+check("backup.create_refuses_overwrite", status("backup/overwrite") != 0
+      and "already exists" in overwrite_err, overwrite_err[:200])
+check("backup.no_staging_leftovers",
+      not any(n.startswith(".mp-restore-") for n in os.listdir(os.path.join(DATA, "backup"))), "")
 
 print(f"\n{passes} passed, {len(fails)} failed")
 if fails:
