@@ -23,7 +23,8 @@ WORKDIR /src/services/api-go
 COPY services/api-go/go.mod services/api-go/go.sum ./
 RUN go mod download
 COPY services/api-go/ ./
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o /out/mp-api ./cmd/api
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o /out/mp-api ./cmd/api \
+ && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o /out/mp-fetch-bars ./cmd/fetch-bars
 
 # ---- Runtime ----
 FROM debian:bookworm-slim AS runtime
@@ -38,9 +39,10 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=api /out/mp-api /app/bin/mp-api
+COPY --from=api /out/mp-fetch-bars /app/bin/mp-fetch-bars
 COPY --from=engine /src/services/engine-rs/target/release/mp-engine /app/bin/mp-engine
 COPY --from=web /src/services/web/dist /app/web
-RUN chmod 0755 /app/bin/mp-api /app/bin/mp-engine
+RUN chmod 0755 /app/bin/mp-api /app/bin/mp-fetch-bars /app/bin/mp-engine
 
 ENV PORT=8080 \
     APP_ENV=production \
