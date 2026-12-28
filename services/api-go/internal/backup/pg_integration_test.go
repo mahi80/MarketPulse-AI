@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,21 +16,65 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-func findPGBinary(t *testing.T, name string) string {
+func pgServerMajor(t *testing.T, dsn string) int {
 	t.Helper()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open for server version: %v", err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var version string
+	if err := db.QueryRowContext(ctx, `SHOW server_version_num`).Scan(&version); err != nil {
+		t.Fatalf("server version: %v", err)
+	}
+	num, err := strconv.Atoi(version)
+	if err != nil || num < 10000 {
+		t.Fatalf("unexpected server_version_num %q", version)
+	}
+	return num / 10000
+}
+
+func pgToolMajor(t *testing.T, path string) int {
+	t.Helper()
+	out, err := exec.Command(path, "--version").Output()
+	if err != nil {
+		t.Fatalf("%s --version: %v", path, err)
+	}
+	for _, field := range strings.Fields(string(out)) {
+		parts := strings.Split(field, ".")
+		if len(parts) < 2 {
+			continue
+		}
+		if n, err := strconv.Atoi(parts[0]); err == nil {
+			return n
+		}
+	}
+	t.Fatalf("cannot parse %s version: %q", path, strings.TrimSpace(string(out)))
+	return 0
+}
+
+func findPGBinary(t *testing.T, dsn, name string) string {
+	t.Helper()
+	major := pgServerMajor(t, dsn)
+	versioned := fmt.Sprintf("/usr/lib/postgresql/%d/bin/%s", major, name)
+	if st, err := os.Stat(versioned); err == nil && !st.IsDir() {
+		return versioned
+	}
 	if p, err := exec.LookPath(name); err == nil {
+		if got := pgToolMajor(t, p); got != major {
+			t.Fatalf("%s on PATH is major %d but PostgreSQL server is major %d; install matching client tools", p, got, major)
+		}
 		return p
 	}
-	for _, p := range []string{
-		"/usr/lib/postgresql/16/bin/" + name,
-		"/usr/lib/postgresql/15/bin/" + name,
-		"/usr/lib/postgresql/17/bin/" + name,
-	} {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+	for _, v := range []int{16, 17, 15} {
+		p := fmt.Sprintf("/usr/lib/postgresql/%d/bin/%s", v, name)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && pgToolMajor(t, p) == major {
 			return p
 		}
 	}
-	t.Skipf("%s not found; skipping PostgreSQL backup integration test", name)
+	t.Fatalf("%s not found; PostgreSQL client tools are required for backup integration tests", name)
 	return ""
 }
 
@@ -76,8 +121,8 @@ func tempIntegrationDSN(t *testing.T) string {
 // disposable database (it creates and drops a dedicated test table).
 func TestIntegrationPostgresDumpRestoreRoundTrip(t *testing.T) {
 	dsn := tempIntegrationDSN(t)
-	dumpBin := findPGBinary(t, "pg_dump")
-	restoreBin := findPGBinary(t, "pg_restore")
+	dumpBin := findPGBinary(t, dsn, "pg_dump")
+	restoreBin := findPGBinary(t, dsn, "pg_restore")
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -139,8 +184,8 @@ func TestIntegrationPostgresDumpRestoreRoundTrip(t *testing.T) {
 // dump and a mid-restore dependency error must preserve the pre-restore state.
 func TestIntegrationPostgresRestoreFailureIsAtomic(t *testing.T) {
 	dsn := tempIntegrationDSN(t)
-	dumpBin := findPGBinary(t, "pg_dump")
-	restoreBin := findPGBinary(t, "pg_restore")
+	dumpBin := findPGBinary(t, dsn, "pg_dump")
+	restoreBin := findPGBinary(t, dsn, "pg_restore")
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
 		t.Fatalf("open: %v", err)
