@@ -24,7 +24,7 @@ const (
 func (s *Server) handleTradebookImport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	r.Body = http.MaxBytesReader(w, r.Body, maxTradebookBodyBytes)
-	imp, err := s.fills.ImportCSV(r.Body, q.Get("source"), q.Get("file_name"))
+	imp, err := s.fills.ImportCSVWithActor(r.Body, q.Get("source"), q.Get("file_name"), actorFor(r))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		switch {
@@ -39,7 +39,7 @@ func (s *Server) handleTradebookImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "tradebook_imported",
 		Subject: imp.ImportID,
 		Detail: fmt.Sprintf("rows=%d accepted=%d duplicates=%d symbols=%s source=%s",
@@ -149,7 +149,7 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "fills_reconciled",
 		Subject: run.ID,
 		Detail: fmt.Sprintf("import=%s symbol=%s expected=%d actual=%d matched=%d gross_diff=%.2f charges=%t net_diff=%.2f",

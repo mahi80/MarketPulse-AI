@@ -676,3 +676,38 @@ func TestConcurrentIdenticalDeliveriesKeepEveryReceipt(t *testing.T) {
 		t.Fatalf("stored bars: %v err=%v", stored, err)
 	}
 }
+
+func TestRunUsesRequestActor(t *testing.T) {
+	svc, _, auditBuf := newFixture(t, nil)
+	man := baseUDiffManifest()
+	raw := mustJSON(t, man)
+	csv := udiffHeader + "2026-04-27,RELIANCE,EQ,2850.00,2900.00,2840.00,2890.50,5000000,Reliance Industries\n"
+	files := map[string][]byte{man.Files[0].Path: []byte(csv)}
+
+	rep, err := svc.Run(Request{Manifest: raw, Files: files, Actor: " trader "})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	rec, err := svc.Receipt(rep.ReceiptID)
+	if err != nil {
+		t.Fatalf("receipt: %v", err)
+	}
+	if rec.Actor != "trader" {
+		t.Fatalf("receipt actor = %q, want trader", rec.Actor)
+	}
+	if !strings.Contains(auditBuf.String(), `"actor":"trader"`) || !strings.Contains(auditBuf.String(), `"action":"dataset_ingested"`) {
+		t.Fatalf("audit missing request actor: %s", auditBuf.String())
+	}
+
+	auditBuf.Reset()
+	repDry, err := svc.Run(Request{Manifest: raw, Files: files, DryRun: true, Actor: "reader"})
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if repDry.ReceiptID != "" {
+		t.Fatalf("dry run wrote receipt %q", repDry.ReceiptID)
+	}
+	if !strings.Contains(auditBuf.String(), `"actor":"reader"`) || !strings.Contains(auditBuf.String(), `"action":"dataset_ingest_planned"`) {
+		t.Fatalf("dry-run audit missing request actor: %s", auditBuf.String())
+	}
+}

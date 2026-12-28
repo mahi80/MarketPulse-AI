@@ -108,7 +108,7 @@ func (s *Server) handleRegime(w http.ResponseWriter, r *http.Request) {
 	sel := s.playbooks.Select(states)
 
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "regime_evaluated",
 		Subject: sel.Playbook.ID,
 		Detail: fmt.Sprintf("symbol=%s bars=%d playbook=%s@%s mode=%s fallback=%t regime=%s",

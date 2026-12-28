@@ -19,7 +19,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs 
 | Rust engine | `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked --all-targets` |
 | Go API | `gofmt -l .`, `go vet ./...`, `go test -race ./...` |
 | Web SPA | `npx tsc --noEmit`, `npm test` (vitest, `src/**/*.test.{ts,tsx}`), `npm run build` |
-| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit, optional broker charge columns and net P&L comparison against modelled costs) and evidence-linked execution reviews (frozen run/import reconciliation evidence with SHA-256 digest, editable notes, revisions, delete, audit) and readiness probes plus data backup/verify/restore (SHA-256 manifest, tamper rejection, restore destination guards) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
+| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit, optional broker charge columns and net P&L comparison against modelled costs) and evidence-linked execution reviews (frozen run/import reconciliation evidence with SHA-256 digest, editable notes, revisions, delete, audit) and readiness probes plus data backup/verify/restore (SHA-256 manifest, tamper rejection, restore destination guards) and API-key authentication (public health/readiness probes, 401 missing/invalid keys with `WWW-Authenticate`, read-only 403, meta principal fields, actor attribution on audit and stored imports, no secret leakage, fail-closed production/malformed-key startup) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
 
 Run the smoke test locally from the repo root with `bash scripts/smoke-backtest-v2.sh` (uses port `18100`; override with `SMOKE_PORT`).
 
@@ -431,14 +431,62 @@ Execution review rules (`internal/reviews`):
   digest prefix), `review_updated` (revision, lesson flag, tag count) and
   `review_deleted`.
 
+API-key authentication (`internal/auth`):
+
+- `API_KEYS` is a comma-separated list of `actor:scope:secret` entries (spaces
+  around fields are trimmed). Actors match `^[a-z0-9][a-z0-9._-]{0,39}$`;
+  scopes are `read` (safe methods `GET`, `HEAD`, `OPTIONS`) and `write` (any
+  method); secrets are 16–512 characters with no whitespace or control chars.
+  Duplicate actors and duplicate secrets are rejected. Errors identify the entry
+  number/actor only and never echo a secret.
+- Auth is enabled whenever `API_KEYS` is non-empty. An empty value disables auth
+  outside production; `APP_ENV=production` without keys fails startup, and any
+  malformed `API_KEYS` fails startup with `api_config_invalid`. Secrets are
+  SHA-256 hashed in memory and compared in constant time across all configured
+  keys; tokens are never written to logs, audit events or responses.
+- Every `/api/*` request requires a key; `/healthz` and `/readyz` stay public so
+  orchestrators can probe the process. Credentials are read from
+  `Authorization: Bearer <secret>` (preferred) or `X-API-Key: <secret>`
+  (fallback). When both are supplied the `Authorization` header wins; a
+  malformed or non-Bearer `Authorization` header is treated as an invalid key.
+  Missing key → `401 {"error":"missing API key"}`; unknown/malformed key →
+  `401 {"error":"invalid API key"}`; both carry
+  `WWW-Authenticate: Bearer realm="marketpulse"`. A `read` key calling a
+  state-changing method → `403 {"error":"API key is read-only"}`.
+- Actor attribution: when authenticated, `actorFor(r)` resolves the key's actor
+  and every handler audit event, ingest receipt/audit, tradebook import, fill
+  reconciliation audit and review creator records it. With auth disabled (or
+  still on non-API callers) the actor falls back to `api`.
+- `GET /api/v1/meta` always reports `auth_enabled`; authenticated calls also
+  include `actor` and `scope`. `/readyz` includes a fourth `auth` check:
+  `{ok:true,status:"ok",detail:"API key required"}` when enabled, or
+  `{ok:true,status:"disabled",detail:"API_KEYS not configured; /api/* is unauthenticated"}`
+  when disabled.
+- The web header has an API-key control (stored in browser `localStorage` as
+  `mp_api_key`, sent as `Authorization: Bearer` on all API fetches, reloads on
+  save/clear). Run export buttons fetch the download with the same header and
+  trigger a blob download, so exports keep working when auth is enabled.
+
+Example with two keys (one read-only, one writer):
+
+```bash
+cd services/api-go
+API_KEYS='reader:read:read-secret-0123456789,trader:write:write-secret-0123456789' \
+  ENGINE_BIN=../engine-rs/target/debug/mp-engine PORT=8080 go run ./cmd/api
+curl -s -H "Authorization: Bearer read-secret-0123456789" http://localhost:8080/api/v1/meta
+curl -s -X POST -H "X-API-Key: write-secret-0123456789" -H 'Content-Type: application/json' \
+  -d '{"symbol":"NIFTY","side":"long","thesis":"ORB long"}' http://localhost:8080/api/v1/journal
+```
+
 Readiness and backups (`internal/backup`, `cmd/backup`):
 
-- `GET /readyz` runs three probes on every call and returns `200` when all pass or
+- `GET /readyz` runs four probes on every call and returns `200` when all pass or
   `503` with `status: not_ready` otherwise. `data_dir` creates and removes a temp file
   under `DATA_DIR` (creating the directory if missing); `audit` opens `AUDIT_FILE` in
   append mode (reported `disabled` when the variable is empty); `engine` resolves the
   configured `ENGINE_BIN` via `exec.LookPath` without starting a process (`disabled`
-  when the API has no engine, which keeps `/api/v1/backtests` at `503`). `version` and
+  when the API has no engine, which keeps `/api/v1/backtests` at `503`); `auth`
+  reports whether API-key auth is enforced (`ok`) or disabled. `version` and
   `env` echo `APP_VERSION` / `APP_ENV`. `/healthz` stays liveness-only.
 - `mp-backup create -data DATA_DIR [-audit AUDIT_FILE] -out ARCHIVE [-version V]`
   writes a gzip tar archive: the first entry is `backup-manifest.json`
@@ -582,7 +630,7 @@ and fills `realized_pnl = side·(exit − entry)·qty` plus `r_multiple = realiz
 planned_risk`; exit fields are rejected on non-closed entries. Both are server-computed
 (any client-sent values are ignored).
 
-Middleware: panic recovery → structured request logging (`log/slog` JSON) → request ID.
+Middleware: panic recovery → structured request logging (`log/slog` JSON) → request ID → API-key auth (`internal/auth`, `requireAuth` on `/api/*` when `API_KEYS` is set).
 Audit: append-only JSONL event log (`internal/audit`, `AUDIT_FILE`, default `audit.jsonl`).
 
 Environment:
@@ -590,8 +638,9 @@ Environment:
 | Var | Default | Meaning |
 |---|---|---|
 | `PORT` | `8080` | HTTP listen port |
-| `APP_ENV` | `development` | Environment label |
+| `APP_ENV` | `development` | Environment label (`production` requires `API_KEYS`) |
 | `APP_VERSION` | `0.1.0-dev` | Version exposed on `/api/v1/meta` |
+| `API_KEYS` | *(empty)* | Comma-separated `actor:scope:secret` API keys (`scope` = `read` \| `write`); empty disables auth outside production |
 | `AUDIT_FILE` | `audit.jsonl` | Append-only JSONL audit log |
 | `DATA_DIR` | `data` | Root for local `bars/`, `runs/`, `journal/`, `reviews/`, `tradebooks/`, `ingestions/` and `instruments/` stores and `holidays.txt` |
 | `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → backtest, regime, walk-forward, payoff and indicators endpoints return 503 |
@@ -839,10 +888,16 @@ the equity curve is a hand-rolled SVG component.
 | Attribution | Regime attribution and review over `/api/v1/backtests/{id}/attribution`: pick a saved run with a symbol → `attribution-v1` report with an overall sample-tier badge, stat cards (trades/attributed, win rate + Wilson 95% CI, wins/losses/break-even, net P&L + mean CI, modelled costs, regime as-of IST), the current regime vector chips, warnings, per-dimension bucket tables (trend, volatility, participation, event proximity: trades, share of attributed, win rate + 95% CI, avg/net P&L + mean CI, sample tier badge), the trade-by-trade attribution table (entry vs regime point IST, four states, net P&L, outcome; unattributed rows shown as unknown), and an evidence card with thresholds, confidence level, bars, regime version, dataset provenance, inputs fingerprint, assumptions and limitations |
 | Quality | Bar data health over `/api/v1/quality/bars`: per-symbol summary table (bars, cadence, intraday gaps + missing slots, missing sessions, flat bars, outliers, staleness, overall status) and an Inspect view with the full check list, gap/outlier tables, missing-session dates and assumptions |
 | Instruments | Instrument master over `/api/v1/instruments`: searchable/filterable table (seed + custom; exchange NSE/BSE/MCX, types index/equity/future/option/commodity), built-in/custom badges, detail card with aliases, and an add/edit custom instrument form (index/equity/future/option/commodity with type-specific fields; built-ins return `409`; MCX commodity lot size in quote units). Also hosts the session calendar panel: exchange NSE/BSE/MCX + MCX category (non-agri/agri), check any date (session/holiday/weekend, hours, prev/next session) and list sessions for a date range with skipped-holiday chips |
-| Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report; JSON / CSV links download exports (`/api/v1/backtests/{id}/export`). Any displayed run (Backtest result or Runs detail) also shows Download links for run JSON, trade-log CSV and equity CSV |
+| Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report; JSON / CSV buttons download exports (`/api/v1/backtests/{id}/export`) with the stored API key attached. Any displayed run (Backtest result or Runs detail) also shows Download buttons for run JSON, trade-log CSV and equity CSV |
 
 All timestamps render in `Asia/Kolkata`. The header shows `execution`, version,
-env and engine online/offline from `GET /api/v1/meta`.
+env, engine online/offline, auth on/off and (when authenticated) actor + scope
+from `GET /api/v1/meta`. It also hosts the API-key control: paste a key from
+`API_KEYS` (stored in browser `localStorage`, sent as `Authorization: Bearer`,
+and the page reloads so every panel re-fetches); Clear removes it. A read-only
+key can browse and export but state-changing requests show the API's `403 API
+key is read-only` error. If `/api/v1/meta` fails the header pill shows the
+error (for example `missing API key`).
 
 ```bash
 cd services/web
@@ -870,7 +925,7 @@ Entries are illustrative placeholders, not validated strategies or advice.
 - Tick ingestion from broker feeds (Dhan / Angel One SmartAPI) and Parquet tick store
   (EOD/vendor dataset delivery is covered by `internal/ingest` + `cmd/ingest`; live
   vendor/broker adapters still need credentials and a licensed feed)
-- Postgres for users/runs/regime snapshots; auth, subscriptions (move bars/runs/journal/reviews off JSON files)
+- Postgres for users/runs/regime snapshots; user accounts/OIDC, subscriptions and per-user RBAC (API-key auth with read/write scopes is in place; move bars/runs/journal/reviews off JSON files)
 - Regime engine: positioning / risk-tone dimensions (need option-chain and global feeds),
   macro event calendar feed, live fast-loop orchestration + alerts, slow-loop drift
   detection / shadow & paper proposals / promotion gate — see

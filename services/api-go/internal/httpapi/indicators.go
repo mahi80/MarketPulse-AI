@@ -115,7 +115,7 @@ func (s *Server) handleIndicators(w http.ResponseWriter, r *http.Request) {
 		subject = "inline"
 	}
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "indicators_evaluated",
 		Subject: subject,
 		Detail: fmt.Sprintf("bars=%d series=%d types=%s",

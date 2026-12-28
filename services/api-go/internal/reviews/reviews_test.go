@@ -338,3 +338,21 @@ func TestGetInvalidID(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateUsesInputActor(t *testing.T) {
+	s := New(t.TempDir(), "api")
+	rev, err := s.Create(CreateInput{RunID: "run-1", ImportID: "tb-1", Actor: " trader "}, testEvidence("run-1", "tb-1", "NIFTY"))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if rev.Actor != "trader" {
+		t.Fatalf("actor = %q, want trader", rev.Actor)
+	}
+	fallback, err := s.Create(CreateInput{RunID: "run-1", ImportID: "tb-1"}, testEvidence("run-1", "tb-1", "NIFTY"))
+	if err != nil {
+		t.Fatalf("create fallback: %v", err)
+	}
+	if fallback.Actor != "api" {
+		t.Fatalf("fallback actor = %q, want api", fallback.Actor)
+	}
+}

@@ -4,13 +4,16 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/auth"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/config"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/engine"
@@ -41,6 +44,7 @@ type Server struct {
 	cfg         config.Config
 	log         *slog.Logger
 	audit       *audit.Logger
+	auth        *auth.Authenticator
 	bt          Backtester
 	regime      RegimeEngine
 	walkforward WalkForwardEngine
@@ -66,7 +70,18 @@ type Server struct {
 // POST /api/v1/regime, POST /api/v1/walkforward, POST /api/v1/payoff and
 // POST /api/v1/indicators are enabled too. Local
 // persistence (bars, runs, journal) is rooted at cfg.DataDir (default "data").
-func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) *Server {
+//
+// cfg.APIKeys enables API-key authentication on /api/* (see internal/auth). An
+// invalid API_KEYS value is an error, and APP_ENV=production requires at least
+// one configured key.
+func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) (*Server, error) {
+	authn, err := auth.ParseKeys(cfg.APIKeys)
+	if err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(strings.TrimSpace(cfg.Env), "production") && !authn.Enabled() {
+		return nil, errors.New("API_KEYS is required when APP_ENV=production")
+	}
 	dataDir := cfg.DataDir
 	if dataDir == "" {
 		dataDir = "data"
@@ -79,6 +94,7 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		cfg:         cfg,
 		log:         log,
 		audit:       aud,
+		auth:        authn,
 		bt:          bt,
 		playbooks:   playbook.Default(),
 		bars:        bars.New(filepath.Join(dataDir, "bars")),
@@ -106,7 +122,7 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 	}
 	s.ingest = ingest.New(s.bars, s.calendar, aud, dataDir)
 	s.routes()
-	return s
+	return s, nil
 }
 
 func (s *Server) routes() {
@@ -169,6 +185,7 @@ func (s *Server) routes() {
 // Handler returns the root handler with middleware applied.
 func (s *Server) Handler() http.Handler {
 	var h http.Handler = s.mux
+	h = s.requireAuth(h)
 	h = requestID(h)
 	h = requestLog(s.log, h)
 	h = recoverer(s.log, h)
@@ -196,13 +213,14 @@ type readyResponse struct {
 // handleReadyz reports readiness with live dependency probes: the data
 // directory and audit file must be writable, and a configured engine binary
 // must resolve to an executable path. Disabled optional dependencies (no
-// ENGINE_BIN / AUDIT_FILE) are reported as status "disabled" and do not fail
-// readiness. It returns 503 with status "not_ready" when any check fails.
+// ENGINE_BIN / AUDIT_FILE / API_KEYS) are reported as status "disabled" and do
+// not fail readiness. It returns 503 with status "not_ready" when any check fails.
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	checks := []readyCheck{
 		s.checkDataDir(),
 		s.checkAuditFile(),
 		s.checkEngine(),
+		s.checkAuth(),
 	}
 	resp := readyResponse{Status: "ready", Version: s.cfg.Version, Env: s.cfg.Env, Checks: checks}
 	code := http.StatusOK
@@ -276,8 +294,15 @@ func (s *Server) checkEngine() readyCheck {
 	return c
 }
 
+func (s *Server) checkAuth() readyCheck {
+	if s.auth.Enabled() {
+		return readyCheck{Name: "auth", OK: true, Status: "ok", Detail: "API key required"}
+	}
+	return readyCheck{Name: "auth", OK: true, Status: "disabled", Detail: "API_KEYS not configured; /api/* is unauthenticated"}
+}
+
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"name":                "MarketPulse API",
 		"version":             s.cfg.Version,
 		"env":                 s.cfg.Env,
@@ -287,7 +312,13 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"walkforward_enabled": s.walkforward != nil,
 		"payoff_enabled":      s.payoff != nil,
 		"indicators_enabled":  s.indicators != nil,
-	})
+		"auth_enabled":        s.auth.Enabled(),
+	}
+	if p, ok := principalFrom(r); ok {
+		body["actor"] = p.Actor
+		body["scope"] = string(p.Scope)
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

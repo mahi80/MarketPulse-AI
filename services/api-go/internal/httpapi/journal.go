@@ -50,7 +50,7 @@ func (s *Server) handleJournalCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "journal_entry_created",
 		Subject: in.Symbol,
 		Detail:  fmt.Sprintf("id=%s side=%s status=%s", in.ID, in.Side, in.Status),
@@ -102,7 +102,7 @@ func (s *Server) handleJournalUpdate(w http.ResponseWriter, r *http.Request) {
 		rMult = fmt.Sprintf("%.2f", *in.RMultiple)
 	}
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "journal_entry_updated",
 		Subject: in.Symbol,
 		Detail:  fmt.Sprintf("id=%s status=%s realized=%s r=%s", in.ID, in.Status, realized, rMult),
@@ -117,7 +117,7 @@ func (s *Server) handleJournalDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "journal_entry_deleted",
 		Subject: "journal",
 		Detail:  fmt.Sprintf("id=%s", id),

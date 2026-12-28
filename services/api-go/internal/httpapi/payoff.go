@@ -62,7 +62,7 @@ func (s *Server) handlePayoff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "payoff_evaluated",
 		Subject: "options",
 		Detail: fmt.Sprintf("spot=%.2f legs=%d net_premium=%.2f max_profit=%s max_loss=%s breakevens=%d greeks=%t scenarios=%t",

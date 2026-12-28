@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
+import { ApiKeyControl } from "./components/ApiKeyControl";
 import { AttributionPanel } from "./components/AttributionPanel";
 import { BarsPanel } from "./components/BarsPanel";
 import { BacktestForm } from "./components/BacktestForm";
@@ -54,6 +55,7 @@ const TABS: { id: Tab; label: string }[] = [
 export default function App() {
   const [tab, setTab] = useState<Tab>("backtest");
   const [meta, setMeta] = useState<Meta | null>(null);
+  const [metaError, setMetaError] = useState<string | null>(null);
   const [symbols, setSymbols] = useState<SymbolInfo[]>([]);
   const [symbolsError, setSymbolsError] = useState<string | null>(null);
   const [activeRun, setActiveRun] = useState<Run | null>(null);
@@ -72,8 +74,14 @@ export default function App() {
   useEffect(() => {
     void api
       .meta()
-      .then(setMeta)
-      .catch(() => setMeta(null));
+      .then((m) => {
+        setMeta(m);
+        setMetaError(null);
+      })
+      .catch((err) => {
+        setMeta(null);
+        setMetaError(errorMessage(err));
+      });
     void refreshSymbols();
   }, [refreshSymbols]);
 
@@ -104,10 +112,20 @@ export default function App() {
               <span className={`pill ${meta.backtest_enabled ? "ok" : "warn"}`}>
                 {meta.backtest_enabled ? "engine online" : "engine offline"}
               </span>
+              <span className={`pill ${meta.auth_enabled ? "ok" : "warn"}`}>
+                {meta.auth_enabled ? "auth on" : "auth off"}
+              </span>
+              {meta.actor ? (
+                <span className="pill">
+                  {meta.actor}
+                  {meta.scope ? ` · ${meta.scope}` : ""}
+                </span>
+              ) : null}
             </>
           ) : (
-            <span className="pill warn">API unreachable</span>
+            <span className="pill warn">{metaError ?? "API unreachable"}</span>
           )}
+          <ApiKeyControl />
         </div>
       </header>
 

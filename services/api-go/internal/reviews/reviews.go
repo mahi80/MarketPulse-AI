@@ -145,6 +145,9 @@ type CreateInput struct {
 	Hypothesis string   `json:"hypothesis"`
 	Lesson     string   `json:"lesson"`
 	Tags       []string `json:"tags"`
+	// Actor overrides the store default actor when non-empty (for example the
+	// authenticated API-key actor). It is never read from client JSON.
+	Actor string `json:"-"`
 }
 
 // UpdateParams holds the editable fields of an existing review. Evidence,
@@ -280,13 +283,17 @@ func (s *Store) Create(in CreateInput, ev Evidence) (*Review, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor := strings.TrimSpace(in.Actor)
+	if actor == "" {
+		actor = s.actor
+	}
 	now := s.now().UTC()
 	rev := &Review{
 		ID:         NewID(now),
 		CreatedAt:  now,
 		UpdatedAt:  now,
 		Revision:   1,
-		Actor:      s.actor,
+		Actor:      actor,
 		RunID:      in.RunID,
 		ImportID:   in.ImportID,
 		Symbol:     ev.Symbol,

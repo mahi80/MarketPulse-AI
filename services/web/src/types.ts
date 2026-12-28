@@ -222,6 +222,9 @@ export interface Meta {
   env: string;
   execution: string;
   backtest_enabled: boolean;
+  auth_enabled?: boolean;
+  actor?: string;
+  scope?: string;
   regime_enabled?: boolean;
   walkforward_enabled?: boolean;
   payoff_enabled?: boolean;

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
@@ -21,11 +22,20 @@ type healthBacktester struct {
 
 func (h *healthBacktester) CheckHealth() error { return h.healthErr }
 
+func newReadyServerConfig(t *testing.T, cfg config.Config, bt Backtester) *Server {
+	t.Helper()
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	s, err := New(cfg, log, audit.New(io.Discard), bt)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return s
+}
+
 func newReadyServer(t *testing.T, dataDir, auditFile string, bt Backtester) *Server {
 	t.Helper()
 	cfg := config.Config{Env: "test", Version: "9.9.9-test", DataDir: dataDir, AuditFile: auditFile}
-	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	return New(cfg, log, audit.New(io.Discard), bt)
+	return newReadyServerConfig(t, cfg, bt)
 }
 
 func decodeReady(t *testing.T, s *Server) (int, readyResponse) {
@@ -53,15 +63,19 @@ func TestReadyzAllGreen(t *testing.T) {
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")
 	auditFile := filepath.Join(root, "audit.jsonl")
-	s := newReadyServer(t, dataDir, auditFile, &healthBacktester{})
+	cfg := config.Config{
+		Env: "test", Version: "9.9.9-test", DataDir: dataDir, AuditFile: auditFile,
+		APIKeys: "reader:read:ready-secret-0123456789",
+	}
+	s := newReadyServerConfig(t, cfg, &healthBacktester{})
 	code, body := decodeReady(t, s)
 	if code != http.StatusOK || body.Status != "ready" || body.Version != "9.9.9-test" || body.Env != "test" {
 		t.Fatalf("code=%d body=%+v", code, body)
 	}
-	if len(body.Checks) != 3 {
+	if len(body.Checks) != 4 {
 		t.Fatalf("checks = %+v", body.Checks)
 	}
-	wantOrder := []string{"data_dir", "audit", "engine"}
+	wantOrder := []string{"data_dir", "audit", "engine", "auth"}
 	for i, name := range wantOrder {
 		c := body.Checks[i]
 		if c.Name != name || !c.OK || c.Status != "ok" {
@@ -76,6 +90,9 @@ func TestReadyzAllGreen(t *testing.T) {
 	}
 	if ec := checkByName(t, body, "engine"); ec.Detail != "configured" {
 		t.Fatalf("engine detail = %q", ec.Detail)
+	}
+	if au := checkByName(t, body, "auth"); au.Detail != "API key required" {
+		t.Fatalf("auth detail = %q", au.Detail)
 	}
 	// The readiness probe leaves no temp files behind and creates the audit file.
 	entries, err := os.ReadDir(dataDir)
@@ -103,6 +120,10 @@ func TestReadyzDisabledOptionalDependencies(t *testing.T) {
 	}
 	if dd := checkByName(t, body, "data_dir"); !dd.OK || dd.Status != "ok" {
 		t.Fatalf("data_dir check = %+v", dd)
+	}
+	au := checkByName(t, body, "auth")
+	if !au.OK || au.Status != "disabled" || !strings.Contains(au.Detail, "unauthenticated") {
+		t.Fatalf("auth check = %+v", au)
 	}
 }
 

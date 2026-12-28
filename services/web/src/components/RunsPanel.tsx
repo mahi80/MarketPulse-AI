@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, errorMessage, runExportUrl } from "../api";
+import { api, downloadRunExport, errorMessage, runExportUrl } from "../api";
 import { fmtDateTime, fmtNum, fmtSignedPct } from "../format";
 import type { Run, RunSummary } from "../types";
 import { RunDetail } from "./RunDetail";
@@ -14,7 +14,17 @@ export function RunsPanel({ version }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Run | null>(null);
   const [selError, setSelError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [selLoading, setSelLoading] = useState<string | null>(null);
+
+  async function download(id: string, format: "json" | "csv") {
+    setExportError(null);
+    try {
+      await downloadRunExport(id, format);
+    } catch (err) {
+      setExportError(errorMessage(err));
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -55,6 +65,7 @@ export function RunsPanel({ version }: Props) {
           </button>
         </div>
         {error ? <div className="alert error">{error}</div> : null}
+        {exportError ? <div className="alert error">{exportError}</div> : null}
         {loading && runs.length === 0 ? (
           <div className="empty-inline">Loading runs…</div>
         ) : runs.length === 0 ? (
@@ -100,22 +111,24 @@ export function RunsPanel({ version }: Props) {
                         >
                           {selLoading === r.id ? "…" : "View"}
                         </button>
-                        <a
+                        <button
                           className="btn ghost small"
-                          href={runExportUrl(r.id, "json")}
-                          download
+                          type="button"
+                          data-export-url={runExportUrl(r.id, "json")}
                           title="Download full run as JSON"
+                          onClick={() => void download(r.id, "json")}
                         >
                           JSON
-                        </a>
-                        <a
+                        </button>
+                        <button
                           className="btn ghost small"
-                          href={runExportUrl(r.id, "csv")}
-                          download
+                          type="button"
+                          data-export-url={runExportUrl(r.id, "csv")}
                           title="Download trade log as CSV"
+                          onClick={() => void download(r.id, "csv")}
                         >
                           CSV
-                        </a>
+                        </button>
                       </div>
                     </td>
                   </tr>

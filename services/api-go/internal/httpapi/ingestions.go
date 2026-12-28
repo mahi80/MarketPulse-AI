@@ -80,7 +80,7 @@ func (s *Server) handleIngestionRun(w http.ResponseWriter, r *http.Request) {
 		files[name] = data
 	}
 
-	rep, err := s.ingest.Run(ingest.Request{Manifest: manifest, Files: files, DryRun: dryRun})
+	rep, err := s.ingest.Run(ingest.Request{Manifest: manifest, Files: files, DryRun: dryRun, Actor: actorFor(r)})
 	if err != nil {
 		switch {
 		case errors.Is(err, ingest.ErrInvalidManifest), errors.Is(err, ingest.ErrRequest), errors.Is(err, ingest.ErrValidation):

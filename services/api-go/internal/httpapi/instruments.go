@@ -126,7 +126,7 @@ func (s *Server) handleInstrumentSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "instrument_saved",
 		Subject: inst.Symbol,
 		Detail:  fmt.Sprintf("created=%t type=%s exchange=%s", created, inst.Type, inst.Exchange),
@@ -145,7 +145,7 @@ func (s *Server) handleInstrumentDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	_ = s.audit.Append(audit.Event{
-		Actor:   "api",
+		Actor:   actorFor(r),
 		Action:  "instrument_deleted",
 		Subject: strings.ToUpper(strings.TrimSpace(symbol)),
 	})
