@@ -89,4 +89,81 @@ export interface Meta {
   env: string;
   execution: string;
   backtest_enabled: boolean;
+  regime_enabled?: boolean;
+}
+
+// ---- Regime engine (Adaptive Regime Engine Phase 1) ----
+
+export type RegimeDimensionName = "trend" | "volatility" | "participation" | "event";
+
+export interface RegimeDimension {
+  name: RegimeDimensionName;
+  state: string;
+  confidence: number;
+  evidence?: string[];
+}
+
+export interface RegimeSnapshot {
+  version: string;
+  as_of_ts: number;
+  bar_index: number;
+  dimensions: RegimeDimension[];
+}
+
+export interface RegimeTimelinePoint {
+  ts: number;
+  trend: string;
+  volatility: string;
+  participation: string;
+  event: string;
+}
+
+export interface RegimeReport {
+  version: string;
+  as_of_ts: number;
+  bars: number;
+  snapshot: RegimeSnapshot;
+  timeline: RegimeTimelinePoint[];
+}
+
+export interface PlaybookBounds {
+  max_qty: number;
+  size_multiplier: number;
+  stop_multiple: number;
+  entry_cutoff_ist: string;
+  max_holding_minutes: number;
+}
+
+export interface Playbook {
+  id: string;
+  version: string;
+  name: string;
+  mode: "paper-proposal" | "alert-only";
+  priority: number;
+  strategy: string;
+  summary: string;
+  controls: string[];
+  bounds: PlaybookBounds;
+  fallback: boolean;
+}
+
+export interface PlaybookSelection {
+  registry_version: string;
+  playbook: Playbook;
+  mode: "paper-proposal" | "alert-only";
+  fallback: boolean;
+  matched_confidence: number;
+  rationale: string;
+}
+
+export interface RegimeConfig {
+  min_dwell_bars?: number;
+  confidence_threshold?: number;
+  exchange?: "nse" | "bse";
+}
+
+export interface RegimeResponse {
+  symbol: string;
+  report: RegimeReport;
+  playbook: PlaybookSelection;
 }

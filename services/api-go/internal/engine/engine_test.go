@@ -108,3 +108,69 @@ func TestBacktestTransportError(t *testing.T) {
 		t.Fatalf("want transport error (not ErrRejected), got %v", err)
 	}
 }
+
+func TestRegimeHappyPath(t *testing.T) {
+	var gotStdin []byte
+	c := &Client{
+		Bin:     "fake-engine",
+		Timeout: time.Second,
+		run: func(ctx context.Context, bin string, stdin []byte) ([]byte, error) {
+			gotStdin = stdin
+			return []byte(`{"ok":true,"report":{"version":"regime-v1","as_of_ts":400,"bars":4,"snapshot":{"version":"regime-v1","as_of_ts":400,"bar_index":3,"dimensions":[{"name":"trend","state":"trend-up","confidence":0.8,"evidence":["gap=+0.20%"]},{"name":"volatility","state":"normal","confidence":0.9,"evidence":["percentile=0.50"]}]},"timeline":[{"ts":100,"trend":"uncertain","volatility":"uncertain","participation":"uncertain","event":"normal"},{"ts":400,"trend":"trend-up","volatility":"normal","participation":"normal","event":"normal"}]}}`), nil
+		},
+	}
+	dwell := 4
+	thr := 0.6
+	rep, err := c.Regime(context.Background(), RegimeRequest{
+		Symbol: "SHOULD-NOT-REACH-ENGINE",
+		Bars:   []Bar{{Ts: 100, Open: 100, High: 101, Low: 99, Close: 100.5, Volume: 10}},
+		Regime: &RegimeConfig{MinDwellBars: &dwell, ConfidenceThreshold: &thr, Exchange: "bse"},
+	})
+	if err != nil {
+		t.Fatalf("Regime: %v", err)
+	}
+	if rep.Version != "regime-v1" || rep.AsOfTs != 400 || rep.Bars != 4 {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+	if len(rep.Snapshot.Dimensions) != 2 || rep.Snapshot.Dimensions[0].State != "trend-up" {
+		t.Fatalf("unexpected snapshot: %+v", rep.Snapshot)
+	}
+	if len(rep.Timeline) != 2 || rep.Timeline[1].Event != "normal" {
+		t.Fatalf("unexpected timeline: %+v", rep.Timeline)
+	}
+	var sent map[string]any
+	if err := json.Unmarshal(gotStdin, &sent); err != nil {
+		t.Fatalf("stdin not JSON: %v", err)
+	}
+	if sent["action"] != "regime" {
+		t.Fatalf("action = %v", sent["action"])
+	}
+	if _, ok := sent["symbol"]; ok {
+		t.Fatalf("symbol must be stripped before reaching the sidecar: %v", sent["symbol"])
+	}
+	regime, _ := sent["regime"].(map[string]any)
+	if regime["exchange"] != "bse" || regime["min_dwell_bars"] != float64(4) {
+		t.Fatalf("regime config not forwarded: %v", sent["regime"])
+	}
+}
+
+func TestRegimeRejectedAndGarbage(t *testing.T) {
+	c := &Client{
+		Bin:     "fake",
+		Timeout: time.Second,
+		run: func(ctx context.Context, bin string, stdin []byte) ([]byte, error) {
+			return []byte(`{"ok":false,"error":"regime.exchange: unknown exchange \"nyse\""}`), errors.New("exit status 1")
+		},
+	}
+	_, err := c.Regime(context.Background(), RegimeRequest{})
+	if !errors.Is(err, ErrRejected) || !strings.Contains(err.Error(), "exchange") {
+		t.Fatalf("want ErrRejected with message, got %v", err)
+	}
+
+	c.run = func(ctx context.Context, bin string, stdin []byte) ([]byte, error) {
+		return []byte(`{"ok":true,"report":null}`), nil
+	}
+	if _, err := c.Regime(context.Background(), RegimeRequest{}); !errors.Is(err, ErrRejected) {
+		t.Fatalf("want ErrRejected for null report, got %v", err)
+	}
+}

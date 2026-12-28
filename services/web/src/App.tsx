@@ -2,14 +2,16 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
 import { BarsPanel } from "./components/BarsPanel";
 import { BacktestForm, runSubtitle } from "./components/BacktestForm";
+import { RegimePanel } from "./components/RegimePanel";
 import { RunDetail } from "./components/RunDetail";
 import { RunsPanel } from "./components/RunsPanel";
 import type { Meta, Run, SymbolInfo } from "./types";
 
-type Tab = "backtest" | "data" | "runs";
+type Tab = "backtest" | "regime" | "data" | "runs";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "backtest", label: "Backtest" },
+  { id: "regime", label: "Regime" },
   { id: "data", label: "Data" },
   { id: "runs", label: "Runs" },
 ];
@@ -119,6 +121,14 @@ export default function App() {
             symbols={symbols}
             symbolsError={symbolsError}
             onImported={handleImported}
+          />
+        ) : null}
+
+        {tab === "regime" ? (
+          <RegimePanel
+            symbols={symbols}
+            enabled={meta ? meta.regime_enabled !== false : true}
+            onGoToData={() => setTab("data")}
           />
         ) : null}
 

@@ -7,14 +7,17 @@
 //!
 //! Request:  {"action": "version"}
 //!           {"action": "backtest", "bars": [Bar...], "strategy": {...}, "config": {...}}
+//!           {"action": "regime", "bars": [Bar...], "regime": {...}}
 //! Response: {"ok": true, ...} or {"ok": false, "error": "..."} (exit code 1).
 
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 use mp_engine::backtest::{run, BacktestConfig, Bar, Order, Strategy};
+use mp_engine::calendar::{Exchange, HolidayCalendar};
 use mp_engine::costs::Segment;
 use mp_engine::indicators::ema;
+use mp_engine::regime::{classify_report, RegimeConfig};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -25,6 +28,14 @@ struct Request {
     bars: Vec<Bar>,
     strategy: Option<StrategySpec>,
     config: Option<ConfigSpec>,
+    regime: Option<RegimeSpec>,
+}
+
+#[derive(Deserialize, Default)]
+struct RegimeSpec {
+    min_dwell_bars: Option<usize>,
+    confidence_threshold: Option<f64>,
+    exchange: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -127,16 +138,8 @@ fn build_config(spec: ConfigSpec, bars_len: usize) -> Result<BacktestConfig, Str
     Ok(cfg)
 }
 
-fn backtest(req: Request) -> Result<Value, String> {
-    let spec = req.strategy.unwrap_or(StrategySpec::EmaCross {
-        fast: 9,
-        slow: 21,
-        qty: 1.0,
-    });
-    let cfg = build_config(req.config.unwrap_or_default(), req.bars.len())?;
-
-    // Validate bars before running.
-    for (i, b) in req.bars.iter().enumerate() {
+fn validate_bars(bars: &[Bar]) -> Result<(), String> {
+    for (i, b) in bars.iter().enumerate() {
         let finite = [b.open, b.high, b.low, b.close, b.volume]
             .iter()
             .all(|v| v.is_finite());
@@ -150,6 +153,18 @@ fn backtest(req: Request) -> Result<Value, String> {
             return Err(format!("bars[{i}]: volume must be >= 0"));
         }
     }
+    Ok(())
+}
+
+fn backtest(req: Request) -> Result<Value, String> {
+    let spec = req.strategy.unwrap_or(StrategySpec::EmaCross {
+        fast: 9,
+        slow: 21,
+        qty: 1.0,
+    });
+    let cfg = build_config(req.config.unwrap_or_default(), req.bars.len())?;
+
+    validate_bars(&req.bars)?;
 
     let mut strategy: Box<dyn Strategy> = match spec {
         StrategySpec::EmaCross { fast, slow, qty } => {
@@ -179,6 +194,35 @@ fn backtest(req: Request) -> Result<Value, String> {
     Ok(json!({"ok": true, "report": report}))
 }
 
+fn regime(req: Request) -> Result<Value, String> {
+    if req.bars.is_empty() {
+        return Err("bars: at least 1 bar required".into());
+    }
+    validate_bars(&req.bars)?;
+    let mut cfg = RegimeConfig::default();
+    let spec = req.regime.unwrap_or_default();
+    if let Some(v) = spec.min_dwell_bars {
+        if !(1..=1000).contains(&v) {
+            return Err("regime.min_dwell_bars must be within 1..=1000".into());
+        }
+        cfg.min_dwell_bars = v;
+    }
+    if let Some(v) = spec.confidence_threshold {
+        if !(v.is_finite() && (0.0..=1.0).contains(&v)) {
+            return Err("regime.confidence_threshold must be within 0..=1".into());
+        }
+        cfg.confidence_threshold = v;
+    }
+    let exchange = match spec.exchange.as_deref().unwrap_or("nse") {
+        "nse" | "NSE" => Exchange::Nse,
+        "bse" | "BSE" => Exchange::Bse,
+        other => return Err(format!("regime.exchange: unknown exchange {other:?}")),
+    };
+    let report = classify_report(&req.bars, &cfg, exchange, &HolidayCalendar::default())
+        .ok_or_else(|| "regime: no report for empty bars".to_string())?;
+    Ok(json!({"ok": true, "report": report}))
+}
+
 fn handle(input: &str) -> (u8, String) {
     let req: Request = match serde_json::from_str(input) {
         Ok(r) => r,
@@ -191,6 +235,10 @@ fn handle(input: &str) -> (u8, String) {
                 .to_string(),
         ),
         "backtest" => match backtest(req) {
+            Ok(v) => (0, v.to_string()),
+            Err(msg) => (1, err_json(&msg)),
+        },
+        "regime" => match regime(req) {
             Ok(v) => (0, v.to_string()),
             Err(msg) => (1, err_json(&msg)),
         },
@@ -342,5 +390,62 @@ mod tests {
         let (code, out) = handle(&req.to_string());
         assert_eq!(code, 1);
         assert!(parse(&out)["error"].as_str().unwrap().contains("segment"));
+    }
+
+    #[test]
+    fn regime_action_ok() {
+        let req = json!({
+            "action": "regime",
+            "bars": rising_bars(60),
+            "regime": {"min_dwell_bars": 3, "confidence_threshold": 0.55, "exchange": "nse"}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        assert_eq!(v["ok"], true);
+        let rep = &v["report"];
+        assert_eq!(rep["version"], "regime-v1");
+        assert_eq!(rep["bars"], 60);
+        assert_eq!(rep["timeline"].as_array().unwrap().len(), 60);
+        let dims = rep["snapshot"]["dimensions"].as_array().unwrap();
+        assert_eq!(dims.len(), 4);
+        assert_eq!(dims[0]["name"], "trend");
+        assert_eq!(dims[0]["state"], "trend-up");
+        assert!(dims[0]["confidence"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn regime_rejects_bad_input() {
+        let req = json!({"action": "regime", "bars": []});
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 1);
+        assert!(parse(&out)["error"].as_str().unwrap().contains("at least 1"));
+
+        let req = json!({
+            "action": "regime",
+            "bars": rising_bars(10),
+            "regime": {"confidence_threshold": 1.5}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 1);
+        assert!(parse(&out)["error"].as_str().unwrap().contains("confidence_threshold"));
+
+        let req = json!({
+            "action": "regime",
+            "bars": rising_bars(10),
+            "regime": {"exchange": "nyse"}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 1);
+        assert!(parse(&out)["error"].as_str().unwrap().contains("exchange"));
+
+        let req = json!({
+            "action": "regime",
+            "bars": rising_bars(10),
+            "regime": {"min_dwell_bars": 0}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 1);
+        assert!(parse(&out)["error"].as_str().unwrap().contains("min_dwell_bars"));
     }
 }

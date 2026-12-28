@@ -2,6 +2,8 @@ import type {
   BacktestConfig,
   ImportResult,
   Meta,
+  RegimeConfig,
+  RegimeResponse,
   Report,
   Run,
   RunSummary,
@@ -63,6 +65,13 @@ export const api = {
     request<{ runs: RunSummary[] }>("/api/v1/backtests").then((r) => r.runs ?? []),
 
   getRun: (id: string) => request<Run>(`/api/v1/backtests/${encodeURIComponent(id)}`),
+
+  regime: (symbol: string, config?: RegimeConfig) =>
+    request<RegimeResponse>("/api/v1/regime", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ symbol, config }),
+    }),
 };
 
 export function errorMessage(e: unknown): string {

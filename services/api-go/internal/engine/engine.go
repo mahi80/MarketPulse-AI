@@ -114,30 +114,24 @@ func execRunner(ctx context.Context, bin string, stdin []byte) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-type response struct {
-	OK     bool    `json:"ok"`
-	Error  string  `json:"error"`
-	Report *Report `json:"report"`
+type envelope struct {
+	OK     bool            `json:"ok"`
+	Error  string          `json:"error"`
+	Report json.RawMessage `json:"report"`
 }
 
-// Backtest runs a backtest in the engine and returns its report.
-func (c *Client) Backtest(ctx context.Context, req BacktestRequest) (*Report, error) {
-	req.Action = "backtest"
-	req.Symbol = "" // resolved upstream; the sidecar only understands bars
-	payload, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("engine: encode request: %w", err)
-	}
-
+// invoke runs one sidecar request and returns the raw `report` payload,
+// translating structured rejections, timeouts and transport failures.
+func (c *Client) invoke(ctx context.Context, payload []byte) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 
 	out, runErr := c.run(ctx, c.Bin, payload)
 
-	var resp response
-	decodeErr := json.Unmarshal(out, &resp)
-	if resp.Error != "" {
-		return nil, fmt.Errorf("%w: %s", ErrRejected, resp.Error)
+	var env envelope
+	decodeErr := json.Unmarshal(out, &env)
+	if env.Error != "" {
+		return nil, fmt.Errorf("%w: %s", ErrRejected, env.Error)
 	}
 	if runErr != nil {
 		if errors.Is(runErr, context.DeadlineExceeded) {
@@ -148,8 +142,92 @@ func (c *Client) Backtest(ctx context.Context, req BacktestRequest) (*Report, er
 	if decodeErr != nil {
 		return nil, fmt.Errorf("engine: decode response: %w", decodeErr)
 	}
-	if !resp.OK || resp.Report == nil {
+	if !env.OK || len(env.Report) == 0 || string(env.Report) == "null" {
 		return nil, fmt.Errorf("%w: empty report", ErrRejected)
 	}
-	return resp.Report, nil
+	return env.Report, nil
+}
+
+// Backtest runs a backtest in the engine and returns its report.
+func (c *Client) Backtest(ctx context.Context, req BacktestRequest) (*Report, error) {
+	req.Action = "backtest"
+	req.Symbol = "" // resolved upstream; the sidecar only understands bars
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("engine: encode request: %w", err)
+	}
+	raw, err := c.invoke(ctx, payload)
+	if err != nil {
+		return nil, err
+	}
+	var rep Report
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		return nil, fmt.Errorf("engine: decode report: %w", err)
+	}
+	return &rep, nil
+}
+
+// RegimeConfig mirrors the sidecar's `regime` tuning overrides. Nil fields use
+// the engine defaults (min_dwell_bars=3, confidence_threshold=0.55, exchange=nse).
+type RegimeConfig struct {
+	MinDwellBars        *int     `json:"min_dwell_bars,omitempty"`
+	ConfidenceThreshold *float64 `json:"confidence_threshold,omitempty"`
+	Exchange            string   `json:"exchange,omitempty"`
+}
+
+type RegimeRequest struct {
+	Action string `json:"action"`
+	// Symbol is resolved by the HTTP layer; never sent to the sidecar.
+	Symbol string        `json:"symbol,omitempty"`
+	Bars   []Bar         `json:"bars"`
+	Regime *RegimeConfig `json:"regime,omitempty"`
+}
+
+type RegimeDimension struct {
+	Name       string   `json:"name"`
+	State      string   `json:"state"`
+	Confidence float64  `json:"confidence"`
+	Evidence   []string `json:"evidence"`
+}
+
+type RegimeSnapshot struct {
+	Version    string            `json:"version"`
+	AsOfTs     int64             `json:"as_of_ts"`
+	BarIndex   int               `json:"bar_index"`
+	Dimensions []RegimeDimension `json:"dimensions"`
+}
+
+type RegimeTimelinePoint struct {
+	Ts            int64  `json:"ts"`
+	Trend         string `json:"trend"`
+	Volatility    string `json:"volatility"`
+	Participation string `json:"participation"`
+	Event         string `json:"event"`
+}
+
+type RegimeReport struct {
+	Version  string                `json:"version"`
+	AsOfTs   int64                 `json:"as_of_ts"`
+	Bars     int                   `json:"bars"`
+	Snapshot RegimeSnapshot        `json:"snapshot"`
+	Timeline []RegimeTimelinePoint `json:"timeline"`
+}
+
+// Regime classifies the market regime vector (Adaptive Regime Engine Phase 1).
+func (c *Client) Regime(ctx context.Context, req RegimeRequest) (*RegimeReport, error) {
+	req.Action = "regime"
+	req.Symbol = ""
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("engine: encode request: %w", err)
+	}
+	raw, err := c.invoke(ctx, payload)
+	if err != nil {
+		return nil, err
+	}
+	var rep RegimeReport
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		return nil, fmt.Errorf("engine: decode regime report: %w", err)
+	}
+	return &rep, nil
 }

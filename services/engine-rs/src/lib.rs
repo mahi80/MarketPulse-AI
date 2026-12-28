@@ -8,9 +8,11 @@
 //! - [`greeks`]: Black-Scholes-Merton pricing, Greeks and implied volatility.
 //! - [`costs`]: Indian F&O cost model (STT, exchange charges, stamp duty, SEBI fee, GST, brokerage).
 //! - [`backtest`]: event-driven bar backtester that executes signals at the next bar open.
+//! - [`regime`]: deterministic market-regime classifier (Adaptive Regime Engine Phase 1).
 
 pub mod backtest;
 pub mod calendar;
 pub mod costs;
 pub mod greeks;
 pub mod indicators;
+pub mod regime;
