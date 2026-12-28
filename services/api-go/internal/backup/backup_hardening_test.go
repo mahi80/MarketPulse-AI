@@ -117,6 +117,23 @@ func TestBackupIncludesPostgresDumpExcludesTransientAndEncrypts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dataDir, ".receipts.123.tmp"), []byte("partial"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "bars"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"RELIANCE.123456.tmp",
+		"RELIANCE.meta.654321.tmp",
+		"RELIANCE.csv.777777.tmp",
+		"RELIANCE.meta.json.888888.tmp",
+		".RELIANCE.csv.999999.tmp",
+	} {
+		if err := os.WriteFile(filepath.Join(dataDir, "bars", name), []byte("partial-bar"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "bars", "RELIANCE.csv"), []byte("ts,open,high,low,close,volume\n1,10,11,9,10,5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dataDir, ".write.lock"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -180,8 +197,66 @@ func TestBackupIncludesPostgresDumpExcludesTransientAndEncrypts(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(restored, "data", ".receipts.123.tmp")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("temp file restored: %v", err)
 	}
+	for _, name := range []string{
+		"RELIANCE.123456.tmp",
+		"RELIANCE.meta.654321.tmp",
+		"RELIANCE.csv.777777.tmp",
+		"RELIANCE.meta.json.888888.tmp",
+		".RELIANCE.csv.999999.tmp",
+	} {
+		if _, err := os.Stat(filepath.Join(restored, "data", "bars", name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("bar temp %s restored: %v", name, err)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(restored, "data", "bars", "RELIANCE.csv")); err != nil || !strings.Contains(string(got), "ts,open") {
+		t.Fatalf("restored bar csv = %q err=%v", got, err)
+	}
 	if _, err := os.Stat(filepath.Join(restored, "data", "receipts", "rcpt-1.json")); err != nil {
 		t.Fatalf("data file missing after restore: %v", err)
+	}
+}
+
+type mutatingWriter struct {
+	buf  bytes.Buffer
+	path string
+	done bool
+}
+
+func (m *mutatingWriter) Write(p []byte) (int, error) {
+	if !m.done {
+		m.done = true
+		if err := os.WriteFile(m.path, []byte("modified-during-backup"), 0o644); err != nil {
+			return 0, err
+		}
+	}
+	return m.buf.Write(p)
+}
+
+func TestBackupDetectsConcurrentModificationAndLeavesPartialOutputInvalid(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(filepath.Join(dataDir, "bars"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dataDir, "bars", "RELIANCE.csv")
+	if err := os.WriteFile(target, []byte("ts,open,high,low,close,volume\n1,10,11,9,10,5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := &mutatingWriter{path: target}
+	_, err := Create(w, dataDir, "", Options{})
+	if err == nil || !strings.Contains(err.Error(), "file changed during backup") {
+		t.Fatalf("err = %v, want file changed during backup", err)
+	}
+	got, rerr := os.ReadFile(target)
+	if rerr != nil || string(got) != "modified-during-backup" {
+		t.Fatalf("persistent modified file = %q err=%v", got, rerr)
+	}
+	if _, verr := Verify(bytes.NewReader(w.buf.Bytes())); verr == nil {
+		t.Fatal("incomplete archive verified successfully; partial backup must not be valid")
+	}
+	entries, _ := os.ReadDir(dataDir)
+	if len(entries) != 1 || entries[0].Name() != "bars" {
+		t.Fatalf("backup left artifacts in data dir: %v", entries)
 	}
 }
 
@@ -292,10 +367,50 @@ exit 1
 	if err == nil || strings.Contains(err.Error(), secret) {
 		t.Fatalf("missing binary err = %v", err)
 	}
+	err = RestorePostgres(context.Background(), "postgres://u:"+secret+"@localhost:5432/mpdb", filepath.Join(t.TempDir(), "a.dump"), filepath.Join(t.TempDir(), "missing-pg-restore"))
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("missing pg_restore err = %v", err)
+	}
 	if _, perr := ParseDatabaseURL("postgres://u:" + secret + "@[bad"); perr == nil || strings.Contains(perr.Error(), secret) {
 		t.Fatalf("parse err = %v", perr)
 	}
 	if _, perr := ParseDatabaseURL(""); perr == nil {
 		t.Fatal("expected empty url error")
+	}
+}
+
+func TestRestorePostgresFailureRedactsSecretsAndPreservesDump(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("requires POSIX shell")
+	}
+	secret := "restore-s3cret-password"
+	fake := writeFakeTool(t, `#!/bin/sh
+echo "restore failed for postgres://u:restore-s3cret-password@h/db password=restore-s3cret-password" >&2
+exit 1
+`)
+	dir := t.TempDir()
+	dumpPath := filepath.Join(dir, "postgres.dump")
+	original := []byte("PGDMP-original-dump-bytes")
+	if err := os.WriteFile(dumpPath, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dbURL := "postgres://u:" + secret + "@localhost:5432/mpdb"
+	err := RestorePostgres(context.Background(), dbURL, dumpPath, fake)
+	if err == nil {
+		t.Fatal("expected restore failure")
+	}
+	if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), dbURL) {
+		t.Fatalf("secret leaked in restore error: %v", err)
+	}
+	if !strings.Contains(err.Error(), "redacted") {
+		t.Fatalf("restore error should include redacted stderr context: %v", err)
+	}
+	got, rerr := os.ReadFile(dumpPath)
+	if rerr != nil || !bytes.Equal(got, original) {
+		t.Fatalf("dump mutated after failed restore: %q err=%v", got, rerr)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 || entries[0].Name() != "postgres.dump" {
+		t.Fatalf("failed restore left artifacts: %v", entries)
 	}
 }

@@ -76,8 +76,31 @@ func writeFull(w io.Writer, b []byte) error {
 	return nil
 }
 
-// CleanupStaleTemps removes abandoned WriteExclusive temp files older than
-// maxAge in dir. Only regular files whose names match ".<base>.*.tmp" are
+// IsTempName reports whether name is an atomic-write temp file created by
+// CreateTemp with a ".*.tmp" pattern, in either the dot-prefixed form
+// ".<base>.<random>.tmp" (WriteExclusive, journals) or the legacy store form
+// "<base>.<random>.tmp" (bars, runs, reviews, watchlists). The final two dot
+// components must be a non-empty base and a numeric random suffix, so ordinary
+// files are not misclassified.
+func IsTempName(name string) bool {
+	if name == "" || filepath.Base(name) != name || !strings.HasSuffix(name, ".tmp") {
+		return false
+	}
+	trimmed := strings.TrimSuffix(name, ".tmp")
+	dot := strings.LastIndex(trimmed, ".")
+	if dot <= 0 || dot == len(trimmed)-1 {
+		return false
+	}
+	for _, r := range trimmed[dot+1:] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// CleanupStaleTemps removes abandoned atomic-write temp files older than
+// maxAge in dir. Only regular files whose names satisfy IsTempName are
 // considered; symlinks, directories and recently modified files (possibly
 // belonging to a concurrent writer) are left untouched. It returns the number
 // of files removed.
@@ -98,13 +121,11 @@ func CleanupStaleTemps(dir string, maxAge time.Duration, now time.Time) (int, er
 	cutoff := now.Add(-maxAge)
 	removed := 0
 	var firstErr error
-	for _, e := range entries {
-		name := e.Name()
-		// WriteExclusive temp names are ".<base>.*.tmp"; require at least
-		// three dots so unrelated dotfiles are not swept up.
-		if !strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".tmp") || strings.Count(name, ".") < 3 {
-			continue
-		}
+		for _, e := range entries {
+			name := e.Name()
+			if !IsTempName(name) {
+				continue
+			}
 		info, err := os.Lstat(filepath.Join(dir, name))
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) && firstErr == nil {

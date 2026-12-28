@@ -123,6 +123,78 @@ func TestCleanupStaleTempsMissingDirectoryIsNoop(t *testing.T) {
 	}
 }
 
+func TestIsTempNameCoversStoreTempPatterns(t *testing.T) {
+	temps := []string{
+		".entry.json.123456.tmp",
+		"RELIANCE.123456.tmp",
+		"RELIANCE.meta.654321.tmp",
+		"RELIANCE.csv.777.tmp",
+		"RELIANCE.meta.json.888.tmp",
+		".tx-20261229T120000Z-deadbeef.json.999.tmp",
+	}
+	for _, name := range temps {
+		if !IsTempName(name) {
+			t.Errorf("IsTempName(%q) = false, want true", name)
+		}
+	}
+	notTemps := []string{
+		"", "entry.json", "RELIANCE.csv", "RELIANCE.meta.json",
+		"foo.tmp", "foo.bar.tmp", "foo.12a.tmp", "dir/foo.123.tmp",
+		".write.lock", ".write.lock.marker", "foo.123.tmp.bak",
+	}
+	for _, name := range notTemps {
+		if IsTempName(name) {
+			t.Errorf("IsTempName(%q) = true, want false", name)
+		}
+	}
+}
+
+func TestCleanupStaleTempsRemovesLegacyStoreTemps(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	old := time.Now().Add(-48 * time.Hour)
+	stale := []string{
+		filepath.Join(dir, "RELIANCE.111111.tmp"),
+		filepath.Join(dir, "RELIANCE.meta.222222.tmp"),
+		filepath.Join(dir, "RELIANCE.meta.json.333333.tmp"),
+		filepath.Join(dir, ".receipts.444444.tmp"),
+	}
+	fresh := filepath.Join(dir, "RELIANCE.555555.tmp")
+	normal := []string{
+		filepath.Join(dir, "RELIANCE.csv"),
+		filepath.Join(dir, "RELIANCE.meta.json"),
+		filepath.Join(dir, "foo.tmp"),
+		filepath.Join(dir, ".hidden"),
+	}
+	for _, p := range append(append([]string{}, stale...), append([]string{fresh}, normal...)...) {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range stale {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := CleanupStaleTemps(dir, 24*time.Hour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != len(stale) {
+		t.Fatalf("removed=%d, want %d", removed, len(stale))
+	}
+	for _, p := range stale {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("stale temp %s still exists: %v", filepath.Base(p), err)
+		}
+	}
+	for _, p := range append([]string{fresh}, normal...) {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("%s removed unexpectedly: %v", filepath.Base(p), err)
+		}
+	}
+}
+
 func TestWriteExclusiveDataUnchanged(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "entry.json")

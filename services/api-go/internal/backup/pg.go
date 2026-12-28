@@ -182,8 +182,10 @@ func DumpPostgres(ctx context.Context, databaseURL, outPath, pgDumpBin string) e
 }
 
 // RestorePostgres restores a custom-format dump into targetDatabaseURL using
-// pg_restore with --clean --if-exists --no-owner --exit-on-error. The target
-// database must already exist. Credentials are passed only via environment.
+// pg_restore with --clean --if-exists --no-owner --exit-on-error in a single
+// transaction so a failed restore rolls back instead of leaving a partially
+// dropped/restored database. The target database must already exist.
+// Credentials are passed only via environment.
 func RestorePostgres(ctx context.Context, targetDatabaseURL, dumpPath, pgRestoreBin string) error {
 	c, err := ParseDatabaseURL(targetDatabaseURL)
 	if err != nil {
@@ -204,7 +206,7 @@ func RestorePostgres(ctx context.Context, targetDatabaseURL, dumpPath, pgRestore
 	}
 	args := []string{
 		"--clean", "--if-exists", "--no-owner", "--no-privileges",
-		"--exit-on-error", "--dbname=" + c.Database, dumpPath,
+		"--exit-on-error", "--single-transaction", "--dbname=" + c.Database, dumpPath,
 	}
 	return runPG(ctx, pgRestoreBin, args, c, targetDatabaseURL)
 }

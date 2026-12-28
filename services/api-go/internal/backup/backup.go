@@ -26,6 +26,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/atomicfile"
 )
 
 const (
@@ -263,14 +265,15 @@ func Create(w io.Writer, dataDir, auditFile string, opts Options) (*Manifest, er
 	return man, nil
 }
 
-// isTransientFile excludes atomic-write temp files (".<name>.tmp") and the
-// single-writer lock marker from backups; they are runtime artifacts, not data.
+// isTransientFile excludes atomic-write temp files (both ".<name>.<rand>.tmp"
+// and store temp names such as "<symbol>.<rand>.tmp") and the single-writer
+// lock marker from backups; they are runtime artifacts, not durable data.
 func isTransientFile(fsPath, rel string) bool {
 	base := filepath.Base(fsPath)
 	if base == ".write.lock" || base == ".write.lock.marker" {
 		return true
 	}
-	if strings.HasPrefix(base, ".") && strings.HasSuffix(base, ".tmp") {
+	if atomicfile.IsTempName(base) {
 		return true
 	}
 	slashRel := filepath.ToSlash(rel)

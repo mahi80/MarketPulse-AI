@@ -363,6 +363,10 @@ func (s *Store) writeUnlocked(symbol string, all []engine.Bar) (string, error) {
 		_ = tmp.Close()
 		return "", fmt.Errorf("bars: flush: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("bars: sync temp file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("bars: close temp file: %w", err)
 	}

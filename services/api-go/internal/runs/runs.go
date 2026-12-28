@@ -109,6 +109,11 @@ func (s *Store) Save(run *Run) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("runs: write: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("runs: sync: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("runs: close: %w", err)

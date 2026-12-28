@@ -390,6 +390,11 @@ func (s *Store) write(e *Entry) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("journal: write: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("journal: sync: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("journal: close: %w", err)

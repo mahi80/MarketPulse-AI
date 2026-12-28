@@ -199,6 +199,10 @@ func (s *Store) writeMetaUnlocked(symbol string, m Meta) error {
 		_ = tmp.Close()
 		return fmt.Errorf("%w: write metadata for %s: %v", ErrStore, symbol, err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("%w: sync metadata for %s: %v", ErrStore, symbol, err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("%w: close metadata temp file: %v", ErrStore, err)
 	}
