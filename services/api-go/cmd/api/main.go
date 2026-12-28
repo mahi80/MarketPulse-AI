@@ -47,6 +47,7 @@ func main() {
 		log.Error("api_config_invalid", "err", err)
 		os.Exit(1)
 	}
+	defer func() { _ = api.Close() }()
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           api.Handler(),

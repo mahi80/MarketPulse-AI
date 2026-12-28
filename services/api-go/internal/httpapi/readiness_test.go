@@ -72,14 +72,20 @@ func TestReadyzAllGreen(t *testing.T) {
 	if code != http.StatusOK || body.Status != "ready" || body.Version != "9.9.9-test" || body.Env != "test" {
 		t.Fatalf("code=%d body=%+v", code, body)
 	}
-	if len(body.Checks) != 4 {
+	if len(body.Checks) != 7 {
 		t.Fatalf("checks = %+v", body.Checks)
 	}
-	wantOrder := []string{"data_dir", "audit", "engine", "auth"}
+	wantOrder := []string{"data_dir", "audit", "engine", "auth", "database", "llm", "stt"}
 	for i, name := range wantOrder {
 		c := body.Checks[i]
-		if c.Name != name || !c.OK || c.Status != "ok" {
+		if c.Name != name || !c.OK {
 			t.Fatalf("check[%d] = %+v, want %s ok", i, c, name)
+		}
+		if i < 4 && c.Status != "ok" {
+			t.Fatalf("check[%d] = %+v, want ok status", i, c)
+		}
+		if i >= 4 && (c.Status != "disabled" || c.Detail == "") {
+			t.Fatalf("check[%d] = %+v, want disabled with detail", i, c)
 		}
 	}
 	if dc := checkByName(t, body, "data_dir"); dc.Detail != "writable" {
@@ -124,6 +130,12 @@ func TestReadyzDisabledOptionalDependencies(t *testing.T) {
 	au := checkByName(t, body, "auth")
 	if !au.OK || au.Status != "disabled" || !strings.Contains(au.Detail, "unauthenticated") {
 		t.Fatalf("auth check = %+v", au)
+	}
+	for _, name := range []string{"database", "llm", "stt"} {
+		c := checkByName(t, body, name)
+		if !c.OK || c.Status != "disabled" || c.Detail == "" {
+			t.Fatalf("%s check = %+v", name, c)
+		}
 	}
 }
 

@@ -1,0 +1,8 @@
+# Speech-to-text sidecar dependencies (scripts/stt-service.py).
+# av must stay below 17: faster-whisper 1.2.1 calls av.open(metadata_errors=...)
+# which PyAV 19 removed, breaking transcription at runtime.
+faster-whisper==1.2.1
+fastapi==0.169.1
+uvicorn==0.58.0
+python-multipart==0.0.37
+av==16.1.0

@@ -26,18 +26,45 @@ type Config struct {
 	// APIKeys configures API-key authentication for /api/* (env: API_KEYS).
 	// Comma-separated actor:scope:secret entries; empty disables auth outside production.
 	APIKeys string
+	// DatabaseURL enables PostgreSQL-backed accounts and the assistant store
+	// (env: DATABASE_URL, e.g. postgres://user:pass@host:5432/db?sslmode=disable).
+	// Empty disables /api/v1/account/* and /api/v1/assistant/* with 503.
+	DatabaseURL string
+	// OllamaURL is the optional local Ollama base URL for assistant replies
+	// (env: OLLAMA_URL). Empty makes the assistant use safe fallback replies.
+	OllamaURL string
+	// OllamaModel is the Ollama model used for assistant chat (env: OLLAMA_MODEL,
+	// default qwen2.5:7b).
+	OllamaModel string
+	// STTURL is the optional speech-to-text service base URL for assistant
+	// transcription (env: STT_URL). Empty disables transcription with 503.
+	STTURL string
+	// AccountSessionTTL bounds account session lifetime (env: ACCOUNT_SESSION_TTL,
+	// Go duration, default 720h).
+	AccountSessionTTL time.Duration
+	// LLMTimeout bounds one Ollama chat call (env: LLM_TIMEOUT, Go duration, default 60s).
+	LLMTimeout time.Duration
+	// STTTimeout bounds one speech-to-text call (env: STT_TIMEOUT, Go duration, default 120s).
+	STTTimeout time.Duration
 }
 
 func Load() Config {
 	return Config{
-		Port:          getenv("PORT", "8080"),
-		Env:           getenv("APP_ENV", "development"),
-		Version:       getenv("APP_VERSION", "0.1.0-dev"),
-		AuditFile:     getenv("AUDIT_FILE", "audit.jsonl"),
-		DataDir:       getenv("DATA_DIR", "data"),
-		EngineBin:     getenv("ENGINE_BIN", ""),
-		EngineTimeout: getenvDuration("ENGINE_TIMEOUT", 10*time.Second),
-		APIKeys:       getenv("API_KEYS", ""),
+		Port:              getenv("PORT", "8080"),
+		Env:               getenv("APP_ENV", "development"),
+		Version:           getenv("APP_VERSION", "0.1.0-dev"),
+		AuditFile:         getenv("AUDIT_FILE", "audit.jsonl"),
+		DataDir:           getenv("DATA_DIR", "data"),
+		EngineBin:         getenv("ENGINE_BIN", ""),
+		EngineTimeout:     getenvDuration("ENGINE_TIMEOUT", 10*time.Second),
+		APIKeys:           getenv("API_KEYS", ""),
+		DatabaseURL:       getenv("DATABASE_URL", ""),
+		OllamaURL:         getenv("OLLAMA_URL", ""),
+		OllamaModel:       getenv("OLLAMA_MODEL", "qwen2.5:7b"),
+		STTURL:            getenv("STT_URL", ""),
+		AccountSessionTTL: getenvDuration("ACCOUNT_SESSION_TTL", 30*24*time.Hour),
+		LLMTimeout:        getenvDuration("LLM_TIMEOUT", 60*time.Second),
+		STTTimeout:        getenvDuration("STT_TIMEOUT", 120*time.Second),
 	}
 }
 

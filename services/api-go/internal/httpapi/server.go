@@ -3,6 +3,7 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -12,6 +13,10 @@ import (
 	"strings"
 	"time"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/accounts"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/assistant"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/auth"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
@@ -59,6 +64,11 @@ type Server struct {
 	journal     *journal.Store
 	reviews     *reviews.Store
 	watchlists  *watchlists.Store
+	db          *sql.DB
+	accounts    AccountStore
+	assistant   AssistantService
+	chat        assistant.ChatClient
+	stt         assistant.Transcriber
 	holidays    map[string]bool
 	calendar    *marketcal.Calendar
 	instruments *instruments.Store
@@ -123,9 +133,72 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 	if ie, ok := bt.(IndicatorEngine); ok {
 		s.indicators = ie
 	}
+	var chatClient assistant.ChatClient
+	if strings.TrimSpace(cfg.OllamaURL) != "" {
+		model := cfg.OllamaModel
+		if strings.TrimSpace(model) == "" {
+			model = "qwen2.5:7b"
+		}
+		chatClient = assistant.NewOllamaClient(cfg.OllamaURL, model, cfg.LLMTimeout)
+	}
+	var sttClient assistant.Transcriber
+	if strings.TrimSpace(cfg.STTURL) != "" {
+		sttClient = assistant.NewSTTClient(cfg.STTURL, cfg.STTTimeout)
+	}
+	s.chat = chatClient
+	s.stt = sttClient
+	if strings.TrimSpace(cfg.DatabaseURL) != "" {
+		db, err := sql.Open("pgx", cfg.DatabaseURL)
+		if err != nil {
+			if log != nil {
+				log.Error("database_open_failed", "err", err)
+			}
+			return nil, errors.New("invalid DATABASE_URL configuration")
+		}
+		db.SetMaxOpenConns(10)
+		db.SetMaxIdleConns(5)
+		db.SetConnMaxLifetime(30 * time.Minute)
+		pingCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		pingErr := db.PingContext(pingCtx)
+		cancel()
+		if pingErr != nil {
+			_ = db.Close()
+			if log != nil {
+				log.Error("database_connect_failed", "err", pingErr)
+			}
+			return nil, errors.New("database connection failed")
+		}
+		accStore, err := accounts.NewWithOptions(db, accounts.Options{SessionTTL: cfg.AccountSessionTTL})
+		if err != nil {
+			_ = db.Close()
+			if log != nil {
+				log.Error("accounts_migrate_failed", "err", err)
+			}
+			return nil, errors.New("accounts schema migration failed")
+		}
+		assistantStore, err := assistant.NewStore(db)
+		if err != nil {
+			_ = db.Close()
+			if log != nil {
+				log.Error("assistant_migrate_failed", "err", err)
+			}
+			return nil, errors.New("assistant schema migration failed")
+		}
+		s.db = db
+		s.accounts = accStore
+		s.assistant = assistant.NewService(assistantStore, chatClient, sttClient)
+	}
 	s.ingest = ingest.New(s.bars, s.calendar, aud, dataDir)
 	s.routes()
 	return s, nil
+}
+
+// Close releases the PostgreSQL handle, if configured.
+func (s *Server) Close() error {
+	if s.db != nil {
+		return s.db.Close()
+	}
+	return nil
 }
 
 func (s *Server) routes() {
@@ -189,6 +262,25 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/watchlists/{id}", s.handleWatchlistGet)
 	s.mux.HandleFunc("PUT /api/v1/watchlists/{id}", s.handleWatchlistUpdate)
 	s.mux.HandleFunc("DELETE /api/v1/watchlists/{id}", s.handleWatchlistDelete)
+
+	s.mux.HandleFunc("POST /api/v1/account/register", s.handleAccountRegister)
+	s.mux.HandleFunc("POST /api/v1/account/login", s.handleAccountLogin)
+	s.mux.HandleFunc("POST /api/v1/account/logout", s.handleAccountLogout)
+	s.mux.HandleFunc("GET /api/v1/account/me", s.handleAccountMe)
+	s.mux.HandleFunc("POST /api/v1/account/tenants", s.handleTenantCreate)
+	s.mux.HandleFunc("POST /api/v1/account/switch-tenant", s.handleTenantSwitch)
+	s.mux.HandleFunc("GET /api/v1/account/members", s.handleMemberList)
+	s.mux.HandleFunc("POST /api/v1/account/members", s.handleMemberAdd)
+	s.mux.HandleFunc("PUT /api/v1/account/members/{userId}", s.handleMemberUpdate)
+	s.mux.HandleFunc("DELETE /api/v1/account/members/{userId}", s.handleMemberDelete)
+
+	s.mux.HandleFunc("GET /api/v1/assistant/conversations", s.handleAssistantConversationList)
+	s.mux.HandleFunc("POST /api/v1/assistant/conversations", s.handleAssistantConversationCreate)
+	s.mux.HandleFunc("GET /api/v1/assistant/conversations/{id}", s.handleAssistantConversationGet)
+	s.mux.HandleFunc("DELETE /api/v1/assistant/conversations/{id}", s.handleAssistantConversationDelete)
+	s.mux.HandleFunc("POST /api/v1/assistant/conversations/{id}/messages", s.handleAssistantMessageSend)
+	s.mux.HandleFunc("POST /api/v1/assistant/messages", s.handleAssistantMessageSend)
+	s.mux.HandleFunc("POST /api/v1/assistant/transcribe", s.handleAssistantTranscribe)
 }
 
 // Handler returns the root handler with middleware applied.
@@ -225,11 +317,16 @@ type readyResponse struct {
 // ENGINE_BIN / AUDIT_FILE / API_KEYS) are reported as status "disabled" and do
 // not fail readiness. It returns 503 with status "not_ready" when any check fails.
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
 	checks := []readyCheck{
 		s.checkDataDir(),
 		s.checkAuditFile(),
 		s.checkEngine(),
 		s.checkAuth(),
+		s.checkDatabase(probeCtx),
+		s.checkLLM(probeCtx),
+		s.checkSTT(probeCtx),
 	}
 	resp := readyResponse{Status: "ready", Version: s.cfg.Version, Env: s.cfg.Env, Checks: checks}
 	code := http.StatusOK
@@ -310,6 +407,45 @@ func (s *Server) checkAuth() readyCheck {
 	return readyCheck{Name: "auth", OK: true, Status: "disabled", Detail: "API_KEYS not configured; /api/* is unauthenticated"}
 }
 
+func (s *Server) checkDatabase(ctx context.Context) readyCheck {
+	if s.db == nil {
+		return readyCheck{Name: "database", OK: true, Status: "disabled", Detail: "DATABASE_URL not configured; accounts and assistant return 503"}
+	}
+	c := readyCheck{Name: "database", Status: "ok", OK: true, Detail: "connected"}
+	if err := s.db.PingContext(ctx); err != nil {
+		c.OK = false
+		c.Status = "failed"
+		c.Detail = "database unreachable"
+	}
+	return c
+}
+
+func (s *Server) checkLLM(ctx context.Context) readyCheck {
+	if s.chat == nil {
+		return readyCheck{Name: "llm", OK: true, Status: "disabled", Detail: "OLLAMA_URL not configured; assistant uses safe fallback replies"}
+	}
+	c := readyCheck{Name: "llm", Status: "ok", OK: true, Detail: "configured"}
+	if err := s.chat.Health(ctx); err != nil {
+		c.OK = false
+		c.Status = "failed"
+		c.Detail = "model endpoint unreachable"
+	}
+	return c
+}
+
+func (s *Server) checkSTT(ctx context.Context) readyCheck {
+	if s.stt == nil {
+		return readyCheck{Name: "stt", OK: true, Status: "disabled", Detail: "STT_URL not configured; transcription returns 503"}
+	}
+	c := readyCheck{Name: "stt", Status: "ok", OK: true, Detail: "configured"}
+	if err := s.stt.Health(ctx); err != nil {
+		c.OK = false
+		c.Status = "failed"
+		c.Detail = "speech-to-text service unreachable"
+	}
+	return c
+}
+
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	body := map[string]any{
 		"name":                "MarketPulse API",
@@ -322,10 +458,23 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"payoff_enabled":      s.payoff != nil,
 		"indicators_enabled":  s.indicators != nil,
 		"auth_enabled":        s.auth.Enabled(),
+		"accounts_enabled":    s.accounts != nil,
+		"assistant_enabled":   s.assistant != nil,
+		"llm_configured":      s.chat != nil,
+		"stt_enabled":         s.stt != nil,
+	}
+	if s.chat != nil {
+		body["llm_model"] = s.cfg.OllamaModel
 	}
 	if p, ok := principalFrom(r); ok {
 		body["actor"] = p.Actor
 		body["scope"] = string(p.Scope)
+	}
+	if ac, ok := accountFrom(r); ok {
+		body["account_actor"] = ac.User.Email
+		body["tenant_id"] = ac.Tenant.ID
+		body["tenant_name"] = ac.Tenant.Name
+		body["tenant_role"] = ac.Role
 	}
 	writeJSON(w, http.StatusOK, body)
 }

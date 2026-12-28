@@ -54,6 +54,22 @@ get /api/v1/meta meta.json
 get /readyz readyz.json
 get /api/v1/bars bars.json
 
+# 0b) Postgres-backed accounts and assistant are explicitly disabled without DATABASE_URL
+cat > "$DATA/req_account.json" <<'JSON'
+{"email":"smoke@example.com","name":"Smoke User","password":"smoke-password-123","tenant_name":"Smoke Desk"}
+JSON
+cat > "$DATA/req_account_login.json" <<'JSON'
+{"email":"smoke@example.com","password":"smoke-password-123"}
+JSON
+cat > "$DATA/req_assistant_msg.json" <<'JSON'
+{"conversation_id":"","content":"hello"}
+JSON
+post /api/v1/account/register req_account.json res_account_register.json
+post /api/v1/account/login req_account_login.json res_account_login.json
+get /api/v1/account/me account_me.json
+get /api/v1/assistant/conversations assistant_convs.json
+post /api/v1/assistant/messages req_assistant_msg.json res_assistant_msg.json
+
 # 1) stored symbol, auto schedule, 5% participation cap
 cat > "$DATA/req_run1.json" <<'JSON'
 {"symbol":"SIMNIFTY","strategy":{"type":"ema_cross","fast":5,"slow":13,"qty":75},
@@ -500,6 +516,17 @@ JSON
 auth_post_json /api/v1/journal "Authorization: Bearer read-secret-0123456789" journal.json journal_reader.json
 auth_post_json /api/v1/journal "X-API-Key: write-secret-0123456789" journal.json journal_writer.json
 
+# Public account signup/login must bypass API-key auth and report 503 without DATABASE_URL.
+cat > "$AUTHDATA/account.json" <<'JSON'
+{"email":"smoke@example.com","name":"Smoke User","password":"smoke-password-123","tenant_name":"Smoke Desk"}
+JSON
+curl -sS -o "$AUTHDATA/account_register.json" -D "$AUTHDATA/account_register.json.headers" -w '%{http_code}' \
+  -X POST "$AUTH_BASE/api/v1/account/register" -H 'Content-Type: application/json' \
+  --data-binary @"$AUTHDATA/account.json" > "$AUTHDATA/account_register.json.status"
+curl -sS -o "$AUTHDATA/account_login.json" -D "$AUTHDATA/account_login.json.headers" -w '%{http_code}' \
+  -X POST "$AUTH_BASE/api/v1/account/login" -H 'Content-Type: application/json' \
+  --data-binary @"$AUTHDATA/account.json" > "$AUTHDATA/account_login.json.status"
+
 cat > "$AUTHDATA/book.csv" <<'CSV'
 symbol,trade_type,quantity,price,trade_id,order_id,order_execution_time
 RELIANCE,buy,10,101,T1,O1,2026-04-27 09:20:05
@@ -556,16 +583,41 @@ def close(a, b, tol=1e-6):
 meta = load("meta.json")
 check("meta.backtest_enabled", status("meta.json") == 200 and meta.get("backtest_enabled") is True)
 check("meta.auth_disabled", meta.get("auth_enabled") is False and "actor" not in meta and "scope" not in meta, str(meta))
+check("meta.accounts_disabled", meta.get("accounts_enabled") is False and meta.get("assistant_enabled") is False
+      and meta.get("llm_configured") is False and meta.get("stt_enabled") is False, str(meta))
 rdz = load("readyz.json")
 ready_checks = rdz.get("checks", [])
 ready_auth = next((c for c in ready_checks if c.get("name") == "auth"), {})
 check("readyz.ready", status("readyz.json") == 200 and rdz.get("status") == "ready"
       and rdz.get("version") == "0.1.0-smoke" and rdz.get("env") == "development"
-      and [c.get("name") for c in ready_checks] == ["data_dir", "audit", "engine", "auth"]
+      and [c.get("name") for c in ready_checks] == ["data_dir", "audit", "engine", "auth", "database", "llm", "stt"]
       and all(c.get("ok") is True and c.get("status") == "ok" for c in ready_checks[:3])
       and ready_auth.get("ok") is True and ready_auth.get("status") == "disabled"
-      and "unauthenticated" in ready_auth.get("detail", ""),
+      and "unauthenticated" in ready_auth.get("detail", "")
+      and all(c.get("ok") is True and c.get("status") == "disabled" for c in ready_checks[4:])
+      and "DATABASE_URL" in ready_checks[4].get("detail", "")
+      and "OLLAMA_URL" in ready_checks[5].get("detail", "")
+      and "STT_URL" in ready_checks[6].get("detail", ""),
       str(rdz)[:300])
+
+# Postgres-backed accounts + assistant fail closed with 503 when DATABASE_URL is missing
+acc_reg = load("res_account_register.json")
+check("accounts.register_unavailable_503", status("res_account_register.json") == 503
+      and "accounts unavailable" in acc_reg.get("error", "")
+      and "DATABASE_URL not configured" in acc_reg.get("error", ""), str(acc_reg))
+acc_login = load("res_account_login.json")
+check("accounts.login_unavailable_503", status("res_account_login.json") == 503
+      and "accounts unavailable" in acc_login.get("error", ""), str(acc_login))
+acc_me = load("account_me.json")
+check("accounts.me_unavailable_503", status("account_me.json") == 503
+      and "accounts unavailable" in acc_me.get("error", ""), str(acc_me))
+asst_convs = load("assistant_convs.json")
+check("assistant.list_unavailable_503", status("assistant_convs.json") == 503
+      and "assistant unavailable" in asst_convs.get("error", "")
+      and "DATABASE_URL not configured" in asst_convs.get("error", ""), str(asst_convs))
+asst_msg = load("res_assistant_msg.json")
+check("assistant.message_unavailable_503", status("res_assistant_msg.json") == 503
+      and "assistant unavailable" in asst_msg.get("error", ""), str(asst_msg))
 bars = load("bars.json")
 sym = {s["symbol"]: s for s in bars["symbols"]}
 check("bars.seeded", "SIMNIFTY" in sym and sym["SIMNIFTY"]["count"] == 250)
@@ -1108,8 +1160,10 @@ auth_rdz = load("authdata/auth_readyz.json")
 auth_checks = auth_rdz.get("checks", [])
 auth_rdz_auth = next((c for c in auth_checks if c.get("name") == "auth"), {})
 check("auth.readyz_public", status("authdata/auth_readyz.json") == 200 and auth_rdz.get("status") == "ready"
-      and [c.get("name") for c in auth_checks] == ["data_dir", "audit", "engine", "auth"]
-      and all(c.get("ok") is True and c.get("status") == "ok" for c in auth_checks)
+      and [c.get("name") for c in auth_checks] == ["data_dir", "audit", "engine", "auth", "database", "llm", "stt"]
+      and all(c.get("ok") is True for c in auth_checks)
+      and all(c.get("status") == "ok" for c in auth_checks[:4])
+      and all(c.get("status") == "disabled" for c in auth_checks[4:])
       and auth_rdz_auth.get("detail") == "API key required", str(auth_rdz)[:300])
 missing = load("authdata/meta_missing.json")
 check("auth.missing_key_401", status("authdata/meta_missing.json") == 401
@@ -1129,6 +1183,16 @@ check("auth.writer_meta", status("authdata/meta_writer.json") == 200
 ro_err = load("authdata/journal_reader.json")
 check("auth.read_only_403", status("authdata/journal_reader.json") == 403
       and "API key is read-only" in ro_err.get("error", ""), str(ro_err))
+check("auth.meta_account_flags", reader_meta.get("accounts_enabled") is False
+      and reader_meta.get("assistant_enabled") is False
+      and reader_meta.get("stt_enabled") is False, str(reader_meta))
+auth_reg = load("authdata/account_register.json")
+check("auth.public_register_unavailable_503", status("authdata/account_register.json") == 503
+      and "accounts unavailable" in auth_reg.get("error", "")
+      and "DATABASE_URL" in auth_reg.get("error", ""), str(auth_reg))
+auth_login = load("authdata/account_login.json")
+check("auth.public_login_unavailable_503", status("authdata/account_login.json") == 503
+      and "accounts unavailable" in auth_login.get("error", ""), str(auth_login))
 jw = load("authdata/journal_writer.json")
 check("auth.writer_journal_201", status("authdata/journal_writer.json") == 201
       and isinstance(jw.get("entry"), dict) and jw["entry"].get("symbol") == "NIFTY", str(jw)[:200])

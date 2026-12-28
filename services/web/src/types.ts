@@ -229,6 +229,15 @@ export interface Meta {
   walkforward_enabled?: boolean;
   payoff_enabled?: boolean;
   indicators_enabled?: boolean;
+  accounts_enabled?: boolean;
+  assistant_enabled?: boolean;
+  llm_configured?: boolean;
+  stt_enabled?: boolean;
+  llm_model?: string;
+  account_actor?: string;
+  tenant_id?: string;
+  tenant_name?: string;
+  tenant_role?: string;
 }
 
 // ---- Regime engine (Adaptive Regime Engine Phase 1) ----
@@ -1131,4 +1140,87 @@ export interface WatchlistInput {
 export interface WatchlistListResponse {
   watchlists: Watchlist[];
   count: number;
+}
+
+// ---- Multi-tenant accounts ----
+
+export type TenantRole = "owner" | "admin" | "member" | "viewer";
+
+export interface AccountUser {
+  id: string;
+  email: string;
+  name: string;
+  created_at: string;
+}
+
+export interface AccountTenant {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
+export interface AccountMembership {
+  tenant_id: string;
+  tenant_name: string;
+  role: string;
+  joined_at: string;
+}
+
+export interface AccountPayload {
+  user: AccountUser;
+  tenant: AccountTenant;
+  role: string;
+  memberships: AccountMembership[];
+}
+
+export interface AccountMember {
+  user_id: string;
+  email: string;
+  name: string;
+  role: string;
+  joined_at: string;
+}
+
+export interface MemberListResponse {
+  members: AccountMember[];
+  count: number;
+  tenant_id: string;
+}
+
+// ---- Assistant (chat + speech-to-text) ----
+
+export interface AssistantConversation {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+}
+
+export interface AssistantMessage {
+  id: string;
+  conversation_id: string;
+  role: string;
+  content: string;
+  model?: string;
+  created_at: string;
+}
+
+export interface ConversationDetail extends AssistantConversation {
+  messages: AssistantMessage[];
+}
+
+export interface SendResult {
+  conversation: AssistantConversation;
+  user_message: AssistantMessage;
+  assistant_message: AssistantMessage;
+  source: string;
+}
+
+export interface Transcript {
+  text: string;
+  language?: string;
+  language_probability?: number;
+  duration?: number;
+  model?: string;
 }
