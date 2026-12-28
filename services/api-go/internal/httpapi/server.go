@@ -280,6 +280,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/assistant/conversations/{id}", s.handleAssistantConversationDelete)
 	s.mux.HandleFunc("POST /api/v1/assistant/conversations/{id}/messages", s.handleAssistantMessageSend)
 	s.mux.HandleFunc("POST /api/v1/assistant/messages", s.handleAssistantMessageSend)
+	s.mux.HandleFunc("POST /api/v1/assistant/messages/{id}/feedback", s.handleAssistantFeedbackSubmit)
+	s.mux.HandleFunc("GET /api/v1/assistant/memory", s.handleAssistantMemoryList)
+	s.mux.HandleFunc("POST /api/v1/assistant/memory", s.handleAssistantMemoryCreate)
+	s.mux.HandleFunc("PUT /api/v1/assistant/memory/{id}", s.handleAssistantMemoryUpdate)
+	s.mux.HandleFunc("DELETE /api/v1/assistant/memory/{id}", s.handleAssistantMemoryDelete)
 	s.mux.HandleFunc("POST /api/v1/assistant/transcribe", s.handleAssistantTranscribe)
 }
 
@@ -465,6 +470,9 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.chat != nil {
 		body["llm_model"] = s.cfg.OllamaModel
+	}
+	if s.assistant != nil {
+		body["prompt_version"] = assistant.PromptVersion
 	}
 	if p, ok := principalFrom(r); ok {
 		body["actor"] = p.Actor

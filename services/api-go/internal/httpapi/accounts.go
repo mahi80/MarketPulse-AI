@@ -39,6 +39,11 @@ type AssistantService interface {
 	DeleteConversation(ctx context.Context, tenantID, userID, id string) error
 	SendMessage(ctx context.Context, tenantID, userID, conversationID, content string) (assistant.SendResult, error)
 	Transcribe(ctx context.Context, filename, contentType string, audio []byte) (assistant.Transcript, error)
+	SubmitFeedback(ctx context.Context, tenantID, userID, messageID, rating, reason string) (assistant.Feedback, error)
+	ListMemory(ctx context.Context, tenantID, userID string) ([]assistant.Memory, error)
+	CreateMemory(ctx context.Context, tenantID, userID, content string) (assistant.Memory, error)
+	UpdateMemory(ctx context.Context, tenantID, userID, id, content string) (assistant.Memory, error)
+	DeleteMemory(ctx context.Context, tenantID, userID, id string) error
 }
 
 type accountContextKey struct{}

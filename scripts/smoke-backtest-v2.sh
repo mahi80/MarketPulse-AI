@@ -64,11 +64,16 @@ JSON
 cat > "$DATA/req_assistant_msg.json" <<'JSON'
 {"conversation_id":"","content":"hello"}
 JSON
+cat > "$DATA/req_assistant_feedback.json" <<'JSON'
+{"rating":"up","reason":"smoke"}
+JSON
 post /api/v1/account/register req_account.json res_account_register.json
 post /api/v1/account/login req_account_login.json res_account_login.json
 get /api/v1/account/me account_me.json
 get /api/v1/assistant/conversations assistant_convs.json
+get /api/v1/assistant/memory assistant_memory.json
 post /api/v1/assistant/messages req_assistant_msg.json res_assistant_msg.json
+post /api/v1/assistant/messages/msg-20260101T000000Z-deadbeef/feedback req_assistant_feedback.json res_assistant_feedback.json
 
 # 1) stored symbol, auto schedule, 5% participation cap
 cat > "$DATA/req_run1.json" <<'JSON'
@@ -618,6 +623,12 @@ check("assistant.list_unavailable_503", status("assistant_convs.json") == 503
 asst_msg = load("res_assistant_msg.json")
 check("assistant.message_unavailable_503", status("res_assistant_msg.json") == 503
       and "assistant unavailable" in asst_msg.get("error", ""), str(asst_msg))
+asst_mem = load("assistant_memory.json")
+check("assistant.memory_unavailable_503", status("assistant_memory.json") == 503
+      and "assistant unavailable" in asst_mem.get("error", ""), str(asst_mem))
+asst_fb = load("res_assistant_feedback.json")
+check("assistant.feedback_unavailable_503", status("res_assistant_feedback.json") == 503
+      and "assistant unavailable" in asst_fb.get("error", ""), str(asst_fb))
 bars = load("bars.json")
 sym = {s["symbol"]: s for s in bars["symbols"]}
 check("bars.seeded", "SIMNIFTY" in sym and sym["SIMNIFTY"]["count"] == 250)

@@ -32,7 +32,7 @@ func integrationStore(t *testing.T) (*Store, *Service, *fakeChat, *sql.DB) {
 		t.Fatalf("database unreachable: %v", err)
 	}
 	if _, err := db.ExecContext(ctx,
-		`DROP TABLE IF EXISTS messages, conversations, sessions, memberships, users, tenants CASCADE`); err != nil {
+		`DROP TABLE IF EXISTS assistant_feedback, assistant_memory, messages, conversations, sessions, memberships, users, tenants CASCADE`); err != nil {
 		t.Fatalf("reset schema: %v", err)
 	}
 	if _, err := accounts.NewWithOptions(db, accounts.Options{Iterations: 1500, Rand: rand.Reader}); err != nil {
@@ -175,5 +175,92 @@ func TestIntegrationAssistantConversationsScopedByTenantAndUser(t *testing.T) {
 	list, err := svc.ListConversations(ctx, alice.Account.Tenant.ID, alice.Account.User.ID)
 	if err != nil || len(list) != 1 || list[0].MessageCount != 2 {
 		t.Fatalf("list after fallback = %+v err=%v", list, err)
+	}
+}
+
+func TestIntegrationAssistantFeedbackAndMemorySQL(t *testing.T) {
+	store, svc, chat, db := integrationStore(t)
+	ctx := context.Background()
+	alice := registerUser(t, db, "alice@example.com", "Alice", "Alpha")
+	bob := registerUser(t, db, "bob@example.com", "Bob", "Alpha")
+	tenantID := alice.Account.Tenant.ID
+	userID := alice.Account.User.ID
+
+	// Memory round-trip, scope isolation and prompt injection warning.
+	note, err := store.CreateMemory(ctx, tenantID, userID, "Use STT cost assumptions for delivery strategies")
+	if err != nil {
+		t.Fatalf("CreateMemory: %v", err)
+	}
+	if _, err := store.CreateMemory(ctx, tenantID, bob.Account.User.ID, "Bob private note"); err != nil {
+		t.Fatalf("Bob CreateMemory: %v", err)
+	}
+	if list, err := store.ListMemory(ctx, tenantID, userID); err != nil || len(list) != 1 || list[0].ID != note.ID {
+		t.Fatalf("alice memory = %+v err=%v", list, err)
+	}
+	if _, err := store.UpdateMemory(ctx, tenantID, bob.Account.User.ID, note.ID, "hijack"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob update alice memory err = %v, want ErrNotFound", err)
+	}
+	updated, err := store.UpdateMemory(ctx, tenantID, userID, note.ID, "Use STT cost assumptions and verify liquidity")
+	if err != nil || updated.Content != "Use STT cost assumptions and verify liquidity" {
+		t.Fatalf("UpdateMemory = %+v err=%v", updated, err)
+	}
+
+	first, err := svc.SendMessage(ctx, tenantID, userID, "", "Help me review cost assumptions")
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if chat.calls != 1 || !strings.Contains(chat.got[0].Content, "Use STT cost assumptions and verify liquidity") ||
+		strings.Contains(chat.got[0].Content, "Bob private note") {
+		t.Fatalf("system prompt memory = %q", chat.got[0].Content)
+	}
+	if first.AssistantMessage.PromptVersion != PromptVersion || first.AssistantMessage.Source != "model" || first.AssistantMessage.Model != "qwen-test" {
+		t.Fatalf("assistant trace = %+v", first.AssistantMessage)
+	}
+
+	// Feedback upsert and scoping on real rows.
+	fb, err := svc.SubmitFeedback(ctx, tenantID, userID, first.AssistantMessage.ID, "up", "helpful")
+	if err != nil {
+		t.Fatalf("SubmitFeedback: %v", err)
+	}
+	if fb.MessageID != first.AssistantMessage.ID || fb.ConversationID != first.Conversation.ID || fb.Rating != "up" {
+		t.Fatalf("feedback = %+v", fb)
+	}
+	fb2, err := svc.SubmitFeedback(ctx, tenantID, userID, first.AssistantMessage.ID, "down", "needs citations")
+	if err != nil {
+		t.Fatalf("SubmitFeedback update: %v", err)
+	}
+	if fb2.ID != fb.ID || fb2.Rating != "down" || fb2.Reason != "needs citations" {
+		t.Fatalf("updated feedback = %+v original=%+v", fb2, fb)
+	}
+	if _, err := svc.SubmitFeedback(ctx, tenantID, bob.Account.User.ID, first.AssistantMessage.ID, "up", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob feedback err = %v, want ErrNotFound", err)
+	}
+	detail, err := svc.GetConversation(ctx, tenantID, userID, first.Conversation.ID)
+	if err != nil {
+		t.Fatalf("GetConversation: %v", err)
+	}
+	if detail.Messages[1].Feedback == nil || detail.Messages[1].Feedback.Rating != "down" || detail.Messages[1].Source != "model" {
+		t.Fatalf("detail assistant message = %+v", detail.Messages[1])
+	}
+	if detail.Messages[0].Feedback != nil || detail.Messages[0].PromptVersion != "" {
+		t.Fatalf("detail user message = %+v", detail.Messages[0])
+	}
+
+	// Deleting the conversation cascades feedback and memory stays.
+	if err := store.DeleteConversation(ctx, tenantID, userID, first.Conversation.ID); err != nil {
+		t.Fatalf("DeleteConversation: %v", err)
+	}
+	var feedbackCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM assistant_feedback WHERE message_id = $1`, first.AssistantMessage.ID).Scan(&feedbackCount); err != nil {
+		t.Fatalf("count feedback: %v", err)
+	}
+	if feedbackCount != 0 {
+		t.Fatalf("feedback not cascaded: %d remain", feedbackCount)
+	}
+	if err := store.DeleteMemory(ctx, tenantID, userID, note.ID); err != nil {
+		t.Fatalf("DeleteMemory: %v", err)
+	}
+	if list, err := store.ListMemory(ctx, tenantID, userID); err != nil || len(list) != 0 {
+		t.Fatalf("memory after delete = %+v err=%v", list, err)
 	}
 }

@@ -2,6 +2,8 @@ import type {
   AccountMember,
   AccountPayload,
   AssistantConversation,
+  AssistantFeedback,
+  AssistantMemory,
   AttributionReport,
   BacktestConfig,
   CalendarDay,
@@ -489,6 +491,53 @@ export const api = {
       { sessionOnly: true },
     );
   },
+
+  submitFeedback: (messageId: string, rating: "up" | "down", reason = "") =>
+    request<{ feedback: AssistantFeedback }>(
+      `/api/v1/assistant/messages/${encodeURIComponent(messageId)}/feedback`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rating, reason }),
+      },
+      { sessionOnly: true },
+    ).then((r) => r.feedback),
+
+  listMemory: () =>
+    request<{ items: AssistantMemory[]; count: number; limit?: number }>(
+      "/api/v1/assistant/memory",
+      undefined,
+      { sessionOnly: true },
+    ).then((r) => r.items ?? []),
+
+  addMemory: (content: string) =>
+    request<{ item: AssistantMemory }>(
+      "/api/v1/assistant/memory",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content }),
+      },
+      { sessionOnly: true },
+    ).then((r) => r.item),
+
+  updateMemory: (id: string, content: string) =>
+    request<{ item: AssistantMemory }>(
+      `/api/v1/assistant/memory/${encodeURIComponent(id)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content }),
+      },
+      { sessionOnly: true },
+    ).then((r) => r.item),
+
+  deleteMemory: (id: string) =>
+    request<{ deleted: string }>(
+      `/api/v1/assistant/memory/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+      { sessionOnly: true },
+    ),
 };
 
 export function errorMessage(e: unknown): string {

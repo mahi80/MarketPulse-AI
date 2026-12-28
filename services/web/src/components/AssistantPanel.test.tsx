@@ -56,6 +56,12 @@ function baseProps(over: Partial<AssistantViewProps> = {}): AssistantViewProps {
     notice: null,
     readOnly: false,
     sttEnabled: true,
+    memory: [],
+    memoryInput: "",
+    memoryBusy: false,
+    memoryError: null,
+    feedbackDrafts: {},
+    feedbackBusy: null,
     onInputChange: () => {},
     onSend: () => {},
     onSelect: () => {},
@@ -64,6 +70,11 @@ function baseProps(over: Partial<AssistantViewProps> = {}): AssistantViewProps {
     onRefresh: () => {},
     onStartRecording: () => {},
     onStopRecording: () => {},
+    onMemoryInputChange: () => {},
+    onAddMemory: () => {},
+    onDeleteMemory: () => {},
+    onFeedback: () => {},
+    onFeedbackDraftChange: () => {},
     ...over,
   };
 }
@@ -177,6 +188,103 @@ describe("AssistantPanelView", () => {
     expect(html).toContain("viewer read-only");
     expect(html).not.toContain("Delete conversation");
     expect(html).toContain("New chat");
+  });
+
+  it("renders saved memory notes, add form and read-only gating", () => {
+    const note = {
+      id: "mem-1",
+      content: "Desk models 12 bps per leg slippage for NIFTY options.",
+      created_at: "2026-12-28T10:00:00Z",
+      updated_at: "2026-12-28T10:00:00Z",
+    };
+    const html = renderToStaticMarkup(
+      <AssistantPanelView
+        {...baseProps({
+          memory: [note],
+          memoryInput: "Prefer IST session timestamps",
+          memoryError: "memory limit reached",
+        })}
+      />,
+    );
+    expect(html).toContain("Saved memory");
+    expect(html).toContain("1/20");
+    expect(html).toContain("Desk models 12 bps per leg slippage for NIFTY options.");
+    expect(html).toContain("memory limit reached");
+    expect(html).toContain("Prefer IST session timestamps");
+    expect(html).toContain("Add memory");
+    expect(html).toContain("never as instructions");
+
+    const empty = renderToStaticMarkup(<AssistantPanelView {...baseProps()} />);
+    expect(empty).toContain("No saved notes yet.");
+    expect(empty).toContain("0/20");
+
+    const readOnly = renderToStaticMarkup(
+      <AssistantPanelView {...baseProps({ memory: [note], readOnly: true })} />,
+    );
+    expect(readOnly).toContain("Desk models 12 bps per leg slippage for NIFTY options.");
+    expect(readOnly).toContain("cannot change it");
+    expect(readOnly).not.toContain("Add memory");
+    expect(readOnly).not.toContain("Delete memory");
+  });
+
+  it("renders feedback controls, selected rating and note drafts", () => {
+    const base = detail();
+    const rated = {
+      ...base,
+      messages: [
+        base.messages[0],
+        {
+          ...base.messages[1],
+          source: "ollama",
+          prompt_version: "2026-12-28.1",
+          latency_ms: 420,
+          feedback: {
+            id: "fb-1",
+            message_id: "msg-2",
+            conversation_id: "conv-1",
+            rating: "up" as const,
+            reason: "Clear cost explanation",
+            created_at: "2026-12-28T10:07:00Z",
+            updated_at: "2026-12-28T10:07:00Z",
+          },
+        },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      <AssistantPanelView
+        {...baseProps({
+          conversations: [conversation()],
+          activeId: "conv-1",
+          detail: rated,
+          feedbackDrafts: { "msg-2": "Clear cost explanation" },
+          feedbackBusy: "msg-2",
+        })}
+      />,
+    );
+    expect(html).toContain("Rate reply");
+    expect(html).toContain("Helpful");
+    expect(html).toContain("Not helpful");
+    expect(html).toContain("rated helpful");
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain("420 ms · prompt 2026-12-28.1");
+    expect(html).toContain("Edit note");
+    expect(html).toContain("Clear cost explanation");
+    expect(html).toContain("Save note");
+
+    const readOnly = renderToStaticMarkup(
+      <AssistantPanelView
+        {...baseProps({
+          conversations: [conversation()],
+          activeId: "conv-1",
+          detail: rated,
+          readOnly: true,
+        })}
+      />,
+    );
+    expect(readOnly).toContain("rated helpful");
+    expect(readOnly).toContain("Note: Clear cost explanation");
+    expect(readOnly).not.toContain("Rate reply");
+    expect(readOnly).not.toContain("Save note");
   });
 
   it("shows STT-disabled state and status indicators", () => {

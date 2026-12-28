@@ -21,6 +21,15 @@ type assistantMessageRequest struct {
 	Content        string `json:"content"`
 }
 
+type assistantFeedbackRequest struct {
+	Rating string `json:"rating"`
+	Reason string `json:"reason"`
+}
+
+type assistantMemoryRequest struct {
+	Content string `json:"content"`
+}
+
 func (s *Server) requireAssistant(w http.ResponseWriter) bool {
 	if s.assistant == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "assistant unavailable: DATABASE_URL not configured"})
@@ -153,6 +162,95 @@ func (s *Server) handleAssistantMessageSend(w http.ResponseWriter, r *http.Reque
 	}
 	s.appendAudit(ac.User.Email, "assistant_message_sent", "tenant_id="+ac.Tenant.ID+" conversation_id="+res.Conversation.ID+" source="+res.Source)
 	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleAssistantFeedbackSubmit(w http.ResponseWriter, r *http.Request) {
+	ac, _, ok := s.requireAssistantWriter(w, r)
+	if !ok {
+		return
+	}
+	var req assistantFeedbackRequest
+	if err := decodeReviewJSON(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	messageID := strings.TrimSpace(r.PathValue("id"))
+	fb, err := s.assistant.SubmitFeedback(r.Context(), ac.Tenant.ID, ac.User.ID, messageID, req.Rating, req.Reason)
+	if err != nil {
+		s.writeAssistantError(w, err)
+		return
+	}
+	s.appendAudit(ac.User.Email, "assistant_feedback_recorded", "tenant_id="+ac.Tenant.ID+" message_id="+fb.MessageID+" rating="+fb.Rating)
+	writeJSON(w, http.StatusOK, map[string]any{"feedback": fb})
+}
+
+func (s *Server) handleAssistantMemoryList(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAssistant(w) {
+		return
+	}
+	ac, _, ok := s.requireAccount(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.assistant.ListMemory(r.Context(), ac.Tenant.ID, ac.User.ID)
+	if err != nil {
+		s.writeAssistantError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "count": len(items), "limit": assistant.MaxMemoryItems})
+}
+
+func (s *Server) handleAssistantMemoryCreate(w http.ResponseWriter, r *http.Request) {
+	ac, _, ok := s.requireAssistantWriter(w, r)
+	if !ok {
+		return
+	}
+	var req assistantMemoryRequest
+	if err := decodeReviewJSON(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	item, err := s.assistant.CreateMemory(r.Context(), ac.Tenant.ID, ac.User.ID, req.Content)
+	if err != nil {
+		s.writeAssistantError(w, err)
+		return
+	}
+	s.appendAudit(ac.User.Email, "assistant_memory_added", "tenant_id="+ac.Tenant.ID+" memory_id="+item.ID)
+	writeJSON(w, http.StatusCreated, map[string]any{"item": item})
+}
+
+func (s *Server) handleAssistantMemoryUpdate(w http.ResponseWriter, r *http.Request) {
+	ac, _, ok := s.requireAssistantWriter(w, r)
+	if !ok {
+		return
+	}
+	var req assistantMemoryRequest
+	if err := decodeReviewJSON(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	item, err := s.assistant.UpdateMemory(r.Context(), ac.Tenant.ID, ac.User.ID, id, req.Content)
+	if err != nil {
+		s.writeAssistantError(w, err)
+		return
+	}
+	s.appendAudit(ac.User.Email, "assistant_memory_updated", "tenant_id="+ac.Tenant.ID+" memory_id="+item.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"item": item})
+}
+
+func (s *Server) handleAssistantMemoryDelete(w http.ResponseWriter, r *http.Request) {
+	ac, _, ok := s.requireAssistantWriter(w, r)
+	if !ok {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := s.assistant.DeleteMemory(r.Context(), ac.Tenant.ID, ac.User.ID, id); err != nil {
+		s.writeAssistantError(w, err)
+		return
+	}
+	s.appendAudit(ac.User.Email, "assistant_memory_deleted", "tenant_id="+ac.Tenant.ID+" memory_id="+id)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
 var allowedAudioExt = map[string]bool{

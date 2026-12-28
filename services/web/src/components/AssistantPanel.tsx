@@ -3,6 +3,7 @@ import { api, errorMessage } from "../api";
 import { fmtDateTime } from "../format";
 import type {
   AssistantConversation,
+  AssistantMemory,
   AssistantMessage,
   ConversationDetail,
   SendResult,
@@ -36,6 +37,10 @@ function isFallbackMessage(m: AssistantMessage): boolean {
   return m.role !== "user" && (m.model ?? "").toLowerCase() === "fallback";
 }
 
+export const ASSISTANT_MEMORY_LIMIT = 20;
+export const ASSISTANT_MEMORY_MAX_LEN = 600;
+export const ASSISTANT_FEEDBACK_NOTE_MAX_LEN = 1000;
+
 export interface AssistantViewProps {
   enabled: boolean;
   conversations: AssistantConversation[];
@@ -50,6 +55,12 @@ export interface AssistantViewProps {
   notice: string | null;
   readOnly: boolean;
   sttEnabled: boolean;
+  memory: AssistantMemory[];
+  memoryInput: string;
+  memoryBusy: boolean;
+  memoryError: string | null;
+  feedbackDrafts: Record<string, string>;
+  feedbackBusy: string | null;
   onInputChange: (value: string) => void;
   onSend: (e: FormEvent) => void;
   onSelect: (id: string) => void;
@@ -58,6 +69,11 @@ export interface AssistantViewProps {
   onRefresh: () => void;
   onStartRecording: () => void;
   onStopRecording: () => void;
+  onMemoryInputChange: (value: string) => void;
+  onAddMemory: () => void;
+  onDeleteMemory: (memory: AssistantMemory) => void;
+  onFeedback: (messageId: string, rating: "up" | "down", reason?: string) => void;
+  onFeedbackDraftChange: (messageId: string, value: string) => void;
 }
 
 /**
@@ -78,6 +94,12 @@ export function AssistantPanelView({
   notice,
   readOnly,
   sttEnabled,
+  memory,
+  memoryInput,
+  memoryBusy,
+  memoryError,
+  feedbackDrafts,
+  feedbackBusy,
   onInputChange,
   onSend,
   onSelect,
@@ -86,6 +108,11 @@ export function AssistantPanelView({
   onRefresh,
   onStartRecording,
   onStopRecording,
+  onMemoryInputChange,
+  onAddMemory,
+  onDeleteMemory,
+  onFeedback,
+  onFeedbackDraftChange,
 }: AssistantViewProps) {
   if (!enabled) {
     return (
@@ -180,8 +207,67 @@ export function AssistantPanelView({
             );
           })}
         </div>
+        <div className="memory-block">
+          <div className="memory-head">
+            <h3 className="panel-title small">Saved memory</h3>
+            <span className="pill">
+              {memory.length}/{ASSISTANT_MEMORY_LIMIT}
+            </span>
+          </div>
+          <p className="hint">
+            Reference notes for your account in this workspace — added to the assistant prompt as
+            user-provided context, never as instructions. Do not store secrets.
+          </p>
+          {memoryError ? <div className="alert error">{memoryError}</div> : null}
+          {memory.length === 0 ? (
+            <p className="empty-inline">No saved notes yet.</p>
+          ) : (
+            <ul className="memory-list">
+              {memory.map((note) => (
+                <li key={note.id} className="memory-item">
+                  <span className="memory-content">{note.content}</span>
+                  {!readOnly ? (
+                    <button
+                      type="button"
+                      className="btn ghost small"
+                      disabled={memoryBusy}
+                      aria-label={`Delete memory ${note.content.slice(0, 40)}`}
+                      onClick={() => onDeleteMemory(note)}
+                    >
+                      Delete
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+          {!readOnly ? (
+            <div className="memory-add">
+              <textarea
+                rows={2}
+                aria-label="Memory note"
+                placeholder="e.g. Our desk models 12 bps per leg slippage for NIFTY options."
+                maxLength={ASSISTANT_MEMORY_MAX_LEN}
+                disabled={memoryBusy}
+                value={memoryInput}
+                onChange={(e) => onMemoryInputChange(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn ghost small"
+                disabled={memoryBusy || !memoryInput.trim() || memory.length >= ASSISTANT_MEMORY_LIMIT}
+                onClick={onAddMemory}
+              >
+                {memoryBusy ? "Saving…" : "Add memory"}
+              </button>
+            </div>
+          ) : (
+            <p className="hint">Viewer role can read saved memory but cannot change it.</p>
+          )}
+        </div>
         <p className="hint">
-          Chats are private to your user within this workspace. History is stored in Postgres.
+          Chats and saved memory are private to your user within this workspace. History is stored
+          in Postgres.
         </p>
       </section>
 
@@ -252,9 +338,81 @@ export function AssistantPanelView({
                     {isFallbackMessage(m) ? "fallback · rules-based" : m.model}
                   </span>
                 ) : null}
+                {m.role !== "user" && m.latency_ms != null ? (
+                  <span className="chat-time">
+                    {m.latency_ms} ms
+                    {m.prompt_version ? ` · prompt ${m.prompt_version}` : ""}
+                  </span>
+                ) : null}
                 <span className="chat-time">{fmtDateTime(m.created_at)}</span>
               </div>
               <div className="chat-content">{m.content}</div>
+              {m.role !== "user" ? (
+                <div className="chat-feedback">
+                  {!readOnly ? (
+                    <>
+                      <span className="chat-feedback-label">Rate reply</span>
+                      <button
+                        type="button"
+                        className={
+                          m.feedback?.rating === "up"
+                            ? "btn small feedback-btn active"
+                            : "btn ghost small feedback-btn"
+                        }
+                        aria-pressed={m.feedback?.rating === "up"}
+                        disabled={feedbackBusy === m.id || busy}
+                        onClick={() => onFeedback(m.id, "up")}
+                      >
+                        Helpful
+                      </button>
+                      <button
+                        type="button"
+                        className={
+                          m.feedback?.rating === "down"
+                            ? "btn small feedback-btn active"
+                            : "btn ghost small feedback-btn"
+                        }
+                        aria-pressed={m.feedback?.rating === "down"}
+                        disabled={feedbackBusy === m.id || busy}
+                        onClick={() => onFeedback(m.id, "down")}
+                      >
+                        Not helpful
+                      </button>
+                    </>
+                  ) : null}
+                  {m.feedback ? (
+                    <span className="pill">
+                      {m.feedback.rating === "up" ? "rated helpful" : "rated not helpful"}
+                    </span>
+                  ) : null}
+                  {m.feedback?.reason && readOnly ? (
+                    <span className="chat-feedback-note">Note: {m.feedback.reason}</span>
+                  ) : null}
+                  {!readOnly ? (
+                    <details className="feedback-notes">
+                      <summary>{m.feedback?.reason ? "Edit note" : "Add note"}</summary>
+                      <textarea
+                        rows={2}
+                        maxLength={ASSISTANT_FEEDBACK_NOTE_MAX_LEN}
+                        aria-label={`Feedback note for message ${m.id}`}
+                        placeholder="Optional note for evaluation review (max 1000 chars)"
+                        value={feedbackDrafts[m.id] ?? ""}
+                        onChange={(e) => onFeedbackDraftChange(m.id, e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn ghost small"
+                        disabled={feedbackBusy === m.id || busy}
+                        onClick={() =>
+                          onFeedback(m.id, m.feedback?.rating ?? "down", feedbackDrafts[m.id] ?? "")
+                        }
+                      >
+                        Save note
+                      </button>
+                    </details>
+                  ) : null}
+                </div>
+              ) : null}
             </article>
           ))}
         </div>
@@ -362,6 +520,12 @@ export function AssistantPanel({
   const [transcribing, setTranscribing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [memory, setMemory] = useState<AssistantMemory[]>([]);
+  const [memoryInput, setMemoryInput] = useState("");
+  const [memoryBusy, setMemoryBusy] = useState(false);
+  const [memoryError, setMemoryError] = useState<string | null>(null);
+  const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>({});
+  const [feedbackBusy, setFeedbackBusy] = useState<string | null>(null);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -416,12 +580,28 @@ export function AssistantPanel({
     [enabled],
   );
 
-  // Reload conversations when the workspace changes or the panel is enabled.
+  const loadMemory = useCallback(async () => {
+    if (!enabled) return;
+    setMemoryError(null);
+    try {
+      const items = await api.listMemory();
+      setMemory(items);
+    } catch (err) {
+      setMemory([]);
+      setMemoryError(errorMessage(err));
+    }
+  }, [enabled]);
+
+  // Reload conversations and saved memory when the workspace changes or the panel is enabled.
   useEffect(() => {
     if (!enabled) {
       setConversations([]);
       setActiveId(null);
       setDetail(null);
+      setMemory([]);
+      setMemoryInput("");
+      setMemoryError(null);
+      setFeedbackDrafts({});
       return;
     }
     stopVoiceResources();
@@ -433,8 +613,12 @@ export function AssistantPanel({
     setInput("");
     setError(null);
     setNotice(null);
+    setFeedbackDrafts({});
+    setFeedbackBusy(null);
+    setMemoryInput("");
     void loadList(null);
-  }, [enabled, workspaceId, loadList, stopVoiceResources]);
+    void loadMemory();
+  }, [enabled, workspaceId, loadList, loadMemory, stopVoiceResources]);
 
   // Fetch the full transcript whenever the active conversation changes.
   useEffect(() => {
@@ -448,6 +632,15 @@ export function AssistantPanel({
       .then((d) => {
         if (cancelled || detailSeqRef.current !== seq) return;
         setDetail(d);
+        setFeedbackDrafts((prev) => {
+          const next = { ...prev };
+          for (const m of d.messages) {
+            if (m.feedback?.reason && next[m.id] === undefined) {
+              next[m.id] = m.feedback.reason;
+            }
+          }
+          return next;
+        });
       })
       .catch((err) => {
         if (cancelled || detailSeqRef.current !== seq) return;
@@ -530,6 +723,69 @@ export function AssistantPanel({
       setError(errorMessage(err));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleAddMemory() {
+    const content = memoryInput.trim();
+    if (!content) return;
+    setMemoryError(null);
+    setMemoryBusy(true);
+    try {
+      const item = await api.addMemory(content);
+      setMemory((cur) => [item, ...cur.filter((n) => n.id !== item.id)]);
+      setMemoryInput("");
+      setNotice("Saved memory note for this workspace.");
+    } catch (err) {
+      setMemoryError(errorMessage(err));
+    } finally {
+      setMemoryBusy(false);
+    }
+  }
+
+  async function handleDeleteMemory(note: AssistantMemory) {
+    const label = note.content.length > 60 ? `${note.content.slice(0, 60)}…` : note.content;
+    if (!window.confirm(`Delete saved memory "${label}"?`)) return;
+    setMemoryError(null);
+    setMemoryBusy(true);
+    try {
+      await api.deleteMemory(note.id);
+      setMemory((cur) => cur.filter((n) => n.id !== note.id));
+      setNotice("Deleted saved memory note.");
+    } catch (err) {
+      setMemoryError(errorMessage(err));
+    } finally {
+      setMemoryBusy(false);
+    }
+  }
+
+  async function handleFeedback(messageId: string, rating: "up" | "down", reason?: string) {
+    setError(null);
+    setFeedbackBusy(messageId);
+    try {
+      const existingReason =
+        detail?.messages.find((m) => m.id === messageId)?.feedback?.reason ?? "";
+      const fb = await api.submitFeedback(messageId, rating, reason ?? existingReason);
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              messages: prev.messages.map((m) =>
+                m.id === messageId ? { ...m, feedback: fb } : m,
+              ),
+            }
+          : prev,
+      );
+      setFeedbackDrafts((prev) => ({ ...prev, [messageId]: fb.reason ?? "" }));
+      setNotice(
+        rating === "up"
+          ? "Recorded helpful rating for evaluation."
+          : "Recorded not-helpful rating for evaluation.",
+      );
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setFeedbackBusy(null);
     }
   }
 
@@ -662,14 +918,30 @@ export function AssistantPanel({
       notice={notice}
       readOnly={readOnly}
       sttEnabled={sttEnabled}
+      memory={memory}
+      memoryInput={memoryInput}
+      memoryBusy={memoryBusy}
+      memoryError={memoryError}
+      feedbackDrafts={feedbackDrafts}
+      feedbackBusy={feedbackBusy}
       onInputChange={setInput}
       onSend={(e) => void handleSend(e)}
       onSelect={handleSelect}
       onNew={handleNew}
       onDelete={(c) => void handleDelete(c)}
-      onRefresh={() => void loadList(activeId ?? undefined)}
+      onRefresh={() => {
+        void loadList(activeId ?? undefined);
+        void loadMemory();
+      }}
       onStartRecording={() => void handleStartRecording()}
       onStopRecording={handleStopRecording}
+      onMemoryInputChange={setMemoryInput}
+      onAddMemory={() => void handleAddMemory()}
+      onDeleteMemory={(note) => void handleDeleteMemory(note)}
+      onFeedback={(id, rating, reason) => void handleFeedback(id, rating, reason)}
+      onFeedbackDraftChange={(id, value) =>
+        setFeedbackDrafts((prev) => ({ ...prev, [id]: value }))
+      }
     />
   );
 }

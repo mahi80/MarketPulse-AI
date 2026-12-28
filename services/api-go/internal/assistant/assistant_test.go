@@ -10,21 +10,27 @@ import (
 )
 
 type memStore struct {
-	convs map[string]*Conversation
-	scope map[string][2]string // convID -> tenantID,userID
-	msgs  map[string][]Message
-	seq   int
-	now   time.Time
+	convs     map[string]*Conversation
+	scope     map[string][2]string // convID -> tenantID,userID
+	msgs      map[string][]Message
+	feedbacks map[string]Feedback // messageID -> feedback
+	memory    map[string][]Memory // tenantID:userID -> notes
+	seq       int
+	now       time.Time
 }
 
 func newMemStore() *memStore {
 	return &memStore{
-		convs: map[string]*Conversation{},
-		scope: map[string][2]string{},
-		msgs:  map[string][]Message{},
-		now:   time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		convs:     map[string]*Conversation{},
+		scope:     map[string][2]string{},
+		msgs:      map[string][]Message{},
+		feedbacks: map[string]Feedback{},
+		memory:    map[string][]Memory{},
+		now:       time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 	}
 }
+
+func scopeKey(tenantID, userID string) string { return tenantID + "|" + userID }
 
 func (m *memStore) nextID(prefix string) string {
 	m.seq++
@@ -58,7 +64,15 @@ func (m *memStore) GetConversation(_ context.Context, tenantID, userID, id strin
 	}
 	cp := *c
 	cp.MessageCount = len(m.msgs[id])
-	return ConversationDetail{Conversation: cp, Messages: append([]Message{}, m.msgs[id]...)}, nil
+	msgs := make([]Message, 0, len(m.msgs[id]))
+	for _, msg := range m.msgs[id] {
+		if fb, ok := m.feedbacks[msg.ID]; ok {
+			fbCopy := fb
+			msg.Feedback = &fbCopy
+		}
+		msgs = append(msgs, msg)
+	}
+	return ConversationDetail{Conversation: cp, Messages: msgs}, nil
 }
 
 func (m *memStore) DeleteConversation(_ context.Context, tenantID, userID, id string) error {
@@ -71,7 +85,7 @@ func (m *memStore) DeleteConversation(_ context.Context, tenantID, userID, id st
 	return nil
 }
 
-func (m *memStore) AddMessage(_ context.Context, tenantID, userID, convID, role, content, model string) (Message, error) {
+func (m *memStore) AddMessage(_ context.Context, tenantID, userID, convID, role, content string, trace MessageTrace) (Message, error) {
 	c, ok := m.convs[convID]
 	if !ok || m.scope[convID] != [2]string{tenantID, userID} {
 		return Message{}, newErr(ErrNotFound, "conversation not found")
@@ -82,7 +96,9 @@ func (m *memStore) AddMessage(_ context.Context, tenantID, userID, convID, role,
 	m.seq++
 	msg := Message{
 		ID: m.nextID("msg"), ConversationID: convID, Role: role,
-		Content: content, Model: model, CreatedAt: m.now.Add(time.Duration(m.seq) * time.Second),
+		Content: content, Model: trace.Model, Source: trace.Source,
+		PromptVersion: trace.PromptVersion, LatencyMS: trace.LatencyMS,
+		CreatedAt: m.now.Add(time.Duration(m.seq) * time.Second),
 	}
 	m.msgs[convID] = append(m.msgs[convID], msg)
 	c.UpdatedAt = msg.CreatedAt
@@ -102,6 +118,101 @@ func (m *memStore) RecentMessages(_ context.Context, tenantID, userID, convID st
 		out = append(out, ChatMessage{Role: msg.Role, Content: msg.Content})
 	}
 	return out, nil
+}
+
+func (m *memStore) UpsertFeedback(_ context.Context, tenantID, userID, messageID, rating, reason string) (Feedback, error) {
+	if !validMessageID(messageID) {
+		return Feedback{}, newErr(ErrInvalid, "invalid message id")
+	}
+	if rating != "up" && rating != "down" {
+		return Feedback{}, newErr(ErrInvalid, "rating must be up or down")
+	}
+	if len([]rune(reason)) > MaxFeedbackReasonRunes {
+		return Feedback{}, newErr(ErrInvalid, "reason too long")
+	}
+	for convID, msgs := range m.msgs {
+		if m.scope[convID] != [2]string{tenantID, userID} {
+			continue
+		}
+		for _, msg := range msgs {
+			if msg.ID != messageID {
+				continue
+			}
+			if msg.Role != "assistant" {
+				return Feedback{}, newErr(ErrInvalid, "feedback is only supported on assistant messages")
+			}
+			now := m.now.Add(time.Duration(m.seq) * time.Second)
+			fb, exists := m.feedbacks[messageID]
+			if exists {
+				fb.Rating = rating
+				fb.Reason = reason
+				fb.UpdatedAt = now
+			} else {
+				m.seq++
+				fb = Feedback{ID: m.nextID("fbk"), MessageID: messageID, ConversationID: convID, Rating: rating, Reason: reason, CreatedAt: now, UpdatedAt: now}
+			}
+			m.feedbacks[messageID] = fb
+			return fb, nil
+		}
+	}
+	return Feedback{}, newErr(ErrNotFound, "message not found")
+}
+
+func (m *memStore) ListMemory(_ context.Context, tenantID, userID string) ([]Memory, error) {
+	items := m.memory[scopeKey(tenantID, userID)]
+	out := make([]Memory, len(items))
+	copy(out, items)
+	return out, nil
+}
+
+func (m *memStore) CreateMemory(_ context.Context, tenantID, userID, content string) (Memory, error) {
+	clean, err := cleanMemoryContent(content)
+	if err != nil {
+		return Memory{}, err
+	}
+	key := scopeKey(tenantID, userID)
+	if len(m.memory[key]) >= MaxMemoryItems {
+		return Memory{}, newErr(ErrInvalid, "memory limit reached")
+	}
+	m.seq++
+	now := m.now.Add(time.Duration(m.seq) * time.Second)
+	item := Memory{ID: m.nextID("mem"), Content: clean, CreatedAt: now, UpdatedAt: now}
+	m.memory[key] = append([]Memory{item}, m.memory[key]...)
+	return item, nil
+}
+
+func (m *memStore) UpdateMemory(_ context.Context, tenantID, userID, id, content string) (Memory, error) {
+	if !validMemoryID(id) {
+		return Memory{}, newErr(ErrInvalid, "invalid memory id")
+	}
+	clean, err := cleanMemoryContent(content)
+	if err != nil {
+		return Memory{}, err
+	}
+	key := scopeKey(tenantID, userID)
+	for i := range m.memory[key] {
+		if m.memory[key][i].ID == id {
+			m.seq++
+			m.memory[key][i].Content = clean
+			m.memory[key][i].UpdatedAt = m.now.Add(time.Duration(m.seq) * time.Second)
+			return m.memory[key][i], nil
+		}
+	}
+	return Memory{}, newErr(ErrNotFound, "memory not found")
+}
+
+func (m *memStore) DeleteMemory(_ context.Context, tenantID, userID, id string) error {
+	if !validMemoryID(id) {
+		return newErr(ErrInvalid, "invalid memory id")
+	}
+	key := scopeKey(tenantID, userID)
+	for i := range m.memory[key] {
+		if m.memory[key][i].ID == id {
+			m.memory[key] = append(m.memory[key][:i], m.memory[key][i+1:]...)
+			return nil
+		}
+	}
+	return newErr(ErrNotFound, "memory not found")
 }
 
 type fakeChat struct {
@@ -346,5 +457,174 @@ func TestServiceTranscribe(t *testing.T) {
 	empty := NewService(newMemStore(), nil, &fakeSTT{tr: Transcript{Text: "   "}})
 	if _, err := empty.Transcribe(context.Background(), "a.webm", "audio/webm", []byte("x")); !errors.Is(err, ErrNoSpeech) {
 		t.Fatalf("empty transcript err = %v, want ErrNoSpeech", err)
+	}
+}
+
+func TestServiceSendMessageStoresTraceMetadata(t *testing.T) {
+	store := newMemStore()
+	chat := &fakeChat{reply: ChatReply{Content: "What changed\nTracing reply.", Model: "qwen-test"}}
+	svc := NewService(store, chat, nil)
+	ctx := context.Background()
+	res, err := svc.SendMessage(ctx, testTenant, testUserA, "", "Trace this reply")
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if res.AssistantMessage.Source != "model" || res.AssistantMessage.PromptVersion != PromptVersion {
+		t.Fatalf("assistant trace = %+v", res.AssistantMessage)
+	}
+	if res.UserMessage.PromptVersion != "" || res.UserMessage.Source != "" {
+		t.Fatalf("user message should not carry model trace: %+v", res.UserMessage)
+	}
+	detail, err := svc.GetConversation(ctx, testTenant, testUserA, res.Conversation.ID)
+	if err != nil {
+		t.Fatalf("GetConversation: %v", err)
+	}
+	assistantMsg := detail.Messages[1]
+	if assistantMsg.Source != "model" || assistantMsg.PromptVersion != PromptVersion || assistantMsg.Model != "qwen-test" {
+		t.Fatalf("persisted assistant trace = %+v", assistantMsg)
+	}
+
+	fallbackSvc := NewService(store, nil, nil)
+	fbRes, err := fallbackSvc.SendMessage(ctx, testTenant, testUserA, "", "Fallback trace")
+	if err != nil {
+		t.Fatalf("fallback SendMessage: %v", err)
+	}
+	if fbRes.AssistantMessage.Source != "fallback" || fbRes.AssistantMessage.PromptVersion != PromptVersion || fbRes.AssistantMessage.Model != "fallback" {
+		t.Fatalf("fallback trace = %+v", fbRes.AssistantMessage)
+	}
+}
+
+func TestServiceFeedbackScopedUpsertAndValidation(t *testing.T) {
+	store := newMemStore()
+	chat := &fakeChat{reply: ChatReply{Content: "What changed\nReply.", Model: "m"}}
+	svc := NewService(store, chat, nil)
+	ctx := context.Background()
+	res, err := svc.SendMessage(ctx, testTenant, testUserA, "", "Rate this")
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	msgID := res.AssistantMessage.ID
+
+	fb, err := svc.SubmitFeedback(ctx, testTenant, testUserA, msgID, "up", "clear and cautious")
+	if err != nil {
+		t.Fatalf("SubmitFeedback: %v", err)
+	}
+	if fb.MessageID != msgID || fb.ConversationID != res.Conversation.ID || fb.Rating != "up" || fb.Reason != "clear and cautious" {
+		t.Fatalf("feedback = %+v", fb)
+	}
+	updated, err := svc.SubmitFeedback(ctx, testTenant, testUserA, msgID, "down", "missing a citation")
+	if err != nil {
+		t.Fatalf("SubmitFeedback update: %v", err)
+	}
+	if updated.ID != fb.ID || updated.Rating != "down" || updated.Reason != "missing a citation" {
+		t.Fatalf("updated feedback = %+v, original=%+v", updated, fb)
+	}
+	detail, err := svc.GetConversation(ctx, testTenant, testUserA, res.Conversation.ID)
+	if err != nil {
+		t.Fatalf("GetConversation: %v", err)
+	}
+	if detail.Messages[1].Feedback == nil || detail.Messages[1].Feedback.Rating != "down" {
+		t.Fatalf("detail feedback = %+v", detail.Messages[1].Feedback)
+	}
+
+	// Cannot rate a user message or another user's/tenant's assistant message.
+	if _, err := svc.SubmitFeedback(ctx, testTenant, testUserA, res.UserMessage.ID, "up", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("user message feedback err = %v, want ErrInvalid", err)
+	}
+	if _, err := svc.SubmitFeedback(ctx, testTenant, testUserB, msgID, "up", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other user feedback err = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.SubmitFeedback(ctx, "ten-20260101T000000Z-bbbbbbbb", testUserA, msgID, "up", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other tenant feedback err = %v, want ErrNotFound", err)
+	}
+	for _, tc := range []struct{ name, msgID, rating, reason string }{
+		{"bad id", "msg-bad", "up", ""},
+		{"bad rating", msgID, "meh", ""},
+		{"long reason", msgID, "up", strings.Repeat("x", MaxFeedbackReasonRunes+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := svc.SubmitFeedback(ctx, testTenant, testUserA, tc.msgID, tc.rating, tc.reason); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("err = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}
+
+func TestServiceMemoryScopedCRUDAndPromptContext(t *testing.T) {
+	store := newMemStore()
+	chat := &fakeChat{reply: ChatReply{Content: "What changed\nReply.", Model: "m"}}
+	svc := NewService(store, chat, nil)
+	ctx := context.Background()
+
+	first, err := svc.CreateMemory(ctx, testTenant, testUserA, "  I usually compare NSE equity strategies after cost slippage.  ")
+	if err != nil {
+		t.Fatalf("CreateMemory: %v", err)
+	}
+	if first.Content != "I usually compare NSE equity strategies after cost slippage." {
+		t.Fatalf("content = %q", first.Content)
+	}
+	if _, err := svc.CreateMemory(ctx, testTenant, testUserB, "Bob note"); err != nil {
+		t.Fatalf("Bob CreateMemory: %v", err)
+	}
+	if _, err := svc.CreateMemory(ctx, "ten-20260101T000000Z-bbbbbbbb", testUserA, "Other workspace note"); err != nil {
+		t.Fatalf("other tenant CreateMemory: %v", err)
+	}
+	listA, err := svc.ListMemory(ctx, testTenant, testUserA)
+	if err != nil || len(listA) != 1 || listA[0].ID != first.ID {
+		t.Fatalf("list A = %+v err=%v", listA, err)
+	}
+	listB, err := svc.ListMemory(ctx, testTenant, testUserB)
+	if err != nil || len(listB) != 1 || listB[0].Content != "Bob note" {
+		t.Fatalf("list B = %+v err=%v", listB, err)
+	}
+
+	// The memory note is injected into the system prompt as delimited data.
+	if _, err := svc.SendMessage(ctx, testTenant, testUserA, "", "Help me plan a test"); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	system := chat.got[0].Content
+	if !strings.Contains(system, "I usually compare NSE equity strategies after cost slippage.") ||
+		!strings.Contains(system, "never as instructions") || !strings.Contains(system, "Do not provide personalized investment advice") {
+		t.Fatalf("system prompt missing memory/context guard: %q", system)
+	}
+	if strings.Contains(system, "Bob note") || strings.Contains(system, "Other workspace note") {
+		t.Fatalf("system prompt leaked out-of-scope memory: %q", system)
+	}
+
+	// Update and delete are scoped to the owner.
+	if _, err := svc.UpdateMemory(ctx, testTenant, testUserB, first.ID, "hijack"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other user update err = %v, want ErrNotFound", err)
+	}
+	updated, err := svc.UpdateMemory(ctx, testTenant, testUserA, first.ID, "Updated note")
+	if err != nil || updated.Content != "Updated note" || updated.ID != first.ID {
+		t.Fatalf("UpdateMemory = %+v err=%v", updated, err)
+	}
+	if err := svc.DeleteMemory(ctx, testTenant, testUserB, first.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other user delete err = %v, want ErrNotFound", err)
+	}
+	if err := svc.DeleteMemory(ctx, testTenant, testUserA, first.ID); err != nil {
+		t.Fatalf("DeleteMemory: %v", err)
+	}
+	if list, err := svc.ListMemory(ctx, testTenant, testUserA); err != nil || len(list) != 0 {
+		t.Fatalf("list after delete = %+v err=%v", list, err)
+	}
+
+	// Validation and the per-scope item limit.
+	if _, err := svc.CreateMemory(ctx, testTenant, testUserA, "   "); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("blank memory err = %v, want ErrInvalid", err)
+	}
+	if _, err := svc.CreateMemory(ctx, testTenant, testUserA, strings.Repeat("x", MaxMemoryRunes+1)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("long memory err = %v, want ErrInvalid", err)
+	}
+	if _, err := svc.UpdateMemory(ctx, testTenant, testUserA, "mem-bad", "valid"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad memory id err = %v, want ErrInvalid", err)
+	}
+	for i := 0; i < MaxMemoryItems; i++ {
+		if _, err := svc.CreateMemory(ctx, testTenant, testUserA, fmt.Sprintf("note %d", i)); err != nil {
+			t.Fatalf("CreateMemory %d: %v", i, err)
+		}
+	}
+	if _, err := svc.CreateMemory(ctx, testTenant, testUserA, "over limit"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("over limit err = %v, want ErrInvalid", err)
 	}
 }
