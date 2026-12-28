@@ -4,8 +4,11 @@ package atomicfile
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 // WriteExclusive atomically creates path with data and returns true. If path
@@ -29,7 +32,7 @@ func WriteExclusive(path string, data []byte) (bool, error) {
 		_ = tmp.Close()
 		return false, err
 	}
-	if _, err := tmp.Write(data); err != nil {
+	if err := writeFull(tmp, data); err != nil {
 		_ = tmp.Close()
 		return false, err
 	}
@@ -54,4 +57,71 @@ func WriteExclusive(path string, data []byte) (bool, error) {
 		_ = d.Close()
 	}
 	return true, nil
+}
+
+// writeFull writes all bytes, rejecting a zero-progress write as io.ErrShortWrite.
+func writeFull(w io.Writer, b []byte) error {
+	for len(b) > 0 {
+		n, err := w.Write(b)
+		if n > 0 {
+			b = b[n:]
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
+}
+
+// CleanupStaleTemps removes abandoned WriteExclusive temp files older than
+// maxAge in dir. Only regular files whose names match ".<base>.*.tmp" are
+// considered; symlinks, directories and recently modified files (possibly
+// belonging to a concurrent writer) are left untouched. It returns the number
+// of files removed.
+func CleanupStaleTemps(dir string, maxAge time.Duration, now time.Time) (int, error) {
+	if dir == "" || maxAge <= 0 {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	cutoff := now.Add(-maxAge)
+	removed := 0
+	var firstErr error
+	for _, e := range entries {
+		name := e.Name()
+		// WriteExclusive temp names are ".<base>.*.tmp"; require at least
+		// three dots so unrelated dotfiles are not swept up.
+		if !strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".tmp") || strings.Count(name, ".") < 3 {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		removed++
+	}
+	return removed, firstErr
 }
