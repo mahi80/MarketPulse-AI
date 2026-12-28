@@ -110,17 +110,15 @@ pub fn vwap(typical_price: &[f64], volume: &[f64]) -> Vec<Option<f64>> {
     out
 }
 
+/// Three aligned indicator lines (e.g. MACD line / signal / histogram).
+pub type TripleLine = (Vec<Option<f64>>, Vec<Option<f64>>, Vec<Option<f64>>);
+
 /// MACD: returns (macd line, signal line, histogram), all aligned with the input.
 ///
 /// MACD line = EMA(fast) − EMA(slow), defined from index `slow - 1`.
 /// Signal line = EMA(signal) of the defined MACD-line values.
 /// Histogram = MACD − signal where both are defined.
-pub fn macd(
-    values: &[f64],
-    fast: usize,
-    slow: usize,
-    signal: usize,
-) -> (Vec<Option<f64>>, Vec<Option<f64>>, Vec<Option<f64>>) {
+pub fn macd(values: &[f64], fast: usize, slow: usize, signal: usize) -> TripleLine {
     let n = values.len();
     let mut macd_line = vec![None; n];
     let mut signal_line = vec![None; n];
@@ -206,11 +204,7 @@ pub fn atr(highs: &[f64], lows: &[f64], closes: &[f64], period: usize) -> Vec<Op
 /// Middle = SMA(`period`); σ = population standard deviation of the same window
 /// (`sqrt(mean((x − middle)²))`); upper = middle + `mult`×σ; lower = middle −
 /// `mult`×σ. Undefined positions are `None`.
-pub fn bollinger(
-    values: &[f64],
-    period: usize,
-    mult: f64,
-) -> (Vec<Option<f64>>, Vec<Option<f64>>, Vec<Option<f64>>) {
+pub fn bollinger(values: &[f64], period: usize, mult: f64) -> TripleLine {
     let n = values.len();
     let mut upper = vec![None; n];
     let mut lower = vec![None; n];

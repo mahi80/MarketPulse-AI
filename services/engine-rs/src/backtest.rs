@@ -408,7 +408,7 @@ pub fn run(bars: &[Bar], strategy: &mut dyn Strategy, cfg: &BacktestConfig) -> B
                 slippage_cost += f.slippage_cost;
                 record_schedule(&mut schedules_used, f.schedule);
                 total_fills += 1;
-                let pos = position.get_or_insert_with(|| OpenPosition {
+                let pos = position.get_or_insert(OpenPosition {
                     entry_ts: bar.ts,
                     orig_qty: 0.0,
                     open_qty: 0.0,

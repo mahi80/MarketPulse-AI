@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
 import { BarsPanel } from "./components/BarsPanel";
-import { BacktestForm, runSubtitle } from "./components/BacktestForm";
+import { BacktestForm } from "./components/BacktestForm";
 import { IndicatorsPanel } from "./components/IndicatorsPanel";
 import { InstrumentsPanel } from "./components/InstrumentsPanel";
 import { JournalPanel } from "./components/JournalPanel";
@@ -11,6 +11,7 @@ import { RegimePanel } from "./components/RegimePanel";
 import { RunDetail } from "./components/RunDetail";
 import { RunsPanel } from "./components/RunsPanel";
 import { WalkForwardPanel } from "./components/WalkForwardPanel";
+import { runSubtitle } from "./lib/runModel";
 import type { Meta, Run, SymbolInfo } from "./types";
 
 type Tab =

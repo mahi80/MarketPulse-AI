@@ -329,11 +329,7 @@ fn validate(bars: &[Bar], cfg: &WalkForwardConfig) -> Result<(), String> {
     if cfg.slow_grid.contains(&0) {
         return Err("walkforward.slow_grid entries must be >= 1".into());
     }
-    let combos = cfg
-        .fast_grid
-        .len()
-        .checked_mul(cfg.slow_grid.len())
-        .unwrap_or(usize::MAX);
+    let combos = cfg.fast_grid.len().saturating_mul(cfg.slow_grid.len());
     if combos > MAX_CANDIDATES {
         return Err(format!(
             "walkforward: at most {MAX_CANDIDATES} candidate combinations per window"

@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, errorMessage } from "../api";
-import { fmtDateTime } from "../format";
-import type { BacktestConfig, Run, Segment, StrategySpec, StrategyType, SymbolInfo } from "../types";
+import { buildBacktestBody } from "../lib/runModel";
+import type { Run, Segment, StrategyType, SymbolInfo } from "../types";
 
 const COST_SCHEDULES: { id: string; label: string }[] = [
   { id: "auto", label: "Auto (effective-dated NSE schedule)" },
@@ -49,27 +49,23 @@ export function BacktestForm({ symbols, onResult, onGoToData }: Props) {
     setBusy(true);
     try {
       // Contract mode sizes entries from lots × lot_size, so strategy.qty is omitted.
-      const strategy: StrategySpec =
-        strategyType === "ema_cross"
-          ? contractMode
-            ? { type: "ema_cross", fast, slow }
-            : { type: "ema_cross", fast, slow, qty }
-          : contractMode
-            ? { type: "buy_and_hold" }
-            : { type: "buy_and_hold", qty };
-      const config: BacktestConfig = {
-        initial_equity: initialEquity,
-        slippage_bps: slippageBps,
+      const body = buildBacktestBody({
+        symbol,
+        strategyType,
+        fast,
+        slow,
+        qty,
+        initialEquity,
+        slippageBps,
         segment,
-        cost_schedule: costSchedule,
-      };
-      if (participation.trim() !== "") {
-        config.max_participation_pct = Number(participation);
-      }
-      if (contractMode) {
-        config.contract = { expiry, lots, lot_size: lotSize };
-      }
-      const res = await api.backtest({ symbol, strategy, config });
+        costSchedule,
+        participation,
+        contractMode,
+        expiry,
+        lots,
+        lotSize,
+      });
+      const res = await api.backtest(body);
       const run = await api.getRun(res.run_id);
       onResult(run);
     } catch (err) {
@@ -277,21 +273,4 @@ export function BacktestForm({ symbols, onResult, onGoToData }: Props) {
       </form>
     </section>
   );
-}
-
-export function runSubtitle(run: Run): string {
-  const strat =
-    run.strategy.type === "ema_cross"
-      ? `EMA ${run.strategy.fast}/${run.strategy.slow}`
-      : "buy & hold";
-  const contract = run.report.contract ?? null;
-  const size = contract
-    ? `lots ${contract.lots} × ${contract.lot_size}`
-    : run.config.contract
-      ? `lots ${run.config.contract.lots ?? 1} × ${run.config.contract.lot_size ?? 0}`
-      : `qty ${run.strategy.qty ?? 0}`;
-  const version = run.report.version ? ` · ${run.report.version}` : "";
-  return `${run.symbol ?? "inline bars"} · ${strat} · ${size} · ${run.bars} bars · ${
-    run.config.segment ?? "options"
-  }${version} · run ${run.id} · ${fmtDateTime(run.created_at)}`;
 }

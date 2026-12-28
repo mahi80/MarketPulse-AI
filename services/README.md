@@ -10,6 +10,19 @@ services/
   web/         React + Vite + TypeScript SPA (backtest workbench)
 ```
 
+## Tests, CI and smoke
+
+GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs on every push and pull request to `main`:
+
+| Job | Commands |
+|---|---|
+| Rust engine | `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked --all-targets` |
+| Go API | `gofmt -l .`, `go vet ./...`, `go test -race ./...` |
+| Web SPA | `npx tsc --noEmit`, `npm test` (vitest, `src/**/*.test.{ts,tsx}`), `npm run build` |
+| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2 and walkforward-v2 responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
+
+Run the smoke test locally from the repo root with `bash scripts/smoke-backtest-v2.sh` (uses port `18100`; override with `SMOKE_PORT`).
+
 ## engine-rs (Rust)
 
 Library crate `mp-engine` + sidecar binary `mp-engine` (`src/main.rs`):
