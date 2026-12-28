@@ -127,6 +127,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			if present {
 				principal, ok := s.auth.Authenticate(token)
 				if !ok {
+					_ = s.appendAudit("anonymous", "api_key_auth_failed", "source="+clientSource(r)+" method="+r.Method+" path="+r.URL.Path)
 					w.Header().Set("WWW-Authenticate", `Bearer realm="marketpulse"`)
 					writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid API key"})
 					return
@@ -147,6 +148,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				return
 			}
 			if _, err := r.Cookie(sessionCookieName); err == nil {
+				_ = s.appendAudit("anonymous", "session_invalid", "source="+clientSource(r)+" method="+r.Method+" path="+r.URL.Path)
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid session"})
 				return
 			}

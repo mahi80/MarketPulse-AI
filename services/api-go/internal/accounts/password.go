@@ -37,6 +37,20 @@ func hashPassword(password string, iterations int, r io.Reader) (string, error) 
 	), nil
 }
 
+// passwordIterations returns the iteration count encoded in a verifier, or 0
+// when the verifier is malformed.
+func passwordIterations(encoded string) int {
+	parts := strings.Split(encoded, "$")
+	if len(parts) != 4 || parts[0] != passwordAlgorithm {
+		return 0
+	}
+	iterations, err := strconv.Atoi(parts[1])
+	if err != nil || iterations <= 0 || iterations > maxIterations {
+		return 0
+	}
+	return iterations
+}
+
 // verifyPassword checks password against an encoded verifier in constant time
 // for the derived key comparison. Malformed verifiers never match.
 func verifyPassword(encoded, password string) bool {

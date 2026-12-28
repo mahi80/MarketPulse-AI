@@ -53,7 +53,7 @@ const (
 	RoleViewer = "viewer"
 
 	defaultSessionTTL = 30 * 24 * time.Hour
-	defaultIterations = 120_000
+	defaultIterations = 600_000
 
 	maxNameRunes     = 120
 	maxTenantRunes   = 120
@@ -539,6 +539,15 @@ func (s *Store) Login(ctx context.Context, emailRaw, password string) (SessionBu
 	}
 	if !verifyPassword(passwordHash, password) {
 		return SessionBundle{}, ErrInvalidCredentials
+	}
+	if iters := passwordIterations(passwordHash); iters > 0 && iters < s.iterations {
+		newHash, herr := hashPassword(password, s.iterations, s.rand)
+		if herr != nil {
+			return SessionBundle{}, fmt.Errorf("%w: %v", ErrStore, herr)
+		}
+		if _, uerr := s.db.ExecContext(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, user.ID, newHash); uerr != nil {
+			return SessionBundle{}, fmt.Errorf("%w: rehash password: %v", ErrStore, uerr)
+		}
 	}
 	var tenant Tenant
 	var role string

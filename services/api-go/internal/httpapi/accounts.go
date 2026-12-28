@@ -2,8 +2,11 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +16,22 @@ import (
 )
 
 const sessionCookieName = "mp_session"
+
+// emailAuditTag avoids writing raw login identifiers into failure audit records
+// while still allowing operators to correlate repeated attempts per account.
+func emailAuditTag(email string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
+	return "acct=" + hex.EncodeToString(sum[:6])
+}
+
+func writeRateLimited(w http.ResponseWriter, retry time.Duration) {
+	secs := int(retry.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many authentication attempts; try again later"})
+}
 
 // AccountStore is the account capability the HTTP server depends on.
 // *accounts.Store implements it in production; tests substitute fakes.
@@ -244,6 +263,17 @@ func (s *Server) handleAccountRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	src := clientSource(r)
+	acctKey := "acct:" + strings.ToLower(strings.TrimSpace(req.Email))
+	srcKey := "src:" + src
+	if blocked, retry := s.registerLimit.Blocked(srcKey); blocked {
+		writeRateLimited(w, retry)
+		return
+	}
+	if blocked, retry := s.registerLimit.Blocked(acctKey); blocked {
+		writeRateLimited(w, retry)
+		return
+	}
 	if !s.cfg.AllowMultiTenant {
 		if inv, ok := s.accounts.(tenantInventory); ok {
 			count, err := inv.CountTenants(r.Context())
@@ -267,9 +297,14 @@ func (s *Server) handleAccountRegister(w http.ResponseWriter, r *http.Request) {
 		TenantName: req.TenantName,
 	})
 	if err != nil {
+		_, _ = s.registerLimit.Fail(srcKey)
+		_, _ = s.registerLimit.Fail(acctKey)
+		_ = s.appendAudit("anonymous", "account_register_failed", "reason=rejected source="+src+" "+emailAuditTag(req.Email))
 		s.writeAccountError(w, err)
 		return
 	}
+	s.registerLimit.Success(srcKey)
+	s.registerLimit.Success(acctKey)
 	if !s.appendAuditOrFail(w, bundle.Account.User.Email, "account_registered", "tenant_id="+bundle.Account.Tenant.ID+" role=owner") {
 		return
 	}
@@ -286,11 +321,29 @@ func (s *Server) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	src := clientSource(r)
+	acctKey := "acct:" + strings.ToLower(strings.TrimSpace(req.Email))
+	srcKey := "src:" + src
+	if blocked, retry := s.loginLimiter.Blocked(srcKey); blocked {
+		_ = s.appendAudit("anonymous", "account_login_rate_limited", "source="+src+" "+emailAuditTag(req.Email))
+		writeRateLimited(w, retry)
+		return
+	}
+	if blocked, retry := s.loginLimiter.Blocked(acctKey); blocked {
+		_ = s.appendAudit("anonymous", "account_login_rate_limited", "source="+src+" "+emailAuditTag(req.Email))
+		writeRateLimited(w, retry)
+		return
+	}
 	bundle, err := s.accounts.Login(r.Context(), req.Email, req.Password)
 	if err != nil {
+		_, _ = s.loginLimiter.Fail(srcKey)
+		_, _ = s.loginLimiter.Fail(acctKey)
+		_ = s.appendAudit("anonymous", "account_login_failed", "source="+src+" "+emailAuditTag(req.Email))
 		s.writeAccountError(w, err)
 		return
 	}
+	s.loginLimiter.Success(srcKey)
+	s.loginLimiter.Success(acctKey)
 	s.setSessionCookie(w, bundle.Token, bundle.ExpiresAt)
 	if !s.appendAuditOrFail(w, bundle.Account.User.Email, "account_login", "tenant_id="+bundle.Account.Tenant.ID) {
 		return
