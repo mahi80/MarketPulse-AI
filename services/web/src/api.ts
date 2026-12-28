@@ -1,6 +1,11 @@
 import type {
   BacktestConfig,
+  CalendarDay,
+  CalendarSessionsResponse,
   ImportResult,
+  Instrument,
+  InstrumentInput,
+  InstrumentListResponse,
   JournalDraft,
   JournalEntry,
   JournalEntryResponse,
@@ -123,6 +128,45 @@ export const api = {
 
   qualityGet: (symbol: string) =>
     request<QualityReport>(`/api/v1/quality/bars/${encodeURIComponent(symbol)}`),
+
+  listInstruments: (params?: { q?: string; exchange?: string; type?: string; underlying?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set("q", params.q);
+    if (params?.exchange) sp.set("exchange", params.exchange);
+    if (params?.type) sp.set("type", params.type);
+    if (params?.underlying) sp.set("underlying", params.underlying);
+    const qs = sp.toString();
+    return request<InstrumentListResponse>(`/api/v1/instruments${qs ? `?${qs}` : ""}`);
+  },
+
+  getInstrument: (symbol: string) =>
+    request<{ instrument: Instrument }>(`/api/v1/instruments/${encodeURIComponent(symbol)}`).then(
+      (r) => r.instrument,
+    ),
+
+  saveInstrument: (input: InstrumentInput) =>
+    request<{ instrument: Instrument; created: boolean }>("/api/v1/instruments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+
+  deleteInstrument: (symbol: string) =>
+    request<{ deleted: string }>(`/api/v1/instruments/${encodeURIComponent(symbol)}`, {
+      method: "DELETE",
+    }),
+
+  calendarDay: (date?: string) =>
+    request<CalendarDay>(`/api/v1/calendar/day${date ? `?date=${encodeURIComponent(date)}` : ""}`),
+
+  calendarSessions: (params?: { from?: string; to?: string; exchange?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.from) sp.set("from", params.from);
+    if (params?.to) sp.set("to", params.to);
+    if (params?.exchange) sp.set("exchange", params.exchange);
+    const qs = sp.toString();
+    return request<CalendarSessionsResponse>(`/api/v1/calendar/sessions${qs ? `?${qs}` : ""}`);
+  },
 };
 
 export function errorMessage(e: unknown): string {

@@ -974,6 +974,80 @@ a.btn {
   }
 }
 
+/* Instrument master & session calendar */
+.mono {
+  font-family: var(--mono);
+}
+
+.filter-row {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.scroll-y {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.calendar-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.calendar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.calendar-controls input,
+.calendar-controls select {
+  padding: 6px 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.calendar-day {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.calendar-neighbours {
+  flex-basis: 100%;
+  font-size: 12px;
+}
+
+.calendar-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.calendar-summary {
+  font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+  .filter-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Colors & helpers */
 .up,
 .pos {

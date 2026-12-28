@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
 import { BarsPanel } from "./components/BarsPanel";
 import { BacktestForm, runSubtitle } from "./components/BacktestForm";
+import { InstrumentsPanel } from "./components/InstrumentsPanel";
 import { JournalPanel } from "./components/JournalPanel";
 import { PayoffPanel } from "./components/PayoffPanel";
 import { QualityPanel } from "./components/QualityPanel";
@@ -11,7 +12,16 @@ import { RunsPanel } from "./components/RunsPanel";
 import { WalkForwardPanel } from "./components/WalkForwardPanel";
 import type { Meta, Run, SymbolInfo } from "./types";
 
-type Tab = "backtest" | "walkforward" | "regime" | "payoff" | "journal" | "data" | "quality" | "runs";
+type Tab =
+  | "backtest"
+  | "walkforward"
+  | "regime"
+  | "payoff"
+  | "journal"
+  | "data"
+  | "quality"
+  | "instruments"
+  | "runs";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "backtest", label: "Backtest" },
@@ -21,6 +31,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "journal", label: "Journal" },
   { id: "data", label: "Data" },
   { id: "quality", label: "Quality" },
+  { id: "instruments", label: "Instruments" },
   { id: "runs", label: "Runs" },
 ];
 
@@ -161,6 +172,8 @@ export default function App() {
         {tab === "journal" ? <JournalPanel /> : null}
 
         {tab === "quality" ? <QualityPanel version={dataVersion} /> : null}
+
+        {tab === "instruments" ? <InstrumentsPanel /> : null}
 
         {tab === "runs" ? <RunsPanel version={runsVersion} /> : null}
       </main>

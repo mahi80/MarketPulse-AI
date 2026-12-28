@@ -13,7 +13,9 @@ import (
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/config"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/engine"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/instruments"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/journal"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/marketcal"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/playbook"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/quality"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/runs"
@@ -38,6 +40,8 @@ type Server struct {
 	runs        *runs.Store
 	journal     *journal.Store
 	holidays    map[string]bool
+	calendar    *marketcal.Calendar
+	instruments *instruments.Store
 	now         func() time.Time
 	mux         *http.ServeMux
 }
@@ -57,17 +61,19 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		log.Error("holidays_load_failed", "err", err)
 	}
 	s := &Server{
-		cfg:       cfg,
-		log:       log,
-		audit:     aud,
-		bt:        bt,
-		playbooks: playbook.Default(),
-		bars:      bars.New(filepath.Join(dataDir, "bars")),
-		runs:      runs.New(filepath.Join(dataDir, "runs")),
-		journal:   journal.New(filepath.Join(dataDir, "journal")),
-		holidays:  holidays,
-		now:       time.Now,
-		mux:       http.NewServeMux(),
+		cfg:         cfg,
+		log:         log,
+		audit:       aud,
+		bt:          bt,
+		playbooks:   playbook.Default(),
+		bars:        bars.New(filepath.Join(dataDir, "bars")),
+		runs:        runs.New(filepath.Join(dataDir, "runs")),
+		journal:     journal.New(filepath.Join(dataDir, "journal")),
+		holidays:    holidays,
+		calendar:    marketcal.New(holidays),
+		instruments: instruments.New(filepath.Join(dataDir, "instruments")),
+		now:         time.Now,
+		mux:         http.NewServeMux(),
 	}
 	if re, ok := bt.(RegimeEngine); ok {
 		s.regime = re
@@ -93,6 +99,14 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/v1/quality/bars", s.handleQualityList)
 	s.mux.HandleFunc("GET /api/v1/quality/bars/{symbol}", s.handleQualityGet)
+
+	s.mux.HandleFunc("GET /api/v1/instruments", s.handleInstrumentList)
+	s.mux.HandleFunc("POST /api/v1/instruments", s.handleInstrumentSave)
+	s.mux.HandleFunc("GET /api/v1/instruments/{symbol}", s.handleInstrumentGet)
+	s.mux.HandleFunc("DELETE /api/v1/instruments/{symbol}", s.handleInstrumentDelete)
+
+	s.mux.HandleFunc("GET /api/v1/calendar/day", s.handleCalendarDay)
+	s.mux.HandleFunc("GET /api/v1/calendar/sessions", s.handleCalendarSessions)
 
 	s.mux.HandleFunc("POST /api/v1/backtests", s.handleBacktestRun)
 	s.mux.HandleFunc("GET /api/v1/backtests", s.handleBacktestList)

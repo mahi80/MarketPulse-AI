@@ -160,11 +160,42 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `DELETE /api/v1/journal/{id}` | Delete a journal entry → `{"deleted": id}`; audited as `journal_entry_deleted` |
 | `GET /api/v1/quality/bars` | Data-quality summary for every stored symbol → `{"symbols":[summary...], "evaluated_at"}` (read-only, not audited) |
 | `GET /api/v1/quality/bars/{symbol}` | Full data-quality report for one symbol (checks, intraday gaps, missing sessions, outliers, assumptions); `400` invalid symbol · `404` not in bar store |
+| `GET /api/v1/instruments` | Instrument master: built-in seed registry + custom local records → `{"instruments":[...], "count", "seed_version"}`. Filters: `q` (substring over symbol/name/ISIN/underlying/type/segment/aliases), `exchange` (NSE\|BSE), `type` (index\|equity\|future\|option), `underlying`; bad enum values → `400` |
+| `POST /api/v1/instruments` | Create or replace a custom instrument (validated + normalized, server-managed fields ignored) → `201` when created / `200` when replaced, `{"instrument", "created"}`; `409` built-in symbol · `400` validation; audited as `instrument_saved` |
+| `GET /api/v1/instruments/{symbol}` | One instrument (case-insensitive) → `{"instrument"}`; `400` invalid symbol · `404` not found |
+| `DELETE /api/v1/instruments/{symbol}` | Delete a custom instrument → `{"deleted": SYMBOL}`; `409` built-in (read-only) · `400` invalid · `404` not found; audited as `instrument_deleted` |
+| `GET /api/v1/calendar/day` | Session status for `?date=YYYY-MM-DD` (default today IST): `is_session`, `reason` (session/holiday/weekend), hours, `prev_session`, `next_session`, `note`; `400` bad date |
+| `GET /api/v1/calendar/sessions` | Trading sessions in `?from=&to=` (defaults: today IST → +30 days) for `?exchange=` (NSE default, BSE) → `{"exchange","from","to","count","sessions":[...],"holidays":[...],"note"}`; `400` bad date / `to` before `from` / range over 366 days |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
-rewrite on merge), `DATA_DIR/runs/<id>.json`, `DATA_DIR/journal/<id>.json` and
-`DATA_DIR/holidays.txt` (optional exchange-holiday calendar for quality checks). Move
-these to Postgres/Parquet when multi-user accounts land.
+rewrite on merge), `DATA_DIR/runs/<id>.json`, `DATA_DIR/journal/<id>.json`,
+`DATA_DIR/instruments/<SYMBOL>.json` (custom instruments; atomically written) and
+`DATA_DIR/holidays.txt` (optional exchange-holiday calendar for quality checks and the
+session calendar). Move these to Postgres/Parquet when multi-user accounts land.
+
+Instrument master (`internal/instruments`, seed `instruments-2026.12-v1`):
+
+- Built-in seed (read-only, 20 records): 8 cash indices with reference market lots —
+  NIFTY 65, BANKNIFTY 30, FINNIFTY 60, MIDCPNIFTY 120, NIFTYNXT50 25 (NSE); SENSEX 20,
+  BANKEX 30, SENSEX50 75 (BSE) — plus 12 large-cap NSE equities (RELIANCE, TCS, HDFCBANK,
+  ICICIBANK, INFY, SBIN, BHARTIARTL, ITC, LT, AXISBANK, HINDUNILVR, SUNPHARMA) with ISINs.
+  Lot sizes are metadata for the 2026 contract cycle; check the exchange contract master
+  before trading. Custom records can never shadow or delete a built-in symbol (`409`).
+- `POST /api/v1/instruments` normalizes and validates: symbol upper-cased (same rules as
+  bar symbols), name required (≤120 chars), exchange NSE|BSE, type
+  index|equity|future|option → derived segment INDEX|EQUITY|FUTURES|OPTIONS, currency INR
+  only, status active|inactive (default active). Indices: lot size required, no ISIN;
+  equities: ISIN optional (ISO 6166 format), lot defaults to 1, tick 0.01; futures:
+  underlying + lot required, expiry optional `YYYY-MM-DD`; options: add expiry, strike > 0
+  and option_type CE|PE; derivatives default tick 0.05; aliases upper-cased, deduped,
+  excluding the symbol (≤10, ≤40 chars). `source` is `seed:…` or `user`; `builtin` flags the
+  seed registry; `created_at`/`updated_at` are server-stamped RFC3339 UTC (client values
+  ignored).
+
+Session calendar (`internal/marketcal`): weekday sessions minus `DATA_DIR/holidays.txt`
+dates; NSE and BSE share regular hours pre-open 09:00, open 09:15, close 15:30 IST. Day
+lookups also return the nearest previous/next session (bounded look-ahead) and range
+listings cap at 366 days and report skipped weekday holidays.
 
 Bar quality rules (`internal/quality`, deterministic, never mutates data):
 
@@ -200,7 +231,7 @@ Environment:
 | `APP_ENV` | `development` | Environment label |
 | `APP_VERSION` | `0.1.0-dev` | Version exposed on `/api/v1/meta` |
 | `AUDIT_FILE` | `audit.jsonl` | Append-only JSONL audit log |
-| `DATA_DIR` | `data` | Root for local `bars/`, `runs/` and `journal/` stores and `holidays.txt` |
+| `DATA_DIR` | `data` | Root for local `bars/`, `runs/`, `journal/` and `instruments/` stores and `holidays.txt` |
 | `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → backtest, regime, walk-forward and payoff endpoints return 503 |
 | `ENGINE_TIMEOUT` | `10s` | Per-call timeout for the engine process |
 
@@ -296,6 +327,19 @@ curl -s http://localhost:8080/api/v1/journal
 curl -s http://localhost:8080/api/v1/quality/bars
 curl -s http://localhost:8080/api/v1/quality/bars/NIFTY-FUT
 # {"symbol":"NIFTY-FUT","status":"ok","interval_seconds":300,"checks":[...],"assumptions":[...],...}
+
+# 9) instrument master: browse seed, filter, add a custom option, then look up calendar days
+curl -s 'http://localhost:8080/api/v1/instruments?exchange=NSE&type=index'
+curl -s 'http://localhost:8080/api/v1/instruments?q=bank'
+curl -s -X POST http://localhost:8080/api/v1/instruments -H 'Content-Type: application/json' -d '{
+  "symbol": "NIFTY-20261231-24000-CE", "name": "Nifty 24000 CE 31 Dec 2026",
+  "exchange": "NSE", "type": "option", "underlying": "NIFTY",
+  "expiry": "2026-12-31", "strike": 24000, "option_type": "CE", "lot_size": 65
+}'
+# {"instrument":{"symbol":"NIFTY-20261231-24000-CE","segment":"OPTIONS",...,"source":"user","builtin":false,...},"created":true}
+curl -s http://localhost:8080/api/v1/calendar/day?date=2026-01-26
+# {"exchange":"NSE","date":"2026-01-26","weekday":"Mon","is_session":false,"reason":"holiday",...}  (when 2026-01-26 is listed in DATA_DIR/holidays.txt)
+curl -s 'http://localhost:8080/api/v1/calendar/sessions?from=2026-12-28&to=2027-01-03'
 ```
 
 Status codes on `POST /api/v1/backtests`, `POST /api/v1/regime`,
@@ -319,6 +363,7 @@ the equity curve is a hand-rolled SVG component.
 | Journal | Paper trade journal over `/api/v1/journal`: create/edit form (symbol, side, status, segment, strategy, confidence, entry/stop/target/qty, auto-preview 1R risk, exit + review when closed, tags, thesis/risk plan/review) and entry cards with derived realized P&L and R-multiple, plus a summary strip (open/planned/closed counts, closed win rate, total realized, avg R) |
 | Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import`, auto-fills the symbol from the filename, confirms `inserted / updated` counts; lists stored symbols with bar counts and IST range |
 | Quality | Bar data health over `/api/v1/quality/bars`: per-symbol summary table (bars, cadence, intraday gaps + missing slots, missing sessions, flat bars, outliers, staleness, overall status) and an Inspect view with the full check list, gap/outlier tables, missing-session dates and assumptions |
+| Instruments | Instrument master over `/api/v1/instruments`: searchable/filterable table (seed + custom), built-in/custom badges, detail card with aliases, and an add/edit custom instrument form (index/equity/future/option with type-specific fields; built-ins return `409`). Also hosts the session calendar panel: check any date (session/holiday/weekend, hours, prev/next session) and list sessions for a date range with skipped-holiday chips |
 | Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report; JSON / CSV links download exports (`/api/v1/backtests/{id}/export`). Any displayed run (Backtest result or Runs detail) also shows Download links for run JSON, trade-log CSV and equity CSV |
 
 All timestamps render in `Asia/Kolkata`. The header shows `execution`, version,

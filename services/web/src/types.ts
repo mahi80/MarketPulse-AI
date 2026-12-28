@@ -435,3 +435,87 @@ export interface QualityReport {
   checks: QualityCheck[];
   assumptions: string[];
 }
+
+// ---- Instrument master & session calendar ----
+
+export type InstrumentType = "index" | "equity" | "future" | "option";
+export type InstrumentExchange = "NSE" | "BSE";
+export type InstrumentStatus = "active" | "inactive";
+
+export interface Instrument {
+  symbol: string;
+  name: string;
+  exchange: InstrumentExchange;
+  segment: string;
+  type: InstrumentType;
+  underlying?: string;
+  isin?: string;
+  lot_size?: number;
+  tick_size?: number;
+  expiry?: string;
+  strike?: number;
+  option_type?: "CE" | "PE";
+  currency: string;
+  status: InstrumentStatus;
+  aliases?: string[];
+  source: string;
+  builtin: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** Editable payload for POST /api/v1/instruments (server derives segment/source). */
+export interface InstrumentInput {
+  symbol: string;
+  name: string;
+  exchange: InstrumentExchange;
+  type: InstrumentType;
+  underlying?: string;
+  isin?: string;
+  lot_size?: number;
+  tick_size?: number;
+  expiry?: string;
+  strike?: number;
+  option_type?: "CE" | "PE";
+  currency?: string;
+  status?: InstrumentStatus;
+  aliases?: string[];
+}
+
+export interface InstrumentListResponse {
+  instruments: Instrument[];
+  count: number;
+  seed_version: string;
+}
+
+export interface CalendarDay {
+  exchange: string;
+  date: string;
+  weekday: string;
+  is_session: boolean;
+  reason: "session" | "weekend" | "holiday";
+  pre_open_ist?: string;
+  open_ist?: string;
+  close_ist?: string;
+  prev_session?: string;
+  next_session?: string;
+  note?: string;
+}
+
+export interface CalendarSession {
+  date: string;
+  weekday: string;
+  pre_open_ist: string;
+  open_ist: string;
+  close_ist: string;
+}
+
+export interface CalendarSessionsResponse {
+  exchange: string;
+  from: string;
+  to: string;
+  count: number;
+  sessions: CalendarSession[];
+  holidays: string[];
+  note?: string;
+}
