@@ -291,9 +291,14 @@ written), `DATA_DIR/runs/<id>.json`, `DATA_DIR/journal/<id>.json`,
 `DATA_DIR/reviews/<id>.json` (evidence-linked execution reviews),
 `DATA_DIR/watchlists/<id>.json` (named research symbol lists) and
 `DATA_DIR/holidays.txt` (optional exchange-holiday calendar for quality checks and the
-session calendar). These research stores remain filesystem-backed and shared in this
-release; accounts and assistant conversations live in Postgres when `DATABASE_URL` is set
-(see below).
+session calendar). Account-backed API requests read/write an isolated workspace root at
+`DATA_DIR/tenants/<tenant_id>/` with the same store subdirectories (`bars/`, `runs/`,
+`tradebooks/`, `journal/`, `reviews/`, `watchlists/`, `instruments/`, `ingestions/`,
+`ingest-journal/`); tenant IDs are server-derived and validated as canonical
+`ten-YYYYMMDDTHHMMSSZ-xxxxxxxx`. The unscoped `DATA_DIR` root stores are used only by
+the legacy no-account single-user/CLI mode (`DATABASE_URL` empty) and are never copied or
+assigned to a workspace automatically. Accounts and assistant conversations live in
+Postgres when `DATABASE_URL` is set (see below).
 
 Dataset provenance (`internal/bars` metadata sidecar, Stage-1 data-adapter metadata):
 
@@ -331,7 +336,8 @@ Synthetic EOD dataset (`internal/synthdata` + `cmd/seed-demo`, generator `eod-sy
   identical fingerprint, refreshed `imported_at`).
 
 ```bash
-# from services/api-go: seed DATA_DIR/bars (default -data $DATA_DIR or ./data)
+# from services/api-go: seed DATA_DIR/bars (default -data $DATA_DIR or ./data);
+# add -tenant <tenant_id> to target DATA_DIR/tenants/<tenant_id>/bars
 go run ./cmd/seed-demo -data ./data -sessions 250 -end 2026-12-24 -csv ./demo-csv
 # prints JSON: {"version":"eod-synth-v1","source":"synthetic-generator","dataset":"eod-daily-sim",
 #   "licence":"CC0-1.0","entitlement":"synthetic-simulation","end":"2026-12-24","sessions":250,
@@ -378,14 +384,17 @@ Licensed dataset ingestion pipeline (`internal/ingest` + `cmd/ingest`):
 - HTTP: `POST /api/v1/ingestions` (multipart: `manifest` part or field + one `files`
   part per file, matched by manifest path or unique basename; `?dry_run=true`), upload
   caps 65 MiB total / 32 MiB per file / 64 files. CLI:
-  `go run ./cmd/ingest -manifest manifest.json [-dry-run]` reads files relative to the
-  manifest, honours `DATA_DIR`/`AUDIT_FILE`, and prints the same report JSON (actor
-  `cli`).
+  `go run ./cmd/ingest -manifest manifest.json [-dry-run] [-tenant ten-...]` reads files
+  relative to the manifest, honours `DATA_DIR`/`AUDIT_FILE`, and prints the same report
+  JSON (actor `cli`). `-tenant` targets `DATA_DIR/tenants/<tenant_id>/` and records the
+  tenant ID on receipts, journals and audit events; when `DATABASE_URL` is configured
+  `-tenant` is required (the CLI fails closed instead of writing the legacy root).
 
 Real broker market-data adapters (`internal/marketdata` + `cmd/fetch-bars`):
 
 - Pull historical OHLCV bars from a broker API and merge them into `DATA_DIR/bars`
-  through the normal bar store (`ImportCSVWithMeta`), with provenance and audit. The
+  (or `DATA_DIR/tenants/<tenant_id>/bars` with `-tenant`) through the normal bar store
+  (`ImportCSVWithMeta`), with provenance and audit. The
   adapters are read-only and paper-only: they never place orders, stream live ticks or
   fetch news.
   - `dhan` — DhanHQ v2 charts: daily `/v2/charts/historical`, intraday
@@ -460,9 +469,9 @@ Flags: `-provider dhan|angelone`, `-symbol`, `-from` (required YYYY-MM-DD IST),
 `-to` (default today IST), `-interval` (default `daily`), `-dataset`, `-licence`,
 `-entitlement`, `-as-of`, `-dry-run`; Dhan: `-security-id`, `-exchange-segment`,
 `-instrument`, `-expiry-code` (default 0), `-oi`; Angel One: `-exchange`,
-`-symbol-token`. It honours `DATA_DIR`/`AUDIT_FILE` like `cmd/ingest`. Unit tests use
-`httptest` mock provider servers and the RFC 6238 TOTP test vector; CI never calls live
-provider APIs.
+`-symbol-token`, `-tenant` (workspace ID; required when `DATABASE_URL` is configured).
+It honours `DATA_DIR`/`AUDIT_FILE` like `cmd/ingest`. Unit tests use `httptest` mock
+provider servers and the RFC 6238 TOTP test vector; CI never calls live provider APIs.
 
 Broker tradebook import and fill reconciliation (`internal/fills`, Evidence Loop step 4):
 
@@ -817,9 +826,9 @@ Environment:
 | `APP_VERSION` | `0.1.0-dev` | Version exposed on `/api/v1/meta` |
 | `API_KEYS` | *(empty)* | Comma-separated `actor:scope:secret` API keys (`scope` = `read` \| `write`); empty disables auth outside production |
 | `TRUSTED_PROXIES` | *(empty)* | Comma-separated reverse-proxy IPs/CIDRs whose `X-Forwarded-For` header is trusted for client source rate limiting; empty ignores forwarded headers |
-| `ALLOW_MULTI_TENANT` | `false` | Allow multiple workspaces; file-backed research endpoints fail closed (`503`) when more than one workspace exists |
+| `ALLOW_MULTI_TENANT` | `false` | Allow multiple workspaces; file-backed endpoints use workspace-scoped `DATA_DIR/tenants/<tenant_id>/` stores and fail closed (`403 tenant_binding_required`) for unbound/static keys |
 | `AUDIT_FILE` | `audit.jsonl` | Append-only JSONL audit log |
-| `DATA_DIR` | `data` | Root for local `bars/`, `runs/`, `journal/`, `reviews/`, `watchlists/`, `tradebooks/`, `ingestions/` and `instruments/` stores and `holidays.txt` |
+| `DATA_DIR` | `data` | Root for local stores; account-backed requests use isolated `tenants/<tenant_id>/` subdirectories (`bars/`, `runs/`, `journal/`, `reviews/`, `watchlists/`, `tradebooks/`, `ingestions/`, `instruments/`, `ingest-journal/`); `holidays.txt` stays shared |
 | `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → backtest, regime, walk-forward, payoff and indicators endpoints return 503 |
 | `ENGINE_TIMEOUT` | `10s` | Per-call timeout for the engine process |
 | `DATABASE_URL` | *(empty)* | Postgres DSN for accounts + assistant; empty → account/assistant endpoints return 503 and readiness reports `database` disabled |
@@ -1072,10 +1081,10 @@ Security and access rules:
 - Register/login issue a random opaque session token in the HttpOnly `mp_session` cookie (`SameSite=Lax`, `Path=/`, `Secure` when `APP_ENV=production`); only its SHA-256 hash is stored in `sessions`. Logout revokes the row and clears the cookie with `Max-Age=0`. `ACCOUNT_SESSION_TTL` controls expiry.
 - Signup creates a user, an owner workspace and the first membership in one transaction; login picks the first workspace. `POST /api/v1/account/tenants` creates a workspace owned by the caller and switches the session to it; `switch-tenant` only allows workspaces the user belongs to.
 - Roles: `owner` and `admin` manage members (owners grant any role; admins grant/manage `member` and `viewer` only); `member` writes research/assistant data; `viewer` is read-only (middleware rejects state-changing `/api/*` requests with `403 viewer role is read-only`, while logout/switch-tenant/create-tenant remain allowed). Server-side guards block demoting or removing the last owner (`409`).
-- Assistant conversations, messages, feedback and saved memory are always filtered by `tenant_id` AND `user_id`; another workspace or user gets `404`. Feedback attaches only to the caller's own assistant messages; memory is private to the caller in that workspace (max 20 notes × 600 runes each). In this release the legacy file-backed stores (bars, runs, journal, reviews, tradebooks, watchlists, instruments) remain shared and are **not yet tenant-scoped**; only the Postgres assistant data is workspace/user-isolated.
-- All account/member/assistant mutations emit audit events (actor = session email, action e.g. `account_registered`, `tenant_switched`, `member_added`, `assistant_message_sent` with `source=`, `assistant_feedback_recorded` with `rating=`, `assistant_memory_added/updated/deleted`); error responses never include SQL or internal errors. Required security/audit appends fail closed (`500 audit_persist_failed` and `/readyz` reports the failure); login/registration persist their success audit before setting the session cookie and revoke any new session if the append fails. The audit log is still a local append-only JSONL without rotation, so monitor, rotate/protect it externally and treat it as not a transactional outbox.
+- Assistant conversations, messages, feedback and saved memory are always filtered by `tenant_id` AND `user_id`; another workspace or user gets `404`. Feedback attaches only to the caller's own assistant messages; memory is private to the caller in that workspace (max 20 notes × 600 runes each). File-backed research stores are tenant-scoped per workspace under `DATA_DIR/tenants/<tenant_id>/` (`bars`, `runs`, `tradebooks`, `journal`, `reviews`, `watchlists`, `instruments`, `ingestions`, `ingest-journal`); handlers use only the request's server-derived workspace bundle. In multi-tenant mode static/service-wide/unbound keys fail closed (`403 tenant_binding_required`); single-tenant sessions and managed keys must match the sole workspace (`403 tenant_mismatch`). Client-supplied tenant headers or query parameters are ignored, tenant IDs are validated before use as path components, and legacy unscoped root files are never visible to or assigned to workspace requests. The audit log remains one deployment-global append-only JSONL (not exposed by tenant APIs); backups are operator-level and include all workspaces.
+- All account/member/assistant mutations emit audit events (actor = session email, action e.g. `account_registered`, `tenant_switched`, `member_added`, `assistant_message_sent` with `source=`, `assistant_feedback_recorded` with `rating=`, `assistant_memory_added/updated/deleted`); error responses never include SQL or internal errors. Required security/audit appends fail closed (`500 audit_persist_failed` and `/readyz` reports the failure); login/registration persist their success audit before setting the session cookie and revoke any new session if the append fails. The audit log is one local append-only JSONL file without rotation (operator/global access only), so monitor, rotate/protect it externally and treat it as not a transactional outbox.
 - Authentication controls: static `API_KEYS` (actor + `read`/`write` scope) remain process-level compatibility credentials with no key IDs, expiry, rotation, revocation endpoint, per-key usage audit or workspace scoping; changing/revoking one requires restart and affects the whole deployment. Managed PostgreSQL API keys support create/list/rotate (grace)/revoke, hashed secrets, scope checks, per-key tenant binding and usage audit. Register/login are rate-limited per source client and per account (5 failures per 15 minutes, bounded exponential lockout; limiter capped at 4096 entries, IPv6 grouped by `/64`). Set `TRUSTED_PROXIES` behind a reverse proxy so the rightmost untrusted `X-Forwarded-For` hop is used; otherwise forwarded headers are ignored. The account-wide failed-attempt bucket never rejects correct credentials, so guessing passwords cannot lock a user out; failed-auth and rate-limit events are audited without raw secrets/emails. Passwords require 8..256 bytes and use PBKDF2-HMAC-SHA256 at 600,000 iterations with lazy rehash; there is no password reset/change, email verification or MFA. The session cookie is `Secure` only when `APP_ENV` is exactly `production`, and API-key auth fails open when `API_KEYS` is unset outside production; keep `APP_ENV=production` in deployments. Rate-limit state is process-local and reset on restart.
-- Cross-workspace isolation gap: only Postgres accounts/memberships/sessions and assistant data are scoped by tenant/user. The file-backed stores � market data bars and provenance, backtest runs, journal, reviews, tradebooks/fills, watchlists, instruments, ingestion receipts and the audit log � have no tenant column/path. Single-tenant mode verifies the sole workspace and rejects mismatched/unverifiable sessions; when `ALLOW_MULTI_TENANT=true` and more than one workspace exists, all unscoped file-backed endpoints fail closed with `503 file_stores_single_tenant_only`. Workspace inventory checks are cached for 5 seconds and invalidated on registration/workspace creation. Do not onboard mutually untrusted workspaces until these stores are tenant-scoped; run one workspace per data directory/instance.
+- Tenant isolation boundary and remaining limitations: account-backed requests resolve a trusted workspace from the session, managed API key, or sole-workspace inventory and use only `DATA_DIR/tenants/<tenant_id>/` file stores; cross-tenant reads/updates/deletes return `404` and cross-tenant references (review linking another workspace's run/import) fail closed. Workspace inventory checks are cached for 5 seconds, invalidated on registration/workspace creation, never cached on error, and fail closed (`503 tenant_policy_unverified`) on verification failure; invalid tenant IDs return `403 tenant_invalid`. Legacy unscoped root files are not visible to account-backed workspaces and are not migrated automatically; an operator must migrate them deliberately. The audit JSONL and backup archives are deployment/operator-scoped and include all workspaces; Postgres accounts/session tables remain the source of truth for membership. See `TestTenantScopedFileStoresIsolateWorkspaces`, `TestSingleTenantAccountModeWritesOnlyToSoleWorkspace`, and `TestTenantPolicy*`.
 
 ### Assistant contract (`internal/assistant` + `internal/httpapi/assistant.go`)
 
@@ -1259,12 +1268,14 @@ the Go API, the Rust `mp-engine` sidecar and the built React SPA
 - `/healthz` is the liveness probe and `/readyz` the readiness probe (it returns
   `503` when a configured dependency is unreachable; optional integrations
   without env config report `disabled`).
-- Mount a persistent volume at `/data` for the file-backed research stores
-  (`bars/`, `runs/`, `journal/`, `reviews/`, `tradebooks/`, `watchlists/`,
-  `instruments/`, `ingestions/`) and the audit log. Those stores are local-disk,
-  single-writer and not yet tenant-scoped, so run **exactly one** task/replica
-  backed by a persistent volume (EBS/EFS) until runs and the other research stores
-  move to Postgres. Startup acquires an OS-level single-writer lock on
+- Mount a persistent volume at `/data` for the tenant-scoped file-backed research
+  stores under `tenants/<tenant_id>/` (bars, runs, journal, reviews, tradebooks,
+  watchlists, instruments, ingestions, ingest-journal), any legacy root stores,
+  and the audit log. Backups operate at the whole `DATA_DIR` level and include
+  every workspace, so restrict operator access. These stores are local-disk and
+  single-writer, so run **exactly one** task/replica backed by a persistent volume
+  (EBS/EFS) until runs and the other research stores move to Postgres. Startup
+  acquires an OS-level single-writer lock on
   `DATA_DIR/.write.lock` (`flock` on Unix, `LockFileEx` on Windows; the kernel
   releases it on exit/crash) and a second API process fails closed, while each
   store/audit logger is also serialized in process; multiple instances/rolling
@@ -1299,7 +1310,7 @@ Entries are illustrative placeholders, not validated strategies or advice.
   EOD/vendor delivery by `internal/ingest` + `cmd/ingest`); live tick WebSocket feeds,
   Zerodha Kite Connect, Parquet tick store and authorised-vendor adapters still need
   credentials/subscriptions and a licensed redistribution agreement
-- Postgres for runs/regime snapshots and tenant-scoping of the remaining file-backed research stores (bars/runs/journal/reviews/tradebooks/watchlists/instruments); OIDC/SSO, email verification/password reset, subscriptions and billing; the account/assistant tables, sessions, RBAC roles and workspace switcher are implemented on Postgres (see above)
+- Postgres for runs/regime snapshots and optional migration tooling for existing legacy root file-store data into workspace directories; OIDC/SSO, email verification/password reset, subscriptions and billing; the account/assistant tables, sessions, RBAC roles and workspace switcher are implemented on Postgres (see above)
 - Assistant self-learning loop: feedback/traces, opt-in workspace memory and the golden-prompt evaluation harness are implemented; no SLM fine-tuning, adapters or automatic prompt/model promotion yet — only consider small-model training after repeated harness failures point to a specific task, using human-reviewed data (never private chats) and a human promotion gate
 - Regime engine: positioning / risk-tone dimensions (need option-chain and global feeds),
   macro event calendar feed, live fast-loop orchestration + alerts, slow-loop drift

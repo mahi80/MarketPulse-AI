@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/accounts"
 )
 
 const defaultTenantPolicyCacheTTL = 5 * time.Second
@@ -107,12 +109,41 @@ func isPostgresScopedPath(path string) bool {
 	return strings.HasPrefix(path, "/api/v1/account/") || strings.HasPrefix(path, "/api/v1/assistant/")
 }
 
-// tenantPolicy enforces the workspace isolation boundary for file-backed
-// research resources. Those stores are rooted at DATA_DIR and have no
-// tenant_id column, so they are only safe when the process is the sole
-// workspace. In explicit multi-tenant mode they fail closed with 503 instead
-// of leaking data between workspaces; PostgreSQL-backed account and assistant
-// endpoints remain available and are scoped by membership checks.
+func (s *Server) writeTenantPolicyError(w http.ResponseWriter, status int, message, code string) {
+	writeJSON(w, status, map[string]any{"error": message, "code": code})
+}
+
+// resolveTenantScope validates a server-derived tenant ID and returns the
+// workspace bundle rooted at DATA_DIR/tenants/<tenant_id>. Invalid IDs or
+// storage failures fail closed before any handler touches a store.
+func (s *Server) resolveTenantScope(w http.ResponseWriter, r *http.Request, tenantID string) (*tenantStoreSet, bool) {
+	tenantID = strings.TrimSpace(tenantID)
+	if !accounts.ValidTenantID(tenantID) {
+		s.writeTenantPolicyError(w, http.StatusForbidden, "request workspace identifier is invalid", "tenant_invalid")
+		return nil, false
+	}
+	set, err := s.tenantStoreSet(tenantID)
+	if err != nil {
+		if s.log != nil {
+			s.log.Error("tenant_store_unavailable", "tenant_id", tenantID, "err", err)
+		}
+		s.writeTenantPolicyError(w, http.StatusServiceUnavailable, "workspace file storage is unavailable", "tenant_storage_unavailable")
+		return nil, false
+	}
+	return set, true
+}
+
+// tenantPolicy resolves the trusted workspace for file-backed research
+// resources and attaches the matching store bundle to the request.
+//
+//   - Multi-tenant mode requires a workspace-bound session or managed API key;
+//     static/service-wide keys fail closed because they have no workspace.
+//   - Single-tenant mode with an account database binds every file-backed
+//     request to the sole workspace, verifying the inventory and session/key
+//     workspace match.
+//   - Only a local deployment with no account database (single-user/legacy
+//     mode) uses the unscoped DATA_DIR root stores. Legacy root files are never
+//     assigned to a workspace automatically.
 func (s *Server) tenantPolicy(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
@@ -125,22 +156,25 @@ func (s *Server) tenantPolicy(next http.Handler) http.Handler {
 			return
 		}
 		if s.cfg.AllowMultiTenant {
-			// Even when multi-tenant accounts are enabled, file-backed research
-			// records have no tenant_id. They are only reachable while the
-			// database contains at most one workspace; as soon as a second
-			// workspace exists these endpoints fail closed until records are
-			// migrated to tenant-scoped storage.
 			if inv, ok := s.accounts.(tenantInventory); ok {
-				count, err := s.cachedTenantCount(r.Context(), inv)
-				if err != nil || count > 1 {
-					writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-						"error": "file-backed research endpoints are unavailable because records are not tenant-scoped",
-						"code":  "file_stores_single_tenant_only",
-					})
+				if _, err := s.cachedTenantCount(r.Context(), inv); err != nil {
+					if s.log != nil {
+						s.log.Error("tenant_inventory_policy_failed", "err", err)
+					}
+					s.writeTenantPolicyError(w, http.StatusServiceUnavailable, "workspace inventory could not be verified", "tenant_policy_unverified")
 					return
 				}
 			}
-			next.ServeHTTP(w, r)
+			tenantID := tenantIDFor(r)
+			if tenantID == "" {
+				s.writeTenantPolicyError(w, http.StatusForbidden, "file-backed research endpoints require a workspace-bound session or API key", "tenant_binding_required")
+				return
+			}
+			set, ok := s.resolveTenantScope(w, r, tenantID)
+			if !ok {
+				return
+			}
+			next.ServeHTTP(w, attachTenantScope(r, tenantID, set))
 			return
 		}
 		if ac, ok := accountFrom(r); ok {
@@ -150,21 +184,67 @@ func (s *Server) tenantPolicy(next http.Handler) http.Handler {
 					if s.log != nil {
 						s.log.Error("single_tenant_policy_failed", "err", err)
 					}
-					writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-						"error": "single-tenant workspace policy could not be verified",
-						"code":  "tenant_policy_unverified",
-					})
+					s.writeTenantPolicyError(w, http.StatusServiceUnavailable, "single-tenant workspace policy could not be verified", "tenant_policy_unverified")
 					return
 				}
 				if ac.Tenant.ID != id {
-					writeJSON(w, http.StatusForbidden, map[string]any{
-						"error": "session workspace is not the sole workspace of this single-tenant deployment",
-						"code":  "tenant_mismatch",
-					})
+					s.writeTenantPolicyError(w, http.StatusForbidden, "session workspace is not the sole workspace of this single-tenant deployment", "tenant_mismatch")
 					return
 				}
 			}
+			set, ok := s.resolveTenantScope(w, r, ac.Tenant.ID)
+			if !ok {
+				return
+			}
+			next.ServeHTTP(w, attachTenantScope(r, ac.Tenant.ID, set))
+			return
 		}
+		if s.accounts != nil {
+			tenantID := tenantIDFor(r)
+			inv, hasInventory := s.accounts.(tenantInventory)
+			if tenantID != "" {
+				if hasInventory {
+					id, err := s.cachedSoleTenantID(r.Context(), inv)
+					if err != nil {
+						if s.log != nil {
+							s.log.Error("single_tenant_policy_failed", "err", err)
+						}
+						s.writeTenantPolicyError(w, http.StatusServiceUnavailable, "single-tenant workspace policy could not be verified", "tenant_policy_unverified")
+						return
+					}
+					if tenantID != id {
+						s.writeTenantPolicyError(w, http.StatusForbidden, "API key workspace is not the sole workspace of this single-tenant deployment", "tenant_mismatch")
+						return
+					}
+				}
+				set, ok := s.resolveTenantScope(w, r, tenantID)
+				if !ok {
+					return
+				}
+				next.ServeHTTP(w, attachTenantScope(r, tenantID, set))
+				return
+			}
+			if !hasInventory {
+				s.writeTenantPolicyError(w, http.StatusServiceUnavailable, "single-tenant workspace could not be resolved", "tenant_policy_unverified")
+				return
+			}
+			id, err := s.cachedSoleTenantID(r.Context(), inv)
+			if err != nil || strings.TrimSpace(id) == "" {
+				if err != nil && s.log != nil {
+					s.log.Error("single_tenant_policy_failed", "err", err)
+				}
+				s.writeTenantPolicyError(w, http.StatusServiceUnavailable, "single-tenant workspace could not be resolved", "tenant_policy_unverified")
+				return
+			}
+			set, ok := s.resolveTenantScope(w, r, id)
+			if !ok {
+				return
+			}
+			next.ServeHTTP(w, attachTenantScope(r, id, set))
+			return
+		}
+		// No account database is configured: single-user/legacy local storage
+		// remains rooted at DATA_DIR. No record is attributed to a workspace.
 		next.ServeHTTP(w, r)
 	})
 }

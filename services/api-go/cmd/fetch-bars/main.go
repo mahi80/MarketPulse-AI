@@ -14,9 +14,12 @@
 //	ANGEL_ONE_API_KEY, ANGEL_ONE_CLIENT_CODE, ANGEL_ONE_PIN, ANGEL_ONE_TOTP_SECRET
 //	(optional bypass: ANGEL_ONE_JWT_TOKEN)
 //
-// Bars land in $DATA_DIR/bars via internal/bars, an audit event is appended to
-// $AUDIT_FILE, and the import report is printed as JSON. -dry-run fetches and
-// reports without writing. Exit code 1 on failure, 2 on usage errors.
+// Bars land in $DATA_DIR/bars (or $DATA_DIR/tenants/<tenant>/bars with -tenant),
+// an audit event is appended to $AUDIT_FILE, and the import report is printed as
+// JSON. -dry-run fetches and reports without writing. When DATABASE_URL is
+// configured, -tenant is required so CLI writes never land in the legacy
+// unscoped root that the API does not serve for account-backed deployments.
+// Exit code 1 on failure, 2 on usage errors.
 package main
 
 import (
@@ -29,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/accounts"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/config"
@@ -47,6 +51,7 @@ func main() {
 		licence         = flag.String("licence", "", "data licence / subscription terms (required provenance)")
 		entitlement     = flag.String("entitlement", "", "data entitlement / permitted use (required provenance)")
 		asOf            = flag.String("as-of", "", "source cut-off (RFC3339 or IST date), default fetch time UTC")
+		tenantFlag      = flag.String("tenant", "", "workspace tenant ID (ten-YYYYMMDDTHHMMSSZ-xxxxxxxx) to target DATA_DIR/tenants/<id>")
 		dryRun          = flag.Bool("dry-run", false, "fetch and report without writing bars or metadata")
 		securityID      = flag.String("security-id", "", "Dhan: security id from the instrument master, e.g. 2885")
 		exchangeSegment = flag.String("exchange-segment", "", "Dhan: NSE_EQ, NSE_FNO, NSE_COMM, BSE_EQ, BSE_FNO, MCX_COMM, IDX_I")
@@ -57,13 +62,21 @@ func main() {
 		symbolToken     = flag.String("symbol-token", "", "Angel One: instrument symbol token from the symbol master")
 	)
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: fetch-bars -provider dhan|angelone -symbol SYMBOL -from YYYY-MM-DD [-to YYYY-MM-DD] [-interval daily] -licence TEXT -entitlement TEXT [-dry-run]")
+		fmt.Fprintln(os.Stderr, "usage: fetch-bars -provider dhan|angelone -symbol SYMBOL -from YYYY-MM-DD [-to YYYY-MM-DD] [-interval daily] -licence TEXT -entitlement TEXT [-tenant ten-...] [-dry-run]")
 		fmt.Fprintln(os.Stderr, "Dhan: -security-id -exchange-segment -instrument [-expiry-code N] [-oi] (env DHAN_ACCESS_TOKEN)")
 		fmt.Fprintln(os.Stderr, "Angel One: -exchange -symbol-token (env ANGEL_ONE_API_KEY, ANGEL_ONE_CLIENT_CODE, ANGEL_ONE_PIN, ANGEL_ONE_TOTP_SECRET)")
 		fmt.Fprintln(os.Stderr, "Other env: DATA_DIR (default data), AUDIT_FILE (default audit.jsonl)")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+
+	tenantID := strings.TrimSpace(*tenantFlag)
+	if tenantID != "" && !accounts.ValidTenantID(tenantID) {
+		usage("fetch-bars: -tenant must be a canonical workspace ID such as ten-20260101T000000Z-0123abcd")
+	}
+	if tenantID == "" && strings.TrimSpace(cfg.DatabaseURL) != "" {
+		usage("fetch-bars: -tenant is required when DATABASE_URL is configured (account-backed stores live under DATA_DIR/tenants/<tenant_id>)")
+	}
 
 	if strings.TrimSpace(*provider) == "" {
 		usage("fetch-bars: -provider is required")
@@ -146,7 +159,11 @@ func main() {
 		aud = audit.New(af)
 	}
 
-	imp := &marketdata.Importer{Store: bars.New(filepath.Join(cfg.DataDir, "bars"))}
+	storeRoot := cfg.DataDir
+	if tenantID != "" {
+		storeRoot = filepath.Join(cfg.DataDir, "tenants", tenantID)
+	}
+	imp := &marketdata.Importer{Store: bars.New(filepath.Join(storeRoot, "bars"))}
 	rep, err := imp.Import(context.Background(), prov, q, marketdata.ImportOptions{
 		Symbol:      strings.TrimSpace(*symbol),
 		Dataset:     strings.TrimSpace(*dataset),
@@ -176,7 +193,7 @@ func main() {
 			"entitlement": rep.Meta.Entitlement,
 			"dry_run":     rep.DryRun,
 		})
-		if err := aud.Append(audit.Event{Actor: "cli", Action: action, Subject: rep.Symbol, Detail: string(detail)}); err != nil {
+		if err := aud.Append(audit.Event{Actor: "cli", Action: action, Subject: rep.Symbol, Detail: string(detail), TenantID: tenantID}); err != nil {
 			fail(fmt.Errorf("write audit event: %w", err))
 		}
 	}

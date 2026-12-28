@@ -55,7 +55,7 @@ func (s *Server) handleReviewCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	run, err := s.runs.Get(req.RunID)
+	run, err := s.runsFor(r).Get(req.RunID)
 	if err != nil {
 		switch {
 		case errors.Is(err, runs.ErrInvalidID):
@@ -73,7 +73,7 @@ func (s *Server) handleReviewCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	imp, err := s.fills.Import(req.ImportID)
+	imp, err := s.fillsFor(r).Import(req.ImportID)
 	if err != nil {
 		switch {
 		case errors.Is(err, fills.ErrInvalidID):
@@ -101,7 +101,7 @@ func (s *Server) handleReviewCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rev, err := s.reviews.Create(reviews.CreateInput{
+	rev, err := s.reviewsFor(r).Create(reviews.CreateInput{
 		RunID:      req.RunID,
 		ImportID:   req.ImportID,
 		Title:      req.Title,
@@ -150,7 +150,7 @@ func (s *Server) handleReviewCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReviewList(w http.ResponseWriter, r *http.Request) {
-	list, err := s.reviews.List()
+	list, err := s.reviewsFor(r).List()
 	if err != nil {
 		s.log.Error("review_list_failed", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to list reviews"})
@@ -161,7 +161,7 @@ func (s *Server) handleReviewList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleReviewGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	rev, err := s.reviews.Get(id)
+	rev, err := s.reviewsFor(r).Get(id)
 	if err != nil {
 		s.writeReviewError(w, "review_get_failed", id, err)
 		return
@@ -178,7 +178,7 @@ func (s *Server) handleReviewUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	rev, err := s.reviews.Update(id, in)
+	rev, err := s.reviewsFor(r).Update(id, in)
 	if err != nil {
 		s.writeReviewError(w, "review_update_failed", id, err)
 		return
@@ -197,7 +197,7 @@ func (s *Server) handleReviewUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleReviewDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.reviews.Delete(id); err != nil {
+	if err := s.reviewsFor(r).Delete(id); err != nil {
 		s.writeReviewError(w, "review_delete_failed", id, err)
 		return
 	}

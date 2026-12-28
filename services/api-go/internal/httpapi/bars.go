@@ -31,7 +31,7 @@ func (s *Server) handleBarsImport(w http.ResponseWriter, r *http.Request) {
 		AsOf:        q.Get("as_of"),
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBarsImportBytes)
-	res, err := s.bars.ImportCSVWithMeta(symbol, r.Body, metaIn)
+	res, err := s.barsFor(r).ImportCSVWithMeta(symbol, r.Body, metaIn)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		switch {
@@ -57,7 +57,7 @@ func (s *Server) handleBarsImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBarsList(w http.ResponseWriter, r *http.Request) {
-	list, err := s.bars.List()
+	list, err := s.barsFor(r).List()
 	if err != nil {
 		s.log.Error("bars_list_failed", "err", err)
 		body := map[string]any{"error": "failed to list stored symbols"}
@@ -72,7 +72,7 @@ func (s *Server) handleBarsList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBarsGet(w http.ResponseWriter, r *http.Request) {
 	symbol := r.PathValue("symbol")
-	data, err := s.bars.Load(symbol)
+	data, err := s.barsFor(r).Load(symbol)
 	if err != nil {
 		switch {
 		case errors.Is(err, bars.ErrInvalidSymbol):
@@ -88,7 +88,7 @@ func (s *Server) handleBarsGet(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	meta, err := s.bars.Meta(symbol)
+	meta, err := s.barsFor(r).Meta(symbol)
 	if err != nil {
 		s.log.Error("bars_meta_failed", "symbol", symbol, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to load dataset metadata"})

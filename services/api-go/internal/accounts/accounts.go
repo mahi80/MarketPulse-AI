@@ -368,6 +368,11 @@ func validPrefixedID(prefix, id string) bool {
 	return re.MatchString(id)
 }
 
+// ValidTenantID reports whether id has the canonical workspace identifier
+// form. HTTP and CLI edges validate tenant IDs with it before using an ID as a
+// directory component under DATA_DIR/tenants.
+func ValidTenantID(id string) bool { return validPrefixedID("ten", id) }
+
 func normalizeEmail(raw string) (string, error) {
 	email := strings.ToLower(strings.TrimSpace(raw))
 	if email == "" {

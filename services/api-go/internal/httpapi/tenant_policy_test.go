@@ -74,7 +74,7 @@ func TestTenantPolicySingleTenantFailClosed(t *testing.T) {
 	}
 }
 
-func TestTenantPolicyMultiTenantDisablesUnscopedFileStores(t *testing.T) {
+func TestTenantPolicyMultiTenantScopesFileStoresAndRejectsUnboundKeys(t *testing.T) {
 	owner := testAccountContext("owner")
 	s, _, _ := authTestServer(t, config.Config{
 		Env: "test", Version: "test", DataDir: t.TempDir(), AllowMultiTenant: true,
@@ -83,34 +83,47 @@ func TestTenantPolicyMultiTenantDisablesUnscopedFileStores(t *testing.T) {
 	store := &fakeAccountStore{}
 	store.countTenantsFn = func(context.Context) (int, error) { return 2, nil }
 	store.sessionFn = func(ctx context.Context, token string) (accounts.AuthContext, error) {
-		return owner, nil
+		if token == "owner-token" {
+			return owner, nil
+		}
+		return accounts.AuthContext{}, accounts.ErrUnauthenticated
 	}
 	s.accounts = store
 	h := s.Handler()
 
-	// PostgreSQL tenant-scoped endpoints stay available.
-	rec := jsonRequest(t, h, http.MethodGet, "/api/v1/account/me", "", "owner-token", "", "")
+	// A workspace-bound session is served from its tenant-scoped store.
+	rec := jsonRequest(t, h, http.MethodGet, "/api/v1/watchlists", "", "owner-token", "", "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("account me status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("multi-tenant tenant-scoped read status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	// File-backed research endpoints fail closed for both session and API key.
-	for _, tc := range []struct{ path, token, header, value string }{
-		{"/api/v1/watchlists", "owner-token", "", ""},
-		{"/api/v1/bars", "", "X-API-Key", testReadSecret},
-		{"/api/v1/backtests", "", "X-API-Key", testReadSecret},
-	} {
-		rec = jsonRequest(t, h, http.MethodGet, tc.path, "", tc.token, tc.header, tc.value)
-		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "file_stores_single_tenant_only") {
-			t.Fatalf("%s status=%d body=%s", tc.path, rec.Code, rec.Body.String())
+	rec = jsonRequest(t, h, http.MethodPost, "/api/v1/watchlists",
+		`{"name":"Desk","symbols":["RELIANCE"]}`, "owner-token", "", "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("multi-tenant tenant-scoped write status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	tenantWatchlists := filepath.Join(s.cfg.DataDir, tenantsSubdir, owner.Tenant.ID, "watchlists")
+	if entries, err := os.ReadDir(tenantWatchlists); err != nil || len(entries) == 0 {
+		t.Fatalf("tenant watchlists dir entries=%v err=%v", entries, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.cfg.DataDir, "watchlists")); !os.IsNotExist(err) {
+		t.Fatalf("tenant write touched legacy root watchlists store: err=%v", err)
+	}
+	// Static API keys have no workspace binding and fail closed for file stores.
+	for _, path := range []string{"/api/v1/watchlists", "/api/v1/bars", "/api/v1/backtests"} {
+		rec = jsonRequest(t, h, http.MethodGet, path, "", "", "X-API-Key", testReadSecret)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "tenant_binding_required") {
+			t.Fatalf("%s static key status=%d body=%s", path, rec.Code, rec.Body.String())
 		}
 	}
-	// With a single workspace the same multi-tenant deployment may still use
-	// the unscoped stores (documented interim restriction).
-	s.invalidateTenantPolicyCache()
-	store.countTenantsFn = func(context.Context) (int, error) { return 1, nil }
-	rec = jsonRequest(t, h, http.MethodGet, "/api/v1/watchlists", "", "owner-token", "", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("single-workspace research status=%d body=%s", rec.Code, rec.Body.String())
+
+	// Claiming multi-tenant mode without an account database cannot derive a
+	// trusted workspace, so file-backed endpoints fail closed.
+	sNoAccounts, _, _ := authTestServer(t, config.Config{
+		Env: "test", Version: "test", DataDir: t.TempDir(), AllowMultiTenant: true,
+	})
+	rec = jsonRequest(t, sNoAccounts.Handler(), http.MethodGet, "/api/v1/watchlists", "", "", "", "")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "tenant_binding_required") {
+		t.Fatalf("multi-tenant without accounts status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -158,8 +171,9 @@ func TestTenantPolicyCachesInventoryAndInvalidatesOnWorkspaceCreation(t *testing
 		t.Fatalf("sole tenant queries after errors = %d, want 3 (errors must not be cached)", soleCalls)
 	}
 
-	// Multi-tenant mode caches tenant counts and invalidates after successful
-	// registration and workspace creation.
+	// Multi-tenant mode caches tenant counts, serves each bound session from
+	// its workspace store, and invalidates the inventory cache after
+	// successful registration and workspace creation.
 	s2, _, _ := authTestServer(t, config.Config{
 		Env: "test", Version: "test", DataDir: t.TempDir(), AllowMultiTenant: true,
 	})
@@ -188,7 +202,7 @@ func TestTenantPolicyCachesInventoryAndInvalidatesOnWorkspaceCreation(t *testing
 	h2 := s2.Handler()
 	for i := 0; i < 2; i++ {
 		rec := jsonRequest(t, h2, http.MethodGet, "/api/v1/watchlists", "", "owner-token", "", "")
-		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "file_stores_single_tenant_only") {
+		if rec.Code != http.StatusOK {
 			t.Fatalf("multi-workspace request %d status=%d body=%s", i, rec.Code, rec.Body.String())
 		}
 	}
@@ -214,7 +228,7 @@ func TestTenantPolicyCachesInventoryAndInvalidatesOnWorkspaceCreation(t *testing
 		t.Fatalf("create tenant status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	rec = jsonRequest(t, h2, http.MethodGet, "/api/v1/watchlists", "", "owner-token", "", "")
-	if rec.Code != http.StatusServiceUnavailable {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("post-create-tenant research status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	if countCalls != 3 {

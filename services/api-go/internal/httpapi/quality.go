@@ -12,7 +12,7 @@ import (
 
 // handleQualityList profiles every stored symbol and returns compact summaries.
 func (s *Server) handleQualityList(w http.ResponseWriter, r *http.Request) {
-	syms, err := s.bars.List()
+	syms, err := s.barsFor(r).List()
 	if err != nil {
 		s.log.Error("quality_list_failed", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to list stored symbols"})
@@ -22,7 +22,7 @@ func (s *Server) handleQualityList(w http.ResponseWriter, r *http.Request) {
 	evaluatedAt := opts.Now.UTC().Format(time.RFC3339)
 	out := make([]quality.Summary, 0, len(syms))
 	for _, info := range syms {
-		loaded, err := s.bars.Load(info.Symbol)
+		loaded, err := s.barsFor(r).Load(info.Symbol)
 		if err != nil {
 			sum := quality.Summarize(quality.Report{Symbol: info.Symbol, EvaluatedAt: evaluatedAt, Status: quality.StatusError})
 			sum.Error = err.Error()
@@ -40,7 +40,7 @@ func (s *Server) handleQualityList(w http.ResponseWriter, r *http.Request) {
 // handleQualityGet returns the full data-quality report for one stored symbol.
 func (s *Server) handleQualityGet(w http.ResponseWriter, r *http.Request) {
 	symbol := r.PathValue("symbol")
-	loaded, err := s.bars.Load(symbol)
+	loaded, err := s.barsFor(r).Load(symbol)
 	if err != nil {
 		switch {
 		case errors.Is(err, bars.ErrInvalidSymbol):

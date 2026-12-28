@@ -17,7 +17,7 @@ func (s *Server) handleWatchlistCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Actor = actorFor(r)
-	wl, err := s.watchlists.Create(req)
+	wl, err := s.watchlistsFor(r).Create(req)
 	if err != nil {
 		s.writeWatchlistError(w, "watchlist_create_failed", "", err)
 		return
@@ -34,7 +34,7 @@ func (s *Server) handleWatchlistCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWatchlistList(w http.ResponseWriter, r *http.Request) {
-	list, err := s.watchlists.List()
+	list, err := s.watchlistsFor(r).List()
 	if err != nil {
 		s.writeWatchlistError(w, "watchlist_list_failed", "", err)
 		return
@@ -44,7 +44,7 @@ func (s *Server) handleWatchlistList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWatchlistGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	wl, err := s.watchlists.Get(id)
+	wl, err := s.watchlistsFor(r).Get(id)
 	if err != nil {
 		s.writeWatchlistError(w, "watchlist_get_failed", id, err)
 		return
@@ -60,7 +60,7 @@ func (s *Server) handleWatchlistUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	wl, err := s.watchlists.Update(id, in)
+	wl, err := s.watchlistsFor(r).Update(id, in)
 	if err != nil {
 		s.writeWatchlistError(w, "watchlist_update_failed", id, err)
 		return
@@ -78,7 +78,7 @@ func (s *Server) handleWatchlistUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWatchlistDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.watchlists.Delete(id); err != nil {
+	if err := s.watchlistsFor(r).Delete(id); err != nil {
 		s.writeWatchlistError(w, "watchlist_delete_failed", id, err)
 		return
 	}

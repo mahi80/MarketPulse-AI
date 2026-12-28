@@ -125,7 +125,7 @@ func (s *Server) handleBacktestRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Bars) == 0 && req.Symbol != "" {
-		stored, err := s.bars.Load(req.Symbol)
+		stored, err := s.barsFor(r).Load(req.Symbol)
 		if err != nil {
 			switch {
 			case errors.Is(err, bars.ErrInvalidSymbol):
@@ -168,7 +168,7 @@ func (s *Server) handleBacktestRun(w http.ResponseWriter, r *http.Request) {
 		InputFingerprint: fingerprintInputs(req),
 		Report:           rep,
 	}
-	if err := s.runs.Save(run); err != nil {
+	if err := s.runsFor(r).Save(run); err != nil {
 		s.log.Error("run_persist_failed", "err", err)
 		run.ID = ""
 	}
@@ -188,7 +188,7 @@ func (s *Server) handleBacktestRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBacktestList(w http.ResponseWriter, r *http.Request) {
-	list, err := s.runs.List()
+	list, err := s.runsFor(r).List()
 	if err != nil {
 		s.log.Error("runs_list_failed", "err", err)
 		body := map[string]any{"error": "failed to list runs"}
@@ -203,7 +203,7 @@ func (s *Server) handleBacktestList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBacktestGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	run, err := s.runs.Get(id)
+	run, err := s.runsFor(r).Get(id)
 	if err != nil {
 		switch {
 		case errors.Is(err, runs.ErrInvalidID):

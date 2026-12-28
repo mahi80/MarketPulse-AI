@@ -34,9 +34,11 @@ type Config struct {
 	// PostgreSQL tenant-scoped account/assistant APIs. When false (default) the
 	// deployment is fail-closed single-tenant: self-service registration stops
 	// once the sole workspace exists and additional workspace creation is
-	// rejected. File-backed research stores are only exposed in single-tenant
-	// mode; with AllowMultiTenant=true those endpoints fail closed with 503
-	// because files do not carry a tenant_id (env: ALLOW_MULTI_TENANT, default false).
+	// rejected. File-backed research stores are rooted per workspace at
+	// DATA_DIR/tenants/<tenant_id> for account-backed requests; with
+	// AllowMultiTenant=true, file-backed endpoints require a workspace-bound
+	// session or managed API key and fail closed for unbound/static keys
+	// (env: ALLOW_MULTI_TENANT, default false).
 	AllowMultiTenant bool
 	// DatabaseURL enables PostgreSQL-backed accounts and the assistant store
 	// (env: DATABASE_URL, e.g. postgres://user:pass@host:5432/db?sslmode=disable).
