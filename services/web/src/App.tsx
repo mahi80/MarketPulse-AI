@@ -2,18 +2,20 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
 import { BarsPanel } from "./components/BarsPanel";
 import { BacktestForm, runSubtitle } from "./components/BacktestForm";
+import { PayoffPanel } from "./components/PayoffPanel";
 import { RegimePanel } from "./components/RegimePanel";
 import { RunDetail } from "./components/RunDetail";
 import { RunsPanel } from "./components/RunsPanel";
 import { WalkForwardPanel } from "./components/WalkForwardPanel";
 import type { Meta, Run, SymbolInfo } from "./types";
 
-type Tab = "backtest" | "walkforward" | "regime" | "data" | "runs";
+type Tab = "backtest" | "walkforward" | "regime" | "payoff" | "data" | "runs";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "backtest", label: "Backtest" },
   { id: "walkforward", label: "Walk-forward" },
   { id: "regime", label: "Regime" },
+  { id: "payoff", label: "Payoff" },
   { id: "data", label: "Data" },
   { id: "runs", label: "Runs" },
 ];
@@ -140,6 +142,10 @@ export default function App() {
             enabled={meta ? meta.regime_enabled !== false : true}
             onGoToData={() => setTab("data")}
           />
+        ) : null}
+
+        {tab === "payoff" ? (
+          <PayoffPanel enabled={meta ? meta.payoff_enabled !== false : true} />
         ) : null}
 
         {tab === "runs" ? <RunsPanel version={runsVersion} /> : null}

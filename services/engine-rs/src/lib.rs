@@ -10,11 +10,13 @@
 //! - [`backtest`]: event-driven bar backtester that executes signals at the next bar open.
 //! - [`regime`]: deterministic market-regime classifier (Adaptive Regime Engine Phase 1).
 //! - [`walkforward`]: rolling out-of-sample validation harness (slow-loop foundation).
+//! - [`payoff`]: options payoff, breakevens, max profit/loss, BSM Greeks and scenario stress.
 
 pub mod backtest;
 pub mod calendar;
 pub mod costs;
 pub mod greeks;
 pub mod indicators;
+pub mod payoff;
 pub mod regime;
 pub mod walkforward;

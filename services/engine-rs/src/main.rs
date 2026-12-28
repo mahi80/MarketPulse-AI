@@ -9,6 +9,7 @@
 //!           {"action": "backtest", "bars": [Bar...], "strategy": {...}, "config": {...}}
 //!           {"action": "regime", "bars": [Bar...], "regime": {...}}
 //!           {"action": "walkforward", "bars": [Bar...], "config": {...}, "walkforward": {...}}
+//!           {"action": "payoff", "payoff": {"spot": 23500, "legs": [...], ...}}
 //! Response: {"ok": true, ...} or {"ok": false, "error": "..."} (exit code 1).
 
 use std::io::{self, Read, Write};
@@ -18,6 +19,10 @@ use mp_engine::backtest::{run, BacktestConfig, Bar, Order, Strategy};
 use mp_engine::calendar::{Exchange, HolidayCalendar};
 use mp_engine::costs::Segment;
 use mp_engine::indicators::ema;
+use mp_engine::payoff::{
+    run_payoff, Leg, PayoffConfig, DEFAULT_IV_SHIFT_PCT, DEFAULT_PRICE_RANGE_PCT,
+    DEFAULT_PRICE_STEPS, DEFAULT_RATE,
+};
 use mp_engine::regime::{classify_report, RegimeConfig};
 use mp_engine::walkforward::{run_walkforward, WalkForwardConfig, DEFAULT_FAST_GRID, DEFAULT_SLOW_GRID};
 use serde::Deserialize;
@@ -32,6 +37,21 @@ struct Request {
     config: Option<ConfigSpec>,
     regime: Option<RegimeSpec>,
     walkforward: Option<WalkForwardSpec>,
+    payoff: Option<PayoffSpec>,
+}
+
+#[derive(Deserialize, Default)]
+struct PayoffSpec {
+    spot: Option<f64>,
+    #[serde(default)]
+    legs: Vec<Leg>,
+    price_range_pct: Option<f64>,
+    price_steps: Option<usize>,
+    days_to_expiry: Option<f64>,
+    days_passed: Option<f64>,
+    iv_shift_pct: Option<f64>,
+    rate: Option<f64>,
+    dividend_yield: Option<f64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -268,6 +288,24 @@ fn walkforward(req: Request) -> Result<Value, String> {
     Ok(json!({"ok": true, "report": report}))
 }
 
+fn payoff(req: Request) -> Result<Value, String> {
+    let spec = req.payoff.unwrap_or_default();
+    let spot = spec.spot.ok_or_else(|| "payoff.spot is required".to_string())?;
+    let cfg = PayoffConfig {
+        spot,
+        legs: spec.legs,
+        price_range_pct: spec.price_range_pct.unwrap_or(DEFAULT_PRICE_RANGE_PCT),
+        price_steps: spec.price_steps.unwrap_or(DEFAULT_PRICE_STEPS),
+        days_to_expiry: spec.days_to_expiry,
+        days_passed: spec.days_passed.unwrap_or(0.0),
+        iv_shift_pct: spec.iv_shift_pct.unwrap_or(DEFAULT_IV_SHIFT_PCT),
+        rate: spec.rate.unwrap_or(DEFAULT_RATE),
+        dividend_yield: spec.dividend_yield.unwrap_or(0.0),
+    };
+    let report = run_payoff(&cfg)?;
+    Ok(json!({"ok": true, "report": report}))
+}
+
 fn handle(input: &str) -> (u8, String) {
     let req: Request = match serde_json::from_str(input) {
         Ok(r) => r,
@@ -288,6 +326,10 @@ fn handle(input: &str) -> (u8, String) {
             Err(msg) => (1, err_json(&msg)),
         },
         "walkforward" => match walkforward(req) {
+            Ok(v) => (0, v.to_string()),
+            Err(msg) => (1, err_json(&msg)),
+        },
+        "payoff" => match payoff(req) {
             Ok(v) => (0, v.to_string()),
             Err(msg) => (1, err_json(&msg)),
         },
@@ -564,5 +606,93 @@ mod tests {
         let (code, out) = handle(&req.to_string());
         assert_eq!(code, 1);
         assert!(parse(&out)["error"].as_str().unwrap().contains("segment"));
+    }
+
+    #[test]
+    fn payoff_action_ok() {
+        // Bull call spread with IVs and 7 days to expiry: expiry shape plus Greeks
+        // and a 3-column scenario matrix.
+        let req = json!({
+            "action": "payoff",
+            "payoff": {
+                "spot": 100.0,
+                "price_range_pct": 20.0,
+                "price_steps": 9,
+                "days_to_expiry": 7.0,
+                "iv_shift_pct": 10.0,
+                "legs": [
+                    {"action": "long", "type": "ce", "strike": 100.0, "premium": 6.0, "qty": 1.0, "iv": 0.15},
+                    {"action": "sell", "type": "call", "strike": 105.0, "premium": 2.0, "qty": 1.0, "iv": 0.15}
+                ]
+            }
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        assert_eq!(v["ok"], true);
+        let rep = &v["report"];
+        assert_eq!(rep["version"], "payoff-v1");
+        assert_eq!(rep["expiry"].as_array().unwrap().len(), 9);
+        assert!((rep["net_premium"].as_f64().unwrap() - 4.0).abs() < 1e-9);
+        assert!((rep["max_profit"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+        assert!((rep["max_loss"].as_f64().unwrap() + 4.0).abs() < 1e-9);
+        assert_eq!(rep["unbounded_profit"], false);
+        assert_eq!(rep["unbounded_loss"], false);
+        assert_eq!(rep["breakevens"], json!([104.0]));
+        assert!(rep["assumptions"].as_array().unwrap().len() >= 4);
+        assert!(rep["greeks"]["net"]["delta"].as_f64().unwrap() > 0.0);
+        assert_eq!(rep["greeks"]["legs"].as_array().unwrap().len(), 2);
+        assert_eq!(rep["scenarios"]["iv_shifts_pct"], json!([-10.0, 0.0, 10.0]));
+        assert_eq!(rep["scenarios"]["pnl"].as_array().unwrap().len(), 9);
+        assert_eq!(rep["scenarios"]["pnl"][0].as_array().unwrap().len(), 3);
+
+        // Expiry-only short straddle: unbounded loss is reported as null.
+        let req = json!({
+            "action": "payoff",
+            "payoff": {
+                "spot": 100.0,
+                "legs": [
+                    {"action": "sell", "type": "ce", "strike": 100.0, "premium": 5.0, "qty": 1.0},
+                    {"action": "sell", "type": "pe", "strike": 100.0, "premium": 4.0, "qty": 1.0}
+                ]
+            }
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        let rep = &v["report"];
+        assert_eq!(rep["unbounded_loss"], true);
+        assert!(rep["max_loss"].is_null());
+        assert!(rep["unbounded_profit"] == false && rep["max_profit"].as_f64().unwrap() > 9.0 - 1e-9);
+        assert!(rep["greeks"].is_null() && rep["scenarios"].is_null());
+        let be = rep["breakevens"].as_array().unwrap();
+        assert_eq!(be.len(), 2);
+        assert!((be[0].as_f64().unwrap() - 91.0).abs() < 1e-9);
+        assert!((be[1].as_f64().unwrap() - 109.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn payoff_rejects_bad_input() {
+        let cases = [
+            json!({"action": "payoff"}),
+            json!({"action": "payoff", "payoff": {"spot": 100.0, "legs": []}}),
+            json!({"action": "payoff", "payoff": {"spot": 100.0, "legs": [
+                {"action": "buy", "type": "straddle", "strike": 100.0, "premium": 5.0, "qty": 1.0}
+            ]}}),
+            json!({"action": "payoff", "payoff": {"spot": 100.0, "legs": [
+                {"action": "buy", "type": "call", "strike": -5.0, "premium": 5.0, "qty": 1.0}
+            ]}}),
+            json!({"action": "payoff", "payoff": {"spot": 100.0, "price_steps": 2, "legs": [
+                {"action": "buy", "type": "call", "strike": 100.0, "premium": 5.0, "qty": 1.0}
+            ]}}),
+            json!({"action": "payoff", "payoff": {"spot": 100.0, "days_to_expiry": 5.0, "days_passed": 6.0, "legs": [
+                {"action": "buy", "type": "call", "strike": 100.0, "premium": 5.0, "qty": 1.0}
+            ]}}),
+        ];
+        for req in cases {
+            let (code, out) = handle(&req.to_string());
+            assert_eq!(code, 1, "expected rejection for {req}: {out}");
+            assert_eq!(parse(&out)["ok"], false);
+        }
     }
 }

@@ -2,6 +2,8 @@ import type {
   BacktestConfig,
   ImportResult,
   Meta,
+  PayoffResponse,
+  PayoffSpec,
   RegimeConfig,
   RegimeResponse,
   Report,
@@ -80,6 +82,13 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ symbol, walkforward, config }),
+    }),
+
+  payoff: (spec: PayoffSpec) =>
+    request<PayoffResponse>("/api/v1/payoff", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(spec),
     }),
 };
 

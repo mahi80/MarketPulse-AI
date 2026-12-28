@@ -92,6 +92,7 @@ export interface Meta {
   backtest_enabled: boolean;
   regime_enabled?: boolean;
   walkforward_enabled?: boolean;
+  payoff_enabled?: boolean;
 }
 
 // ---- Regime engine (Adaptive Regime Engine Phase 1) ----
@@ -217,4 +218,92 @@ export interface WalkForwardReport {
 export interface WalkForwardResponse {
   symbol: string;
   report: WalkForwardReport;
+}
+
+// ---- Options payoff & scenario analyser (payoff-v1) ----
+
+export type PayoffLegAction = "buy" | "sell";
+export type PayoffOptionType = "call" | "put";
+
+export interface PayoffLeg {
+  action: PayoffLegAction;
+  type: PayoffOptionType;
+  strike: number;
+  premium: number;
+  qty: number;
+  iv?: number;
+}
+
+export interface PayoffSpec {
+  spot: number;
+  legs: PayoffLeg[];
+  price_range_pct?: number;
+  price_steps?: number;
+  days_to_expiry?: number;
+  days_passed?: number;
+  iv_shift_pct?: number;
+  rate?: number;
+  dividend_yield?: number;
+}
+
+export interface PayoffPoint {
+  spot: number;
+  payoff: number;
+  pnl: number;
+}
+
+export interface LegGreeks {
+  action: PayoffLegAction;
+  type: PayoffOptionType;
+  strike: number;
+  qty: number;
+  iv: number;
+  price: number;
+  delta: number;
+  gamma: number;
+  vega: number;
+  theta: number;
+  rho: number;
+}
+
+export interface AggregateGreeks {
+  delta: number;
+  gamma: number;
+  vega: number;
+  theta: number;
+  rho: number;
+}
+
+export interface GreeksBlock {
+  net: AggregateGreeks;
+  legs: LegGreeks[];
+}
+
+export interface ScenarioMatrix {
+  days_passed: number;
+  time_to_expiry_years: number;
+  spots: number[];
+  iv_shifts_pct: number[];
+  /** pnl[spotIdx][shiftIdx] */
+  pnl: number[][];
+  value: number[][];
+}
+
+export interface PayoffReport {
+  version: string;
+  spot: number;
+  net_premium: number;
+  expiry: PayoffPoint[];
+  max_profit: number | null;
+  max_loss: number | null;
+  unbounded_profit: boolean;
+  unbounded_loss: boolean;
+  breakevens: number[];
+  assumptions: string[];
+  greeks: GreeksBlock | null;
+  scenarios: ScenarioMatrix | null;
+}
+
+export interface PayoffResponse {
+  report: PayoffReport;
 }

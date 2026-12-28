@@ -29,6 +29,7 @@ type Server struct {
 	bt          Backtester
 	regime      RegimeEngine
 	walkforward WalkForwardEngine
+	payoff      PayoffEngine
 	playbooks   *playbook.Registry
 	bars        *bars.Store
 	runs        *runs.Store
@@ -36,10 +37,10 @@ type Server struct {
 }
 
 // New builds the HTTP server. bt may be nil, in which case POST /api/v1/backtests
-// responds 503 until an engine is configured. When bt also implements RegimeEngine
-// or WalkForwardEngine (as *engine.Client does), POST /api/v1/regime and
-// POST /api/v1/walkforward are enabled too. Local persistence (bars, runs) is
-// rooted at cfg.DataDir (default "data").
+// responds 503 until an engine is configured. When bt also implements RegimeEngine,
+// WalkForwardEngine or PayoffEngine (as *engine.Client does), POST /api/v1/regime,
+// POST /api/v1/walkforward and POST /api/v1/payoff are enabled too. Local
+// persistence (bars, runs) is rooted at cfg.DataDir (default "data").
 func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) *Server {
 	dataDir := cfg.DataDir
 	if dataDir == "" {
@@ -60,6 +61,9 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 	}
 	if wf, ok := bt.(WalkForwardEngine); ok {
 		s.walkforward = wf
+	}
+	if po, ok := bt.(PayoffEngine); ok {
+		s.payoff = po
 	}
 	s.routes()
 	return s
@@ -82,6 +86,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/playbooks", s.handlePlaybooks)
 
 	s.mux.HandleFunc("POST /api/v1/walkforward", s.handleWalkForward)
+
+	s.mux.HandleFunc("POST /api/v1/payoff", s.handlePayoff)
 }
 
 // Handler returns the root handler with middleware applied.
@@ -112,6 +118,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"backtest_enabled":    s.bt != nil,
 		"regime_enabled":      s.regime != nil,
 		"walkforward_enabled": s.walkforward != nil,
+		"payoff_enabled":      s.payoff != nil,
 	})
 }
 

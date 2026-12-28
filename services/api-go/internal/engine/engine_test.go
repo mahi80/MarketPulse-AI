@@ -247,3 +247,88 @@ func TestWalkForwardRejected(t *testing.T) {
 		t.Fatalf("want ErrRejected with message, got %v", err)
 	}
 }
+
+func TestPayoffHappyPath(t *testing.T) {
+	var gotStdin []byte
+	c := &Client{
+		Bin:     "fake-engine",
+		Timeout: time.Second,
+		run: func(ctx context.Context, bin string, stdin []byte) ([]byte, error) {
+			gotStdin = stdin
+			return []byte(`{"ok":true,"report":{"version":"payoff-v1","spot":100,"net_premium":4,"expiry":[{"spot":90,"payoff":0,"pnl":-4},{"spot":110,"payoff":5,"pnl":1}],"max_profit":1,"max_loss":-4,"unbounded_profit":false,"unbounded_loss":false,"breakevens":[104],"assumptions":["European exercise","BSM"],"greeks":{"net":{"delta":0.3,"gamma":0.01,"vega":5,"theta":-2,"rho":1},"legs":[{"action":"buy","type":"call","strike":100,"qty":1,"iv":0.15,"price":3.2,"delta":0.55,"gamma":0.02,"vega":10,"theta":-4,"rho":2}]},"scenarios":{"days_passed":0,"time_to_expiry_years":0.019178,"spots":[90,110],"iv_shifts_pct":[-10,0,10],"pnl":[[-4,-4.1,-4.2],[0.9,1,0.8]],"value":[[0,-0.1,-0.2],[4.9,5,4.8]]}}}`), nil
+		},
+	}
+	iv := 0.15
+	steps := 9
+	days := 7.0
+	rep, err := c.Payoff(context.Background(), PayoffRequest{
+		Payoff: &PayoffSpec{
+			Spot: 100,
+			Legs: []PayoffLeg{
+				{Action: "buy", Type: "call", Strike: 100, Premium: 6, Qty: 1, IV: &iv},
+				{Action: "sell", Type: "call", Strike: 105, Premium: 2, Qty: 1, IV: &iv},
+			},
+			PriceSteps:   &steps,
+			DaysToExpiry: &days,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Payoff: %v", err)
+	}
+	if rep.Version != "payoff-v1" || rep.NetPremium != 4 || len(rep.Expiry) != 2 || len(rep.Breakevens) != 1 || rep.Breakevens[0] != 104 {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+	if rep.MaxProfit == nil || *rep.MaxProfit != 1 || rep.MaxLoss == nil || *rep.MaxLoss != -4 {
+		t.Fatalf("unexpected extrema: %+v", rep)
+	}
+	if rep.UnboundedProfit || rep.UnboundedLoss || len(rep.Assumptions) != 2 {
+		t.Fatalf("unexpected flags/assumptions: %+v", rep)
+	}
+	if rep.Greeks == nil || rep.Greeks.Net.Delta != 0.3 || len(rep.Greeks.Legs) != 1 || rep.Greeks.Legs[0].Price != 3.2 {
+		t.Fatalf("unexpected greeks: %+v", rep.Greeks)
+	}
+	if rep.Scenarios == nil || len(rep.Scenarios.IVShiftsPct) != 3 || len(rep.Scenarios.Pnl) != 2 || len(rep.Scenarios.Pnl[0]) != 3 || rep.Scenarios.Value[1][1] != 5 {
+		t.Fatalf("unexpected scenarios: %+v", rep.Scenarios)
+	}
+
+	var sent map[string]any
+	if err := json.Unmarshal(gotStdin, &sent); err != nil {
+		t.Fatalf("stdin not JSON: %v", err)
+	}
+	if sent["action"] != "payoff" {
+		t.Fatalf("action = %v", sent["action"])
+	}
+	po, _ := sent["payoff"].(map[string]any)
+	if po["spot"] != float64(100) || po["price_steps"] != float64(9) || po["days_to_expiry"] != float64(7) {
+		t.Fatalf("payoff spec not forwarded: %v", sent["payoff"])
+	}
+	legs, _ := po["legs"].([]any)
+	if len(legs) != 2 {
+		t.Fatalf("legs not forwarded: %v", po["legs"])
+	}
+	first, _ := legs[0].(map[string]any)
+	if first["action"] != "buy" || first["type"] != "call" || first["strike"] != float64(100) || first["iv"] != 0.15 {
+		t.Fatalf("leg[0] not forwarded: %v", first)
+	}
+}
+
+func TestPayoffRejectedAndNullReport(t *testing.T) {
+	c := &Client{
+		Bin:     "fake",
+		Timeout: time.Second,
+		run: func(ctx context.Context, bin string, stdin []byte) ([]byte, error) {
+			return []byte(`{"ok":false,"error":"payoff.spot is required"}`), errors.New("exit status 1")
+		},
+	}
+	_, err := c.Payoff(context.Background(), PayoffRequest{})
+	if !errors.Is(err, ErrRejected) || !strings.Contains(err.Error(), "spot") {
+		t.Fatalf("want ErrRejected with message, got %v", err)
+	}
+
+	c.run = func(ctx context.Context, bin string, stdin []byte) ([]byte, error) {
+		return []byte(`{"ok":true,"report":null}`), nil
+	}
+	if _, err := c.Payoff(context.Background(), PayoffRequest{}); !errors.Is(err, ErrRejected) {
+		t.Fatalf("want ErrRejected for null report, got %v", err)
+	}
+}

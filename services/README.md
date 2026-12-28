@@ -23,6 +23,7 @@ Library crate `mp-engine` + sidecar binary `mp-engine` (`src/main.rs`):
 | `backtest` | Event-driven bar backtester: next-open execution (no look-ahead), adverse slippage, full cost model, trade log, equity curve, max drawdown |
 | `regime` | Deterministic market-regime classifier (`regime-v1`): trend, volatility, participation, expiry-proximity dimensions with confidence, evidence, hysteresis (min dwell) and a timeline |
 | `walkforward` | Rolling-origin walk-forward harness (`walkforward-v1`): picks the best EMA `(fast, slow)` per training window by post-cost equity, scores it once on the next untouched test slice, stitches OOS curves and compares against full-series buy & hold |
+| `payoff` | Options strategy payoff (`payoff-v1`): expiry payoff grid, net premium, max profit/loss with unboundedness, breakevens, optional BSM Greeks and spot × IV scenario matrix |
 | `main.rs` | `mp-engine` sidecar: one JSON request on stdin → one JSON response line on stdout |
 
 Run tests and the demo:
@@ -74,7 +75,38 @@ without touching HTTP handlers.
 {"ok": true, "report": {"version": "walkforward-v1", "windows": [{"index": 0, "train_start_ts": ..., "test_end_ts": ..., "fast": 2, "slow": 8, "train": {...}, "test": {...}}, ...],
   "oos": {"trades": ..., "final_equity": ..., "total_return_pct": ..., "max_drawdown_pct": ..., "total_costs": ..., "win_rate": ..., "profit_factor": ...},
   "oos_equity_curve": [[ts, equity], ...], "benchmark": {...}, "oos_bars": 80, "total_bars": 120, "candidates_per_window": 11}}
+
+// payoff request (legs: action buy/sell|long/short, type call/put|ce/pe, per-unit premium; optional iv)
+{"action": "payoff",
+ "payoff": {"spot": 100, "price_range_pct": 10, "price_steps": 21, "days_to_expiry": 7, "days_passed": 0,
+   "iv_shift_pct": 10, "rate": 0.065,
+   "legs": [{"action": "buy", "type": "call", "strike": 100, "premium": 6, "qty": 75, "iv": 0.15},
+            {"action": "sell", "type": "call", "strike": 105, "premium": 2, "qty": 75, "iv": 0.15}]}}
+
+// stdout
+{"ok": true, "report": {"version": "payoff-v1", "spot": 100, "net_premium": 300, "expiry": [{"spot": 90, "payoff": 0, "pnl": -300}, ...],
+  "max_profit": 75, "max_loss": -300, "unbounded_profit": false, "unbounded_loss": false, "breakevens": [104],
+  "assumptions": [...], "greeks": {"net": {...}, "legs": [...]},
+  "scenarios": {"days_passed": 0, "time_to_expiry_years": 0.0192, "spots": [...], "iv_shifts_pct": [-10, 0, 10], "pnl": [[...]], "value": [[...]]}}}
 ```
+
+Payoff rules (`src/payoff.rs`, pinned to `payoff-v1`):
+
+- Up to 8 legs; `P&L(S) = Σ side·qty·(intrinsic(S) − premium)` at expiry
+  (European). `net_premium` > 0 is a debit paid, < 0 a credit received.
+- `max_profit` / `max_loss` are checked at spot 0, every strike and the grid;
+  net long calls ⇒ unbounded upside, net short calls ⇒ unbounded loss (`null`
+  plus the `unbounded_*` flags). Puts are bounded below by spot 0.
+- `breakevens` solve each linear segment between strikes plus the outer right
+  ray (slope = net call quantity), sorted and deduplicated.
+- `greeks` + `scenarios` are present only when `days_to_expiry` is set and
+  every leg carries an `iv`: BSM at remaining `T = (days_to_expiry −
+  days_passed)/365`; aggregates signed and qty-scaled (vega per 1.00 vol,
+  theta per year, rho per 1.00 rate). Scenarios reprice spot × IV shock
+  (relative: `iv × (1 + shift)`) minus net premium — 3 IV columns when
+  `iv_shift_pct > 0`, else 1.
+- Costs (brokerage/STT/slippage) and early exercise are excluded and listed
+  in `assumptions`.
 
 Walk-forward rules (`src/walkforward.rs`, pinned to `walkforward-v1`):
 
@@ -109,7 +141,7 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 |---|---|
 | `GET /healthz` | Liveness |
 | `GET /readyz` | Readiness (dependency checks land with Postgres/engine wiring) |
-| `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled`, `regime_enabled`, `walkforward_enabled` |
+| `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled`, `regime_enabled`, `walkforward_enabled`, `payoff_enabled` |
 | `POST /api/v1/bars/import?symbol=NAME` | Import CSV bars (header optional; ts epoch s/ms/µs or IST datetime; merged by ts); audited as `bars_imported` |
 | `GET /api/v1/bars` | List stored symbols with count and ts range |
 | `GET /api/v1/bars/{symbol}` | All stored bars for a symbol |
@@ -119,6 +151,7 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `POST /api/v1/regime` | Classify the regime vector for a stored `symbol` or inline `bars` (optional `config`: `min_dwell_bars`, `confidence_threshold`, `exchange`) and select a playbook; returns `{"symbol","report","playbook"}`; audited as `regime_evaluated` |
 | `GET /api/v1/playbooks` | Playbook registry (`registry_version` `pb-2026.12-v1` + entries) |
 | `POST /api/v1/walkforward` | Rolling walk-forward validation for `ema_cross` from inline `bars` **or** a stored `symbol`: `config` (`qty` required, plus equity/slippage/segment) + `walkforward` (`train_bars`, `test_bars`, optional `fast_grid`/`slow_grid`); returns `{"symbol","report"}`; audited as `walkforward_run` |
+| `POST /api/v1/payoff` | Options payoff and scenario analysis: `spot`, `legs` (`action` buy/sell|long/short, `type` call/put|ce/pe, `strike`, `premium`, `qty`, optional `iv`; aliases normalised), optional `price_range_pct`, `price_steps`, `days_to_expiry`, `days_passed`, `iv_shift_pct`, `rate`, `dividend_yield`; returns `{"report"}`; audited as `payoff_evaluated` |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
 rewrite on merge) and `DATA_DIR/runs/<id>.json`. Move both to Postgres/Parquet when
@@ -136,7 +169,7 @@ Environment:
 | `APP_VERSION` | `0.1.0-dev` | Version exposed on `/api/v1/meta` |
 | `AUDIT_FILE` | `audit.jsonl` | Append-only JSONL audit log |
 | `DATA_DIR` | `data` | Root for local `bars/` and `runs/` stores |
-| `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → backtest, regime and walk-forward endpoints return 503 |
+| `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → backtest, regime, walk-forward and payoff endpoints return 503 |
 | `ENGINE_TIMEOUT` | `10s` | Per-call timeout for the engine process |
 
 Run tests and the server (with the engine wired in):
@@ -197,14 +230,25 @@ curl -s -X POST http://localhost:8080/api/v1/walkforward -H 'Content-Type: appli
   "walkforward": {"train_bars": 40, "test_bars": 20, "fast_grid": [2,3,5,8], "slow_grid": [8,13,21]}
 }'
 # {"symbol":"NIFTY-FUT","report":{"version":"walkforward-v1","windows":[...],"oos":{...},"oos_equity_curve":[...],"benchmark":{...},...}}
+
+# 6) analyse an options payoff (bull call spread with IVs → Greeks + scenario grid)
+curl -s -X POST http://localhost:8080/api/v1/payoff -H 'Content-Type: application/json' -d '{
+  "spot": 100,
+  "days_to_expiry": 7,
+  "legs": [
+    {"action": "buy", "type": "ce", "strike": 100, "premium": 6, "qty": 75, "iv": 0.15},
+    {"action": "sell", "type": "ce", "strike": 105, "premium": 2, "qty": 75, "iv": 0.15}
+  ]
+}'
+# {"report":{"version":"payoff-v1","net_premium":300,"breakevens":[104],"max_profit":75,"max_loss":-300,"greeks":{...},"scenarios":{...},...}}
 ```
 
-Status codes on `POST /api/v1/backtests`, `POST /api/v1/regime` and
-`POST /api/v1/walkforward`: `200` report · `400` validation error (including
-unknown symbol and the walk-forward workload guard) · `422` engine rejected
-request · `502` engine process failure · `503` engine not configured · `504`
-engine timeout. Walk-forward rejects requests whose `windows × candidates × window
-bars` exceeds 50,000,000 so a single call cannot pin the sidecar.
+Status codes on `POST /api/v1/backtests`, `POST /api/v1/regime`,
+`POST /api/v1/walkforward` and `POST /api/v1/payoff`: `200` report · `400`
+validation error (including unknown symbol and the walk-forward workload guard) ·
+`422` engine rejected request · `502` engine process failure · `503` engine not
+configured · `504` engine timeout. Walk-forward rejects requests whose `windows ×
+candidates × window bars` exceeds 50,000,000 so a single call cannot pin the sidecar.
 
 ## web (React + Vite + TypeScript)
 
@@ -216,6 +260,7 @@ the equity curve is a hand-rolled SVG component.
 | Backtest | Pick a stored symbol, strategy (`ema_cross` / `buy_and_hold`), qty, equity, slippage, segment → runs `POST /api/v1/backtests`, then shows the persisted run: stat cards, equity curve, trade log |
 | Walk-forward | Run `POST /api/v1/walkforward` for a stored symbol (train/test bars, fast/slow EMA grids, qty, equity, slippage, segment) → OOS stat cards vs full-series buy & hold benchmark, stitched OOS equity curve, per-window parameter choices and test metrics |
 | Regime | Evaluate `POST /api/v1/regime` for a stored symbol: playbook selection (mode, bounds, controls, rationale) + the 4-dimension regime vector with confidence/evidence + stabilized state timeline |
+| Payoff | Options strategy analyser over `POST /api/v1/payoff`: leg builder (buy/sell CE/PE, strike, premium, qty, optional IV) with presets (long call, bull call spread, short straddle, iron condor, long put) → expiry payoff SVG, net premium, max profit/loss (bounded or unbounded), breakeven chips, BSM Greeks + per-leg table, and the spot × IV scenario P&L matrix; assumptions listed |
 | Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import`, auto-fills the symbol from the filename; lists stored symbols with bar counts and IST range |
 | Runs | Lists saved runs (`GET /api/v1/backtests`) newest first; View fetches `GET /api/v1/backtests/{id}` and renders the full report |
 

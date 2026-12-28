@@ -304,3 +304,114 @@ func (c *Client) WalkForward(ctx context.Context, req WalkForwardRequest) (*Walk
 	}
 	return &rep, nil
 }
+
+// PayoffLeg is one option leg sent to the payoff analyzer. Action is "buy" or
+// "sell"; Type is "call" or "put". Qty is in units, Premium is per unit.
+type PayoffLeg struct {
+	Action  string   `json:"action"`
+	Type    string   `json:"type"`
+	Strike  float64  `json:"strike"`
+	Premium float64  `json:"premium"`
+	Qty     float64  `json:"qty"`
+	IV      *float64 `json:"iv,omitempty"`
+}
+
+// PayoffSpec is the strategy definition and scenario grid for payoff-v1.
+// Nil optional fields fall back to the engine defaults (range 10%, 21 steps,
+// 10% IV shock, rate 0.065, zero dividend yield, expiry-only unless
+// DaysToExpiry is set).
+type PayoffSpec struct {
+	Spot          float64     `json:"spot"`
+	Legs          []PayoffLeg `json:"legs"`
+	PriceRangePct *float64    `json:"price_range_pct,omitempty"`
+	PriceSteps    *int        `json:"price_steps,omitempty"`
+	DaysToExpiry  *float64    `json:"days_to_expiry,omitempty"`
+	DaysPassed    *float64    `json:"days_passed,omitempty"`
+	IVShiftPct    *float64    `json:"iv_shift_pct,omitempty"`
+	Rate          *float64    `json:"rate,omitempty"`
+	DividendYield *float64    `json:"dividend_yield,omitempty"`
+}
+
+type PayoffRequest struct {
+	Action string      `json:"action"`
+	Payoff *PayoffSpec `json:"payoff,omitempty"`
+}
+
+type PayoffPoint struct {
+	Spot   float64 `json:"spot"`
+	Payoff float64 `json:"payoff"`
+	Pnl    float64 `json:"pnl"`
+}
+
+// LegGreeks is the per-unit BSM model output for one leg at the current spot.
+type LegGreeks struct {
+	Action string  `json:"action"`
+	Type   string  `json:"type"`
+	Strike float64 `json:"strike"`
+	Qty    float64 `json:"qty"`
+	IV     float64 `json:"iv"`
+	Price  float64 `json:"price"`
+	Delta  float64 `json:"delta"`
+	Gamma  float64 `json:"gamma"`
+	Vega   float64 `json:"vega"`
+	Theta  float64 `json:"theta"`
+	Rho    float64 `json:"rho"`
+}
+
+// AggregateGreeks is signed and qty-scaled across all legs.
+type AggregateGreeks struct {
+	Delta float64 `json:"delta"`
+	Gamma float64 `json:"gamma"`
+	Vega  float64 `json:"vega"`
+	Theta float64 `json:"theta"`
+	Rho   float64 `json:"rho"`
+}
+
+type GreeksBlock struct {
+	Net  AggregateGreeks `json:"net"`
+	Legs []LegGreeks     `json:"legs"`
+}
+
+// ScenarioMatrix is indexed [spotIdx][shiftIdx]; Pnl = Value − net premium.
+type ScenarioMatrix struct {
+	DaysPassed        float64     `json:"days_passed"`
+	TimeToExpiryYears float64     `json:"time_to_expiry_years"`
+	Spots             []float64   `json:"spots"`
+	IVShiftsPct       []float64   `json:"iv_shifts_pct"`
+	Pnl               [][]float64 `json:"pnl"`
+	Value             [][]float64 `json:"value"`
+}
+
+type PayoffReport struct {
+	Version         string          `json:"version"`
+	Spot            float64         `json:"spot"`
+	NetPremium      float64         `json:"net_premium"`
+	Expiry          []PayoffPoint   `json:"expiry"`
+	MaxProfit       *float64        `json:"max_profit"`
+	MaxLoss         *float64        `json:"max_loss"`
+	UnboundedProfit bool            `json:"unbounded_profit"`
+	UnboundedLoss   bool            `json:"unbounded_loss"`
+	Breakevens      []float64       `json:"breakevens"`
+	Assumptions     []string        `json:"assumptions"`
+	Greeks          *GreeksBlock    `json:"greeks"`
+	Scenarios       *ScenarioMatrix `json:"scenarios"`
+}
+
+// Payoff evaluates expiry payoff, breakevens, extrema, optional BSM Greeks and
+// a spot × IV scenario matrix.
+func (c *Client) Payoff(ctx context.Context, req PayoffRequest) (*PayoffReport, error) {
+	req.Action = "payoff"
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("engine: encode request: %w", err)
+	}
+	raw, err := c.invoke(ctx, payload)
+	if err != nil {
+		return nil, err
+	}
+	var rep PayoffReport
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		return nil, fmt.Errorf("engine: decode payoff report: %w", err)
+	}
+	return &rep, nil
+}
