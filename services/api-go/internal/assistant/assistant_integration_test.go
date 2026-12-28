@@ -5,36 +5,18 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"os"
 	"strings"
 	"testing"
-	"time"
-
-	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/accounts"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/pgtest"
 )
 
 func integrationStore(t *testing.T) (*Store, *Service, *fakeChat, *sql.DB) {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test")
-	}
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		t.Fatalf("database unreachable: %v", err)
-	}
-	if _, err := db.ExecContext(ctx,
-		`DROP TABLE IF EXISTS assistant_feedback, assistant_memory, messages, conversations, sessions, memberships, users, tenants CASCADE`); err != nil {
-		t.Fatalf("reset schema: %v", err)
-	}
+	// A fresh schema owned by this package (see internal/pgtest), so it cannot
+	// collide with other packages' integration tests running in parallel.
+	db := pgtest.Open(t, "it_assistant")
 	if _, err := accounts.NewWithOptions(db, accounts.Options{Iterations: 1500, Rand: rand.Reader}); err != nil {
 		t.Fatalf("accounts schema: %v", err)
 	}

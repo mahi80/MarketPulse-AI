@@ -1163,18 +1163,20 @@ curl -s -b /tmp/mp-cookies.txt -F audio=@voice.webm http://localhost:8080/api/v1
 ```
 
 Postgres integration tests (opt-in via `TEST_DATABASE_URL`; unit tests use fakes and run
-without a database):
+without a database). CI runs them against a `postgres:16-alpine` service container:
 
 ```bash
 cd services/api-go
 TEST_DATABASE_URL="postgres://marketpulse:$MP_PG_PASSWORD@127.0.0.1:55434/marketpulse_test?sslmode=disable" \
-  go test -p 1 -count=1 ./internal/accounts/ ./internal/assistant/ -run Integration
+  go test -count=1 ./internal/accounts/ ./internal/assistant/ -run Integration
 ```
 
-**Warning:** these integration tests drop and recreate `assistant_feedback, assistant_memory,
-messages, conversations, sessions, memberships, users, tenants`. Point `TEST_DATABASE_URL` at a
-dedicated test database, never at a database whose accounts, chats, feedback or memory you want
-to keep.
+Each test package works in its own schema (`it_accounts`, `it_assistant`; see
+`internal/pgtest`), so packages can run in parallel without dropping each other's tables.
+
+**Warning:** each test drops and recreates its package's schema (`it_accounts`, `it_assistant`)
+and drops it again when done. Point `TEST_DATABASE_URL` at a dedicated test database anyway,
+never at a database whose accounts, chats, feedback or memory you want to keep.
 
 ## web (React + Vite + TypeScript)
 

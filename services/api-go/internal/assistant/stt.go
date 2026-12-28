@@ -21,13 +21,22 @@ type STTClient struct {
 	http    *http.Client
 }
 
+// DefaultSTTTimeout bounds one transcription call when no timeout is configured.
+const DefaultSTTTimeout = 120 * time.Second
+
+// EffectiveSTTTimeout returns the transcription timeout the client applies for
+// a configured value: non-positive values fall back to DefaultSTTTimeout.
+func EffectiveSTTTimeout(configured time.Duration) time.Duration {
+	if configured <= 0 {
+		return DefaultSTTTimeout
+	}
+	return configured
+}
+
 // NewSTTClient builds an STT adapter with a bounded request timeout.
 func NewSTTClient(baseURL string, timeout time.Duration) *STTClient {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if timeout <= 0 {
-		timeout = 120 * time.Second
-	}
-	return &STTClient{baseURL: base, http: &http.Client{Timeout: timeout}}
+	return &STTClient{baseURL: base, http: &http.Client{Timeout: EffectiveSTTTimeout(timeout)}}
 }
 
 func safeAudioFilename(filename, contentType string) string {
