@@ -8,6 +8,7 @@ import { InstrumentsPanel } from "./components/InstrumentsPanel";
 import { JournalPanel } from "./components/JournalPanel";
 import { PayoffPanel } from "./components/PayoffPanel";
 import { QualityPanel } from "./components/QualityPanel";
+import { ReconcilePanel } from "./components/ReconcilePanel";
 import { RegimePanel } from "./components/RegimePanel";
 import { RunDetail } from "./components/RunDetail";
 import { RunsPanel } from "./components/RunsPanel";
@@ -24,6 +25,7 @@ type Tab =
   | "journal"
   | "data"
   | "ingestion"
+  | "reconcile"
   | "quality"
   | "instruments"
   | "runs";
@@ -37,6 +39,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "journal", label: "Journal" },
   { id: "data", label: "Data" },
   { id: "ingestion", label: "Ingestion" },
+  { id: "reconcile", label: "Reconcile" },
   { id: "quality", label: "Quality" },
   { id: "instruments", label: "Instruments" },
   { id: "runs", label: "Runs" },
@@ -190,6 +193,8 @@ export default function App() {
         {tab === "ingestion" ? (
           <IngestionPanel version={dataVersion} onImported={handleImported} />
         ) : null}
+
+        {tab === "reconcile" ? <ReconcilePanel /> : null}
 
         {tab === "quality" ? <QualityPanel version={dataVersion} /> : null}
 
