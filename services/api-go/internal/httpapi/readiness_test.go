@@ -29,6 +29,7 @@ func newReadyServerConfig(t *testing.T, cfg config.Config, bt Backtester) *Serve
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
 

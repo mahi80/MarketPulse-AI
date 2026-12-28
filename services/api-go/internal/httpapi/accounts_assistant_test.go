@@ -271,6 +271,7 @@ func accountServer(t *testing.T, cfg config.Config) (*Server, *bytes.Buffer, *by
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { _ = s.Close() })
 	return s, &auditBuf, &logBuf
 }
 

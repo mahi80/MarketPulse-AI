@@ -30,6 +30,7 @@ func authTestServer(t *testing.T, cfg config.Config) (*Server, *bytes.Buffer, *b
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { _ = s.Close() })
 	return s, &auditBuf, &logBuf
 }
 
@@ -60,7 +61,11 @@ func TestNewValidatesAPIKeys(t *testing.T) {
 	aud := audit.New(io.Discard)
 
 	makeServer := func(cfg config.Config) (*Server, error) {
-		return New(cfg, log, aud, nil)
+		s, err := New(cfg, log, aud, nil)
+		if err == nil {
+			t.Cleanup(func() { _ = s.Close() })
+		}
+		return s, err
 	}
 
 	// Production without keys must fail closed.
