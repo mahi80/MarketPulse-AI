@@ -2,6 +2,8 @@ package filelock
 
 import (
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -27,5 +29,29 @@ func TestAcquireExclusiveAndRelease(t *testing.T) {
 	}
 	if err := l2.Release(); err != nil {
 		t.Fatalf("double release: %v", err)
+	}
+}
+
+func TestLockReleasedWhenOwningProcessExitsWithoutRelease(t *testing.T) {
+	path := os.Getenv("MP_FILELOCK_CRASH_PATH")
+	if path != "" {
+		if _, err := Acquire(path); err != nil {
+			os.Exit(2)
+		}
+		// Exit without Release to model a process crash.
+		os.Exit(0)
+	}
+	path = filepath.Join(t.TempDir(), ".write.lock")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLockReleasedWhenOwningProcessExitsWithoutRelease$")
+	cmd.Env = append(os.Environ(), "MP_FILELOCK_CRASH_PATH="+path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("helper process: %v output=%s", err, out)
+	}
+	l, err := Acquire(path)
+	if err != nil {
+		t.Fatalf("acquire after owner crash exit: %v", err)
+	}
+	if err := l.Release(); err != nil {
+		t.Fatalf("release after crash recovery: %v", err)
 	}
 }

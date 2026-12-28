@@ -91,10 +91,14 @@ func TestCleanupStaleTempsAgeOwnershipAndRegularOnly(t *testing.T) {
 	if err := os.Chtimes(stale, old, old); err != nil {
 		t.Fatal(err)
 	}
-	// Symlink with a stale-looking name must be left untouched.
+	// Symlink with a stale-looking name must be left untouched when the
+	// platform allows creating symlinks.
 	link := filepath.Join(dir, ".entry.json.777777.tmp")
+	linkCreated := false
 	if err := os.Symlink(normal, link); err != nil {
 		t.Logf("symlink unavailable: %v", err)
+	} else {
+		linkCreated = true
 	}
 	removed, err := CleanupStaleTemps(dir, 24*time.Hour, now)
 	if err != nil {
@@ -111,8 +115,10 @@ func TestCleanupStaleTempsAgeOwnershipAndRegularOnly(t *testing.T) {
 			t.Fatalf("%s removed unexpectedly: %v", p, err)
 		}
 	}
-	if _, err := os.Lstat(link); err != nil {
-		t.Fatalf("symlink was removed or missing: %v", err)
+	if linkCreated {
+		if _, err := os.Lstat(link); err != nil {
+			t.Fatalf("symlink was removed or missing: %v", err)
+		}
 	}
 }
 
