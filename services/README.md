@@ -19,7 +19,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs 
 | Rust engine | `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked --all-targets` |
 | Go API | `gofmt -l .`, `go vet ./...`, `go test -race ./...` |
 | Web SPA | `npx tsc --noEmit`, `npm test` (vitest, `src/**/*.test.{ts,tsx}`), `npm run build` |
-| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit, optional broker charge columns and net P&L comparison against modelled costs) and evidence-linked execution reviews (frozen run/import reconciliation evidence with SHA-256 digest, editable notes, revisions, delete, audit) and readiness probes plus data backup/verify/restore (SHA-256 manifest, tamper rejection, restore destination guards) and API-key authentication (public health/readiness probes, 401 missing/invalid keys with `WWW-Authenticate`, read-only 403, meta principal fields, actor attribution on audit and stored imports, no secret leakage, fail-closed production/malformed-key startup) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
+| End-to-end smoke | `bash scripts/smoke-backtest-v2.sh` — builds both services, seeds demo bars, then checks backtest-v2, walkforward-v2, MCX commodity (non-agri/agri costs, expiry clocks, validation, calendar, instruments) and licensed dataset ingestion (dry-run/apply, provenance, idempotent re-run, MCX agri column-map, weekend rejection, receipts, audit) and broker tradebook import + fill reconciliation (column aliases, duplicate/conflict handling, stored imports, paired entry/exit diffs, bps, totals, audit, optional broker charge columns and net P&L comparison against modelled costs) and evidence-linked execution reviews (frozen run/import reconciliation evidence with SHA-256 digest, editable notes, revisions, delete, audit) and named watchlists (normalised/deduped symbols, revisions, unknown-field rejection, delete, audit) and readiness probes plus data backup/verify/restore (SHA-256 manifest, tamper rejection, restore destination guards) and API-key authentication (public health/readiness probes, 401 missing/invalid keys with `WWW-Authenticate`, read-only 403, meta principal fields, actor attribution on audit and stored imports, no secret leakage, fail-closed production/malformed-key startup) and regime attribution for a saved run (strictly-before-entry regime context, per-state buckets with sample tiers and Wilson/mean intervals, thresholds, provenance, warnings, assumptions/limitations, audit) responses against hand-checked numbers from the [Backtest Specification](../architecture/BACKTEST_SPECIFICATION.md) |
 
 Run the smoke test locally from the repo root with `bash scripts/smoke-backtest-v2.sh` (uses port `18100`; override with `SMOKE_PORT`).
 
@@ -233,6 +233,11 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 | `GET /api/v1/reviews/{id}` | One full review with frozen evidence; re-verifies `reconcile_digest` (`500` on mismatch) → `{"review"}`; `400` invalid id · `404` not found |
 | `PUT /api/v1/reviews/{id}` | Replace editable notes only (`title`, `hypothesis`, `lesson`, `tags`): bumps `revision`, advances `updated_at`, leaves evidence/run/import/symbol untouched; unknown fields (including immutable ones) → `400`; `404` not found; returns `{"review"}`; audited as `review_updated` |
 | `DELETE /api/v1/reviews/{id}` | Delete a review → `{"deleted": id}`; `400` invalid id · `404` not found; audited as `review_deleted` |
+| `POST /api/v1/watchlists` | Create a named research symbol list: body `{"name", optional "description", "symbols":[...]}`. Symbols are trimmed, uppercased, validated with the bar-symbol rules, deduplicated and capped at 100; name is required (≤80 chars), description ≤500 chars; returns `201` `{"watchlist"}` with `revision: 1`; `400` validation / unknown field · `500`; audited as `watchlist_created` |
+| `GET /api/v1/watchlists` | List all watchlists sorted by name (case-insensitive) → `{"watchlists":[...],"count":n}` |
+| `GET /api/v1/watchlists/{id}` | One watchlist → `{"watchlist"}`; `400` invalid id · `404` not found |
+| `PUT /api/v1/watchlists/{id}` | Update a watchlist: empty/omitted `name` keeps the current name, `description` replaces (empty clears), omitted `symbols` keeps the list while `[]` clears it; bumps `revision` and `updated_at`; unknown fields → `400`; returns `{"watchlist"}`; audited as `watchlist_updated` |
+| `DELETE /api/v1/watchlists/{id}` | Delete a watchlist → `{"deleted": id}`; `400` invalid id · `404` not found; audited as `watchlist_deleted` |
 
 Local persistence (MVP, no external services): `DATA_DIR/bars/<symbol>.csv` (atomic
 rewrite on merge) with `DATA_DIR/bars/<symbol>.meta.json` (dataset provenance, atomically
@@ -240,7 +245,8 @@ written), `DATA_DIR/runs/<id>.json`, `DATA_DIR/journal/<id>.json`,
 `DATA_DIR/instruments/<SYMBOL>.json` (custom instruments; atomically written),
 `DATA_DIR/ingestions/<receipt_id>.json` (immutable ingestion receipts),
 `DATA_DIR/tradebooks/<import_id>.json` (immutable broker tradebook imports),
-`DATA_DIR/reviews/<id>.json` (evidence-linked execution reviews) and
+`DATA_DIR/reviews/<id>.json` (evidence-linked execution reviews),
+`DATA_DIR/watchlists/<id>.json` (named research symbol lists) and
 `DATA_DIR/holidays.txt` (optional exchange-holiday calendar for quality checks and the
 session calendar). Move these to Postgres/Parquet when multi-user accounts land.
 
@@ -431,6 +437,25 @@ Execution review rules (`internal/reviews`):
   digest prefix), `review_updated` (revision, lesson flag, tag count) and
   `review_deleted`.
 
+Watchlist rules (`internal/watchlists`):
+
+- A watchlist stores `id`, `name` (required, trimmed, ≤80 chars), optional
+  `description` (trimmed, ≤500 chars), ordered `symbols` and
+  `created_at`/`updated_at`/`revision`/`actor`. Symbols are trimmed, uppercased,
+  validated with `bars.ValidSymbol` (letters/digits/`._-`, ≤32 chars), deduped
+  case-insensitively and capped at 100; blank entries are dropped. An empty
+  symbol list is stored as `null`.
+- `PUT /api/v1/watchlists/{id}` treats a blank `name` as "keep existing", always
+  replaces `description` (empty clears it) and only replaces `symbols` when the
+  JSON field is present (`[]` clears, omitted preserves). Every successful update
+  bumps `revision`. `actor` is resolved server-side from the API key and cannot
+  be spoofed (`id`/`actor` in the body are rejected as unknown fields).
+- Stored one JSON file per watchlist at `DATA_DIR/watchlists/<id>.json`
+  (atomic temp+rename); ids look like `wl-<UTC yyyymmddThhmmssZ>-<8 hex>`.
+  `GET /api/v1/watchlists` returns full watchlists sorted by lowercased name.
+  Audited as `watchlist_created`, `watchlist_updated` (revision + symbol count)
+  and `watchlist_deleted`.
+
 API-key authentication (`internal/auth`):
 
 - `API_KEYS` is a comma-separated list of `actor:scope:secret` entries (spaces
@@ -455,7 +480,7 @@ API-key authentication (`internal/auth`):
   state-changing method → `403 {"error":"API key is read-only"}`.
 - Actor attribution: when authenticated, `actorFor(r)` resolves the key's actor
   and every handler audit event, ingest receipt/audit, tradebook import, fill
-  reconciliation audit and review creator records it. With auth disabled (or
+  reconciliation audit and review/watchlist creators record it. With auth disabled (or
   still on non-API callers) the actor falls back to `api`.
 - `GET /api/v1/meta` always reports `auth_enabled`; authenticated calls also
   include `actor` and `scope`. `/readyz` includes a fourth `auth` check:
@@ -642,7 +667,7 @@ Environment:
 | `APP_VERSION` | `0.1.0-dev` | Version exposed on `/api/v1/meta` |
 | `API_KEYS` | *(empty)* | Comma-separated `actor:scope:secret` API keys (`scope` = `read` \| `write`); empty disables auth outside production |
 | `AUDIT_FILE` | `audit.jsonl` | Append-only JSONL audit log |
-| `DATA_DIR` | `data` | Root for local `bars/`, `runs/`, `journal/`, `reviews/`, `tradebooks/`, `ingestions/` and `instruments/` stores and `holidays.txt` |
+| `DATA_DIR` | `data` | Root for local `bars/`, `runs/`, `journal/`, `reviews/`, `watchlists/`, `tradebooks/`, `ingestions/` and `instruments/` stores and `holidays.txt` |
 | `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → backtest, regime, walk-forward, payoff and indicators endpoints return 503 |
 | `ENGINE_TIMEOUT` | `10s` | Per-call timeout for the engine process |
 
@@ -881,6 +906,7 @@ the equity curve is a hand-rolled SVG component.
 | Indicators | Indicator workbench over `POST /api/v1/indicators`: toggle SMA / EMA / RSI / ATR / Bollinger / MACD / VWAP with editable periods (Bollinger stddev, MACD fast/slow/signal) for a stored symbol → per-series cards with the latest value, a hand-rolled SVG multi-line sparkline aligned by bar index, and a legend with each line's latest value |
 | Payoff | Options strategy analyser over `POST /api/v1/payoff`: leg builder (buy/sell CE/PE, strike, premium, qty, optional IV) with presets (long call, bull call spread, short straddle, iron condor, long put) → expiry payoff SVG, net premium, max profit/loss (bounded or unbounded), breakeven chips, BSM Greeks + per-leg table, and the spot × IV scenario P&L matrix; assumptions listed |
 | Journal | Paper trade journal over `/api/v1/journal`: create/edit form (symbol, side, status, segment, strategy, confidence, entry/stop/target/qty, auto-preview 1R risk, exit + review when closed, tags, thesis/risk plan/review) and entry cards with derived realized P&L and R-multiple, plus a summary strip (open/planned/closed counts, closed win rate, total realized, avg R) |
+| Watchlists | Named research symbol lists over `/api/v1/watchlists`: create/edit form (name, description, comma/space/newline symbols normalised to uppercase), saved list cards (rev, updated time, actor, description) with symbol chips annotated by stored bar coverage (`N bars` or `no bars`), a coverage strip (lists, unique symbols, with/missing bars), Delete confirmation and Refresh |
 | Data | Import CSV bars (file picker or paste) into `POST /api/v1/bars/import` with optional provenance fields (source, dataset, licence, entitlement, as-of), auto-fills the symbol from the filename, confirms `inserted / updated` counts + source/licence/fingerprint; lists stored symbols with bar counts, IST range, source, licence/entitlement, as-of and imported-at (row tooltip shows the full SHA-256 fingerprint) |
 | Ingestion | Licensed dataset delivery over `/api/v1/ingestions`: pick a manifest JSON + the dataset files, Dry run (plans without writing) or Apply (multipart `POST`, all-or-nothing, rolls back on failure) → report card with provenance, resolved market/format, EOD session-close stamp, row counts (read / accepted / filtered / skipped / duplicates / inserted / updated / unchanged), warnings and a per-symbol table (rows, deltas, total bars, IST range, fingerprint); the receipts panel lists every applied delivery and opens the full stored receipt. Applying refreshes stored symbols and receipt list |
 | Reconcile | Broker tradebook import + fill reconciliation over `/api/v1/tradebooks` and `/api/v1/reconcile`: upload a broker CSV (optional source label, optional broker charge columns) → stored as an immutable import shown with row/accepted/duplicate counts, charges total and per-fill charges when present, symbol chips, fill range and a normalized fills table (first 200 fills); the stored-tradebooks list loads any import; pick a saved run with a symbol and an import → `reconcile-v2` report with match stats, quantity-weighted avg entry/exit diff bps, gross diff (matched and total), net diff (matched) and total charges diff, a matched-pairs table (expected vs actual entry/exit, Δ bps, qty/gross/timestamp diffs, plus costs Δ and net Δ when charges are included), unmatched expected trades and actual round trips (with charges and net when included), open qty, a charges & net P&L section (fills with charges, expected costs, actual charges, net totals, component comparison table brokerage/STT-CTT/exchange/stamp/SEBI/GST/total with modelled vs actual vs Δ), warnings and assumptions; charge-free imports state that the net comparison is unavailable |
