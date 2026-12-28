@@ -17,7 +17,7 @@ func testServer() *Server {
 	cfg := config.Config{Port: "0", Env: "test", Version: "9.9.9-test"}
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	aud := audit.New(io.Discard)
-	return New(cfg, log, aud)
+	return New(cfg, log, aud, nil)
 }
 
 func do(t *testing.T, h http.Handler, method, path string) *httptest.ResponseRecorder {

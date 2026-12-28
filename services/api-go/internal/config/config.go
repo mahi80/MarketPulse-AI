@@ -1,7 +1,10 @@
 // Package config loads runtime configuration from the environment.
 package config
 
-import "os"
+import (
+	"os"
+	"time"
+)
 
 type Config struct {
 	// Port is the HTTP listen port (env: PORT, default 8080).
@@ -12,14 +15,21 @@ type Config struct {
 	Version string
 	// AuditFile is the append-only JSONL audit log path (env: AUDIT_FILE).
 	AuditFile string
+	// EngineBin is the path to the Rust `mp-engine` binary. Empty disables
+	// POST /api/v1/backtests (env: ENGINE_BIN).
+	EngineBin string
+	// EngineTimeout bounds one engine call (env: ENGINE_TIMEOUT, Go duration, default 10s).
+	EngineTimeout time.Duration
 }
 
 func Load() Config {
 	return Config{
-		Port:      getenv("PORT", "8080"),
-		Env:       getenv("APP_ENV", "development"),
-		Version:   getenv("APP_VERSION", "0.1.0-dev"),
-		AuditFile: getenv("AUDIT_FILE", "audit.jsonl"),
+		Port:          getenv("PORT", "8080"),
+		Env:           getenv("APP_ENV", "development"),
+		Version:       getenv("APP_VERSION", "0.1.0-dev"),
+		AuditFile:     getenv("AUDIT_FILE", "audit.jsonl"),
+		EngineBin:     getenv("ENGINE_BIN", ""),
+		EngineTimeout: getenvDuration("ENGINE_TIMEOUT", 10*time.Second),
 	}
 }
 
@@ -28,4 +38,16 @@ func getenv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func getenvDuration(key string, fallback time.Duration) time.Duration {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return fallback
+	}
+	return d
 }

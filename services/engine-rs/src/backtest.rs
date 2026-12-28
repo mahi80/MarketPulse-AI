@@ -9,9 +9,9 @@
 //!   `close_at_end` is enabled.
 
 use crate::costs::{leg_cost, CostConfig, Segment, Side};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Bar {
     pub ts: i64,
     pub open: f64,

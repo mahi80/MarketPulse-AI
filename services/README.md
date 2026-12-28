@@ -5,13 +5,13 @@ First code milestone of the MarketPulse platform. Go + Rust only (see
 
 ```
 services/
-  engine-rs/   Rust compute engine (deterministic, side-effect free)
+  engine-rs/   Rust compute engine (deterministic, side-effect free) + `mp-engine` sidecar binary
   api-go/      Go HTTP API (edge, orchestration, audit)
 ```
 
 ## engine-rs (Rust)
 
-Library crate `mp-engine` with:
+Library crate `mp-engine` + sidecar binary `mp-engine` (`src/main.rs`):
 
 | Module | What it does |
 |---|---|
@@ -20,6 +20,7 @@ Library crate `mp-engine` with:
 | `greeks` | Black-Scholes-Merton price + delta/gamma/vega/theta/rho, implied volatility (Newton + bisection) |
 | `costs` | Indian F&O cost model: brokerage, STT, exchange txn, stamp duty, SEBI fee, GST |
 | `backtest` | Event-driven bar backtester: next-open execution (no look-ahead), adverse slippage, full cost model, trade log, equity curve, max drawdown |
+| `main.rs` | `mp-engine` sidecar: one JSON request on stdin → one JSON response line on stdout |
 
 Run tests and the demo:
 
@@ -27,6 +28,27 @@ Run tests and the demo:
 cd services/engine-rs
 cargo test
 cargo run --example backtest_demo
+cargo build            # produces target/debug/mp-engine
+```
+
+### Sidecar protocol (interim transport)
+
+JSON-lines over stdio, one request per process. The Go API hides it behind the
+`engine.Backtester` interface so the planned gRPC contract can replace it
+without touching HTTP handlers.
+
+```jsonc
+// stdin
+{"action": "version"}
+{"action": "backtest",
+ "bars": [{"ts": 1767000000, "open": 23000, "high": 23012, "low": 22994, "close": 23005, "volume": 10000}, ...],
+ "strategy": {"type": "ema_cross", "fast": 9, "slow": 21, "qty": 75},   // or {"type": "buy_and_hold", "qty": 75}
+ "config": {"initial_equity": 200000, "slippage_bps": 1.0, "segment": "futures", "close_at_end": true}}
+
+// stdout (exit 0)
+{"ok": true, "report": {"trades": [...], "final_equity": ..., "total_return_pct": ..., "max_drawdown_pct": ..., "total_costs": ..., "equity_curve": [[ts, equity], ...]}}
+// stdout (exit 1)
+{"ok": false, "error": "strategy.slow must be > strategy.fast"}
 ```
 
 ## api-go (Go)
@@ -37,25 +59,51 @@ Stdlib-only HTTP API (`go 1.22`), no framework:
 |---|---|
 | `GET /healthz` | Liveness |
 | `GET /readyz` | Readiness (dependency checks land with Postgres/engine wiring) |
-| `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only` in MVP) |
+| `GET /api/v1/meta` | Name, version, env, execution mode (`paper-only`), `backtest_enabled` |
+| `POST /api/v1/backtests` | Validate a backtest request, run it in `mp-engine`, return the report; audited as `backtest_run` |
 
 Middleware: panic recovery → structured request logging (`log/slog` JSON) → request ID.
 Audit: append-only JSONL event log (`internal/audit`, `AUDIT_FILE`, default `audit.jsonl`).
 
-Run tests and the server:
+Environment:
+
+| Var | Default | Meaning |
+|---|---|---|
+| `PORT` | `8080` | HTTP listen port |
+| `APP_ENV` | `development` | Environment label |
+| `APP_VERSION` | `0.1.0-dev` | Version exposed on `/api/v1/meta` |
+| `AUDIT_FILE` | `audit.jsonl` | Append-only JSONL audit log |
+| `ENGINE_BIN` | *(empty)* | Path to `mp-engine`; empty → `POST /api/v1/backtests` returns 503 |
+| `ENGINE_TIMEOUT` | `10s` | Per-call timeout for the engine process |
+
+Run tests and the server (with the engine wired in):
 
 ```bash
-cd services/api-go
+cd services/engine-rs && cargo build
+cd ../api-go
 go build ./...
 go test ./...
-PORT=8080 go run ./cmd/api
-curl http://localhost:8080/api/v1/meta
+ENGINE_BIN=../engine-rs/target/debug/mp-engine PORT=8080 go run ./cmd/api
+
+curl -s -X POST http://localhost:8080/api/v1/backtests -H 'Content-Type: application/json' -d '{
+  "bars": [
+    {"ts": 100, "open": 100, "high": 101, "low": 99, "close": 100.5, "volume": 10},
+    {"ts": 200, "open": 100.5, "high": 102, "low": 100, "close": 101.5, "volume": 12},
+    {"ts": 300, "open": 101.5, "high": 103, "low": 101, "close": 102.0, "volume": 11},
+    {"ts": 400, "open": 102.5, "high": 104, "low": 102, "close": 103.5, "volume": 15}
+  ],
+  "strategy": {"type": "buy_and_hold", "qty": 75},
+  "config": {"initial_equity": 200000, "slippage_bps": 1.0, "segment": "futures"}
+}'
 ```
+
+Status codes on `POST /api/v1/backtests`: `200` report · `400` validation error ·
+`422` engine rejected request · `502` engine process failure · `503` engine not configured · `504` engine timeout.
 
 ## Not done yet (next steps)
 
-- gRPC/protobuf contract between `api-go` and `engine-rs`
-- Data ingestion (Dhan / Angel One SmartAPI / broker-agnostic CSV + Parquet export)
-- Backtest-run endpoint + job storage (Postgres) and Parquet tick store
+- gRPC/protobuf contract between `api-go` and `engine-rs` (replacing the stdio transport)
+- Tick ingestion: CSV/Parquet import endpoint, then Dhan / Angel One SmartAPI feeds
+- Backtest persistence (Postgres) and Parquet tick store
 - Regime engine fast-loop (see `architecture/ADAPTIVE_REGIME_ENGINE.md`)
 - Auth, subscriptions, journal endpoints

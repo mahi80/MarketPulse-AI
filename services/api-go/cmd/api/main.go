@@ -1,7 +1,7 @@
 // MarketPulse API — Go entrypoint.
 //
-// MVP surface: health/readiness/meta only. Strategy, backtest-run, journal and
-// broker-link endpoints land next, alongside the Rust engine sidecar.
+// HTTP edge for the platform: health/meta endpoints plus POST /api/v1/backtests,
+// which delegates compute to the Rust `mp-engine` sidecar (ENGINE_BIN).
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/config"
+	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/engine"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/httpapi"
 )
 
@@ -33,9 +34,17 @@ func main() {
 	defer auditFile.Close()
 	aud := audit.New(auditFile)
 
+	var bt httpapi.Backtester
+	if cfg.EngineBin != "" {
+		bt = engine.New(cfg.EngineBin, cfg.EngineTimeout)
+		log.Info("engine_configured", "bin", cfg.EngineBin, "timeout", cfg.EngineTimeout.String())
+	} else {
+		log.Warn("engine_not_configured", "hint", "set ENGINE_BIN to enable POST /api/v1/backtests")
+	}
+
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           httpapi.New(cfg, log, aud).Handler(),
+		Handler:           httpapi.New(cfg, log, aud, bt).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,

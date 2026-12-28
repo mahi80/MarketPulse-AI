@@ -1,0 +1,346 @@
+//! `mp-engine` sidecar binary.
+//!
+//! JSON-lines IPC over stdio: reads ONE JSON request from stdin, writes ONE JSON
+//! response line to stdout. This is the interim transport used by the Go API
+//! (`services/api-go/internal/engine`) until the gRPC contract lands; the Go side
+//! hides it behind an interface so swapping transports is a one-file change.
+//!
+//! Request:  {"action": "version"}
+//!           {"action": "backtest", "bars": [Bar...], "strategy": {...}, "config": {...}}
+//! Response: {"ok": true, ...} or {"ok": false, "error": "..."} (exit code 1).
+
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+use mp_engine::backtest::{run, BacktestConfig, Bar, Order, Strategy};
+use mp_engine::costs::Segment;
+use mp_engine::indicators::ema;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+#[derive(Deserialize)]
+struct Request {
+    action: String,
+    #[serde(default)]
+    bars: Vec<Bar>,
+    strategy: Option<StrategySpec>,
+    config: Option<ConfigSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum StrategySpec {
+    EmaCross { fast: usize, slow: usize, qty: f64 },
+    BuyAndHold { qty: f64 },
+}
+
+#[derive(Deserialize, Default)]
+struct ConfigSpec {
+    initial_equity: Option<f64>,
+    qty: Option<f64>,
+    slippage_bps: Option<f64>,
+    segment: Option<String>,
+    close_at_end: Option<bool>,
+}
+
+struct EmaCross {
+    fast: usize,
+    slow: usize,
+    qty: f64,
+}
+
+impl Strategy for EmaCross {
+    fn on_bar(&mut self, bars: &[Bar], idx: usize, in_position: bool) -> Option<Order> {
+        if idx + 1 < self.slow {
+            return None;
+        }
+        let closes: Vec<f64> = bars[..=idx].iter().map(|b| b.close).collect();
+        let f = ema(&closes, self.fast);
+        let s = ema(&closes, self.slow);
+        let (f_now, s_now) = (f[idx]?, s[idx]?);
+        let (f_prev, s_prev) = (f[idx - 1]?, s[idx - 1]?);
+        let crossed_up = f_prev <= s_prev && f_now > s_now;
+        let crossed_down = f_prev >= s_prev && f_now < s_now;
+        if !in_position && crossed_up {
+            Some(Order::EnterLong { qty: self.qty })
+        } else if in_position && crossed_down {
+            Some(Order::Exit)
+        } else {
+            None
+        }
+    }
+}
+
+struct BuyAndHold {
+    qty: f64,
+    bought: bool,
+}
+
+impl Strategy for BuyAndHold {
+    fn on_bar(&mut self, _bars: &[Bar], _idx: usize, in_position: bool) -> Option<Order> {
+        if !self.bought && !in_position {
+            self.bought = true;
+            Some(Order::EnterLong { qty: self.qty })
+        } else {
+            None
+        }
+    }
+}
+
+fn err_json(msg: &str) -> String {
+    json!({"ok": false, "error": msg}).to_string()
+}
+
+fn build_config(spec: ConfigSpec, bars_len: usize) -> Result<BacktestConfig, String> {
+    let mut cfg = BacktestConfig::default();
+    if let Some(v) = spec.initial_equity {
+        if !(v.is_finite() && v > 0.0) {
+            return Err("config.initial_equity must be a positive number".into());
+        }
+        cfg.initial_equity = v;
+    }
+    if let Some(v) = spec.qty {
+        if !(v.is_finite() && v > 0.0) {
+            return Err("config.qty must be a positive number".into());
+        }
+        cfg.qty = v;
+    }
+    if let Some(v) = spec.slippage_bps {
+        if !(v.is_finite() && (0.0..=1000.0).contains(&v)) {
+            return Err("config.slippage_bps must be within 0..=1000".into());
+        }
+        cfg.slippage_bps = v;
+    }
+    if let Some(seg) = spec.segment {
+        cfg.segment = match seg.to_ascii_lowercase().as_str() {
+            "options" => Segment::Options,
+            "futures" => Segment::Futures,
+            other => return Err(format!("config.segment: unknown segment {other:?}")),
+        };
+    }
+    if let Some(v) = spec.close_at_end {
+        cfg.close_at_end = v;
+    }
+    if bars_len < 2 {
+        return Err("bars: at least 2 bars required".into());
+    }
+    Ok(cfg)
+}
+
+fn backtest(req: Request) -> Result<Value, String> {
+    let spec = req.strategy.unwrap_or(StrategySpec::EmaCross {
+        fast: 9,
+        slow: 21,
+        qty: 1.0,
+    });
+    let cfg = build_config(req.config.unwrap_or_default(), req.bars.len())?;
+
+    // Validate bars before running.
+    for (i, b) in req.bars.iter().enumerate() {
+        let finite = [b.open, b.high, b.low, b.close, b.volume]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite || b.open <= 0.0 || b.high <= 0.0 || b.low <= 0.0 || b.close <= 0.0 {
+            return Err(format!("bars[{i}]: prices must be finite and positive"));
+        }
+        if b.high < b.low || b.high < b.open || b.high < b.close || b.low > b.open || b.low > b.close {
+            return Err(format!("bars[{i}]: inconsistent high/low"));
+        }
+        if b.volume < 0.0 {
+            return Err(format!("bars[{i}]: volume must be >= 0"));
+        }
+    }
+
+    let mut strategy: Box<dyn Strategy> = match spec {
+        StrategySpec::EmaCross { fast, slow, qty } => {
+            if fast == 0 {
+                return Err("strategy.fast must be >= 1".into());
+            }
+            if slow <= fast {
+                return Err("strategy.slow must be > strategy.fast".into());
+            }
+            if slow > req.bars.len() {
+                return Err("strategy.slow must be <= number of bars".into());
+            }
+            if !(qty.is_finite() && qty > 0.0) {
+                return Err("strategy.qty must be a positive number".into());
+            }
+            Box::new(EmaCross { fast, slow, qty })
+        }
+        StrategySpec::BuyAndHold { qty } => {
+            if !(qty.is_finite() && qty > 0.0) {
+                return Err("strategy.qty must be a positive number".into());
+            }
+            Box::new(BuyAndHold { qty, bought: false })
+        }
+    };
+
+    let report = run(&req.bars, strategy.as_mut(), &cfg);
+    Ok(json!({"ok": true, "report": report}))
+}
+
+fn handle(input: &str) -> (u8, String) {
+    let req: Request = match serde_json::from_str(input) {
+        Ok(r) => r,
+        Err(e) => return (1, err_json(&format!("invalid request JSON: {e}"))),
+    };
+    match req.action.as_str() {
+        "version" => (
+            0,
+            json!({"ok": true, "name": "mp-engine", "version": env!("CARGO_PKG_VERSION")})
+                .to_string(),
+        ),
+        "backtest" => match backtest(req) {
+            Ok(v) => (0, v.to_string()),
+            Err(msg) => (1, err_json(&msg)),
+        },
+        other => (1, err_json(&format!("unknown action: {other}"))),
+    }
+}
+
+fn main() -> ExitCode {
+    let mut input = String::new();
+    if let Err(e) = io::stdin().read_to_string(&mut input) {
+        eprintln!("mp-engine: failed to read stdin: {e}");
+        return ExitCode::from(2);
+    }
+    let (code, out) = handle(&input);
+    let mut stdout = io::stdout().lock();
+    let _ = writeln!(stdout, "{out}");
+    let _ = stdout.flush();
+    ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rising_bars(n: usize) -> Value {
+        let mut bars = Vec::with_capacity(n);
+        for i in 0..n {
+            let base = 100.0 + i as f64;
+            bars.push(json!({
+                "ts": 1_000 + i as i64 * 300,
+                "open": base,
+                "high": base + 1.0,
+                "low": base - 1.0,
+                "close": base + 0.5,
+                "volume": 1000.0
+            }));
+        }
+        Value::Array(bars)
+    }
+
+    /// Oscillating series so fast/slow EMAs actually cross.
+    fn wavy_bars(n: usize) -> Value {
+        let mut bars = Vec::with_capacity(n);
+        for i in 0..n {
+            let close = 100.0 + 5.0 * ((i as f64) * 0.45).sin() + (i as f64) * 0.05;
+            let open = close - 0.3 * ((i as f64) * 0.9).cos();
+            bars.push(json!({
+                "ts": 1_000 + i as i64 * 300,
+                "open": open,
+                "high": open.max(close) + 0.5,
+                "low": open.min(close) - 0.5,
+                "close": close,
+                "volume": 1000.0
+            }));
+        }
+        Value::Array(bars)
+    }
+
+    fn parse(out: &str) -> Value {
+        serde_json::from_str(out).expect("handler output must be JSON")
+    }
+
+    #[test]
+    fn version_action() {
+        let (code, out) = handle(r#"{"action":"version"}"#);
+        assert_eq!(code, 0);
+        let v = parse(&out);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["name"], "mp-engine");
+        assert!(v["version"].is_string());
+    }
+
+    #[test]
+    fn backtest_ema_cross_ok() {
+        let req = json!({
+            "action": "backtest",
+            "bars": wavy_bars(60),
+            "strategy": {"type": "ema_cross", "fast": 3, "slow": 5, "qty": 10.0},
+            "config": {"initial_equity": 50000.0, "slippage_bps": 1.0, "segment": "futures"}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        assert_eq!(v["ok"], true);
+        let rep = &v["report"];
+        assert!(rep["final_equity"].as_f64().unwrap() > 0.0);
+        assert!(rep["trades"].is_array());
+        assert!(rep["trades"].as_array().unwrap().len() >= 1, "expected at least one trade: {out}");
+        assert!(rep["total_costs"].as_f64().unwrap() > 0.0);
+        assert!(rep["equity_curve"].as_array().unwrap().len() == 60);
+    }
+
+    #[test]
+    fn backtest_buy_and_hold_ok() {
+        let req = json!({
+            "action": "backtest",
+            "bars": rising_bars(10),
+            "strategy": {"type": "buy_and_hold", "qty": 5.0},
+            "config": {"segment": "options"}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 0, "out={out}");
+        let v = parse(&out);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["report"]["trades"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rejects_invalid_strategy_and_unknown_action() {
+        let bad = json!({
+            "action": "backtest",
+            "bars": rising_bars(10),
+            "strategy": {"type": "ema_cross", "fast": 9, "slow": 5, "qty": 1.0}
+        });
+        let (code, out) = handle(&bad.to_string());
+        assert_eq!(code, 1);
+        let v = parse(&out);
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("slow"));
+
+        let (code, out) = handle(r#"{"action":"nope"}"#);
+        assert_eq!(code, 1);
+        assert_eq!(parse(&out)["ok"], false);
+
+        let (code, out) = handle("not json");
+        assert_eq!(code, 1);
+        assert_eq!(parse(&out)["ok"], false);
+    }
+
+    #[test]
+    fn rejects_bad_bars_and_segment() {
+        let mut bars = rising_bars(10);
+        bars[3]["high"] = json!(1.0); // below low
+        let req = json!({
+            "action": "backtest",
+            "bars": bars,
+            "strategy": {"type": "buy_and_hold", "qty": 1.0}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 1);
+        assert!(parse(&out)["error"].as_str().unwrap().contains("high/low"));
+
+        let req = json!({
+            "action": "backtest",
+            "bars": rising_bars(10),
+            "strategy": {"type": "buy_and_hold", "qty": 1.0},
+            "config": {"segment": "commodities"}
+        });
+        let (code, out) = handle(&req.to_string());
+        assert_eq!(code, 1);
+        assert!(parse(&out)["error"].as_str().unwrap().contains("segment"));
+    }
+}
