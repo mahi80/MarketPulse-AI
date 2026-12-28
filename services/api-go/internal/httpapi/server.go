@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,36 +50,38 @@ type HealthChecker interface {
 }
 
 type Server struct {
-	cfg           config.Config
-	log           *slog.Logger
-	audit         *audit.Logger
-	auth          *auth.Authenticator
-	bt            Backtester
-	regime        RegimeEngine
-	walkforward   WalkForwardEngine
-	payoff        PayoffEngine
-	indicators    IndicatorEngine
-	playbooks     *playbook.Registry
-	bars          *bars.Store
-	ingest        *ingest.Service
-	fills         *fills.Service
-	runs          *runs.Store
-	journal       *journal.Store
-	reviews       *reviews.Store
-	watchlists    *watchlists.Store
-	db            *sql.DB
-	accounts      AccountStore
-	assistant     AssistantService
-	chat          assistant.ChatClient
-	stt           assistant.Transcriber
-	holidays      map[string]bool
-	calendar      *marketcal.Calendar
-	instruments   *instruments.Store
-	now           func() time.Time
-	mux           *http.ServeMux
-	writerLock    *filelock.Lock
-	loginLimiter  *rateLimiter
-	registerLimit *rateLimiter
+	cfg            config.Config
+	log            *slog.Logger
+	audit          *audit.Logger
+	auth           *auth.Authenticator
+	bt             Backtester
+	regime         RegimeEngine
+	walkforward    WalkForwardEngine
+	payoff         PayoffEngine
+	indicators     IndicatorEngine
+	playbooks      *playbook.Registry
+	bars           *bars.Store
+	ingest         *ingest.Service
+	fills          *fills.Service
+	runs           *runs.Store
+	journal        *journal.Store
+	reviews        *reviews.Store
+	watchlists     *watchlists.Store
+	db             *sql.DB
+	accounts       AccountStore
+	assistant      AssistantService
+	chat           assistant.ChatClient
+	stt            assistant.Transcriber
+	holidays       map[string]bool
+	calendar       *marketcal.Calendar
+	instruments    *instruments.Store
+	now            func() time.Time
+	mux            *http.ServeMux
+	writerLock     *filelock.Lock
+	loginLimiter   *rateLimiter
+	registerLimit  *rateLimiter
+	trustedProxies []*net.IPNet
+	tenantCache    tenantInventoryCache
 }
 
 // New builds the HTTP server. bt may be nil, in which case POST /api/v1/backtests
@@ -95,6 +98,13 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 	authn, err := auth.ParseKeys(cfg.APIKeys)
 	if err != nil {
 		return nil, err
+	}
+	trustedProxies, err := parseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		if log != nil {
+			log.Error("trusted_proxies_invalid", "err", err)
+		}
+		return nil, errors.New("invalid TRUSTED_PROXIES configuration")
 	}
 	if strings.EqualFold(strings.TrimSpace(cfg.Env), "production") && !authn.Enabled() {
 		return nil, errors.New("API_KEYS is required when APP_ENV=production")
@@ -132,26 +142,28 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		log.Error("holidays_load_failed", "err", err)
 	}
 	s := &Server{
-		cfg:           cfg,
-		log:           log,
-		audit:         aud,
-		auth:          authn,
-		bt:            bt,
-		playbooks:     playbook.Default(),
-		bars:          bars.New(filepath.Join(dataDir, "bars")),
-		runs:          runs.New(filepath.Join(dataDir, "runs")),
-		fills:         fills.New(filepath.Join(dataDir, "tradebooks"), "api"),
-		journal:       journal.New(filepath.Join(dataDir, "journal")),
-		reviews:       reviews.New(filepath.Join(dataDir, "reviews"), "api"),
-		watchlists:    watchlists.New(filepath.Join(dataDir, "watchlists"), "api"),
-		holidays:      holidays,
-		calendar:      marketcal.New(holidays),
-		instruments:   instruments.New(filepath.Join(dataDir, "instruments")),
-		now:           time.Now,
-		mux:           http.NewServeMux(),
-		writerLock:    lock,
-		loginLimiter:  newRateLimiter(5, 15*time.Minute, 30*time.Second, 15*time.Minute),
-		registerLimit: newRateLimiter(5, 15*time.Minute, 30*time.Second, 15*time.Minute),
+		cfg:            cfg,
+		log:            log,
+		audit:          aud,
+		auth:           authn,
+		bt:             bt,
+		playbooks:      playbook.Default(),
+		bars:           bars.New(filepath.Join(dataDir, "bars")),
+		runs:           runs.New(filepath.Join(dataDir, "runs")),
+		fills:          fills.New(filepath.Join(dataDir, "tradebooks"), "api"),
+		journal:        journal.New(filepath.Join(dataDir, "journal")),
+		reviews:        reviews.New(filepath.Join(dataDir, "reviews"), "api"),
+		watchlists:     watchlists.New(filepath.Join(dataDir, "watchlists"), "api"),
+		holidays:       holidays,
+		calendar:       marketcal.New(holidays),
+		instruments:    instruments.New(filepath.Join(dataDir, "instruments")),
+		now:            time.Now,
+		mux:            http.NewServeMux(),
+		writerLock:     lock,
+		loginLimiter:   newRateLimiter(5, 15*time.Minute, 30*time.Second, 15*time.Minute),
+		registerLimit:  newRateLimiter(5, 15*time.Minute, 30*time.Second, 15*time.Minute),
+		trustedProxies: trustedProxies,
+		tenantCache:    tenantInventoryCache{ttl: defaultTenantPolicyCacheTTL},
 	}
 	if re, ok := bt.(RegimeEngine); ok {
 		s.regime = re

@@ -211,7 +211,7 @@ func (s *Server) enforceManagedKeyTenant(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return true
 	}
-	id, err := inv.SoleTenantID(r.Context())
+	id, err := s.cachedSoleTenantID(r.Context(), inv)
 	if err != nil {
 		if s.log != nil {
 			s.log.Error("single_tenant_apikey_policy_failed", "err", err)

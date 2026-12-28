@@ -211,6 +211,20 @@ func (s *Server) appendAuditOrFailFor(w http.ResponseWriter, r *http.Request, ac
 	return s.appendAuditEvent(w, r, audit.Event{Actor: actor, Action: action, Detail: detail})
 }
 
+// revokeSessionAfterAuditFailure best-effort revokes a newly issued session
+// when the required audit event cannot be persisted, so a client that received
+// an error response never holds a usable session token.
+func (s *Server) revokeSessionAfterAuditFailure(r *http.Request, token, operation string) {
+	if s.accounts == nil || strings.TrimSpace(token) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
+	defer cancel()
+	if err := s.accounts.Logout(ctx, token); err != nil && s.log != nil {
+		s.log.Error("session_revoke_after_audit_failure", "operation", operation, "err", err)
+	}
+}
+
 func (s *Server) writeAccountError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, accounts.ErrInvalid):
@@ -268,14 +282,16 @@ func (s *Server) handleAccountRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	src := clientSource(r)
+	src := s.clientSource(r)
 	acctKey := "acct:" + strings.ToLower(strings.TrimSpace(req.Email))
 	srcKey := "src:" + src
 	if blocked, retry := s.registerLimit.Blocked(srcKey); blocked {
+		_ = s.appendAudit("anonymous", "account_register_rate_limited", "source="+src+" "+emailAuditTag(req.Email))
 		writeRateLimited(w, retry)
 		return
 	}
 	if blocked, retry := s.registerLimit.Blocked(acctKey); blocked {
+		_ = s.appendAudit("anonymous", "account_register_rate_limited", "source="+src+" "+emailAuditTag(req.Email))
 		writeRateLimited(w, retry)
 		return
 	}
@@ -310,12 +326,14 @@ func (s *Server) handleAccountRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	s.registerLimit.Success(srcKey)
 	s.registerLimit.Success(acctKey)
+	s.invalidateTenantPolicyCache()
 	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:    bundle.Account.User.Email,
 		Action:   "account_registered",
 		Detail:   "tenant_id=" + bundle.Account.Tenant.ID + " role=owner",
 		TenantID: bundle.Account.Tenant.ID,
 	}) {
+		s.revokeSessionAfterAuditFailure(r, bundle.Token, "account_register")
 		return
 	}
 	s.setSessionCookie(w, bundle.Token, bundle.ExpiresAt)
@@ -331,7 +349,7 @@ func (s *Server) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	src := clientSource(r)
+	src := s.clientSource(r)
 	acctKey := "acct:" + strings.ToLower(strings.TrimSpace(req.Email))
 	srcKey := "src:" + src
 	if blocked, retry := s.loginLimiter.Blocked(srcKey); blocked {
@@ -339,30 +357,38 @@ func (s *Server) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 		writeRateLimited(w, retry)
 		return
 	}
-	if blocked, retry := s.loginLimiter.Blocked(acctKey); blocked {
-		_ = s.appendAudit("anonymous", "account_login_rate_limited", "source="+src+" "+emailAuditTag(req.Email))
-		writeRateLimited(w, retry)
-		return
-	}
+	// Do not block on the account-wide bucket before verifying credentials: a
+	// third party could otherwise lock the legitimate user out by guessing
+	// wrong passwords. Correct credentials always succeed; the account-wide
+	// bucket only throttles failed guesses.
+	acctBlocked, acctRetry := s.loginLimiter.Blocked(acctKey)
 	bundle, err := s.accounts.Login(r.Context(), req.Email, req.Password)
 	if err != nil {
 		_, _ = s.loginLimiter.Fail(srcKey)
-		_, _ = s.loginLimiter.Fail(acctKey)
+		if !acctBlocked {
+			_, _ = s.loginLimiter.Fail(acctKey)
+		}
 		_ = s.appendAudit("anonymous", "account_login_failed", "source="+src+" "+emailAuditTag(req.Email))
+		if acctBlocked && errors.Is(err, accounts.ErrInvalidCredentials) {
+			_ = s.appendAudit("anonymous", "account_login_rate_limited", "source="+src+" "+emailAuditTag(req.Email))
+			writeRateLimited(w, acctRetry)
+			return
+		}
 		s.writeAccountError(w, err)
 		return
 	}
 	s.loginLimiter.Success(srcKey)
 	s.loginLimiter.Success(acctKey)
-	s.setSessionCookie(w, bundle.Token, bundle.ExpiresAt)
 	if !s.appendAuditEvent(w, r, audit.Event{
 		Actor:    bundle.Account.User.Email,
 		Action:   "account_login",
 		Detail:   "tenant_id=" + bundle.Account.Tenant.ID,
 		TenantID: bundle.Account.Tenant.ID,
 	}) {
+		s.revokeSessionAfterAuditFailure(r, bundle.Token, "account_login")
 		return
 	}
+	s.setSessionCookie(w, bundle.Token, bundle.ExpiresAt)
 	writeJSON(w, http.StatusOK, payloadForAccount(bundle.Account))
 }
 
@@ -409,6 +435,7 @@ func (s *Server) handleTenantCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountError(w, err)
 		return
 	}
+	s.invalidateTenantPolicyCache()
 	if err := s.accounts.SwitchTenant(r.Context(), token, tenant.ID); err != nil {
 		s.writeAccountError(w, err)
 		return

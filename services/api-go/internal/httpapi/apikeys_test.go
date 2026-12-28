@@ -22,6 +22,7 @@ type fakeAPIKeyStore struct {
 	rotateFn   func(context.Context, string, string, string, time.Duration) (accounts.APIKeyWithSecret, error)
 	authFn     func(context.Context, string) (accounts.APIKeyPrincipal, bool, error)
 	soleTenant string
+	soleCalls  int
 	lastAuth   string
 }
 
@@ -55,6 +56,7 @@ func (f *fakeAPIKeyStore) RemoveMember(context.Context, string, string, string) 
 func (f *fakeAPIKeyStore) Ping(context.Context) error                                 { return nil }
 func (f *fakeAPIKeyStore) CountTenants(context.Context) (int, error)                  { return 1, nil }
 func (f *fakeAPIKeyStore) SoleTenantID(context.Context) (string, error) {
+	f.soleCalls++
 	if f.soleTenant != "" {
 		return f.soleTenant, nil
 	}
@@ -182,6 +184,7 @@ func TestManagedAPIKeyManagementEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = audSrv.Close() })
 	audSrv.cfg.AllowMultiTenant = true
 	audSrv.accounts = store
 	rec = jsonRequest(t, audSrv.Handler(), http.MethodPost, "/api/v1/account/api-keys", `{"name":"desk","actor":"desk","scope":"read"}`, "owner-session", "", "")
@@ -240,6 +243,13 @@ func TestManagedAPIKeyAuthenticationScopeTenantAndAudit(t *testing.T) {
 	rec = authedRequest(t, h, http.MethodPost, "/api/v1/journal", "X-API-Key", secret, `{}`, "application/json")
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "read-only") {
 		t.Fatalf("managed read key write status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = authedRequest(t, h, http.MethodGet, "/api/v1/meta", "X-API-Key", secret, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cached managed key read status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if store.soleCalls != 1 {
+		t.Fatalf("managed key sole-tenant lookups = %d, want 1 cached lookup", store.soleCalls)
 	}
 	// Workspace mismatch in single-tenant mode fails closed.
 	authMode = accounts.ScopeRead

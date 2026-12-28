@@ -44,17 +44,20 @@ func TestTenantPolicySingleTenantFailClosed(t *testing.T) {
 		t.Fatalf("matching sole tenant read status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	// A session whose active tenant is not the sole workspace is rejected.
+	s.invalidateTenantPolicyCache()
 	store.soleTenantFn = func(context.Context) (string, error) { return "ten-20261228T100000Z-eeeeeeee", nil }
 	rec = jsonRequest(t, h, http.MethodGet, "/api/v1/watchlists", "", "owner-token", "", "")
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "tenant_mismatch") {
 		t.Fatalf("mismatched tenant status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	// An unverifiable policy fails closed rather than allowing access.
+	s.invalidateTenantPolicyCache()
 	store.soleTenantFn = func(context.Context) (string, error) { return "", errors.New("db down") }
 	rec = jsonRequest(t, h, http.MethodGet, "/api/v1/watchlists", "", "owner-token", "", "")
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "tenant_policy_unverified") {
 		t.Fatalf("unverified tenant policy status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	s.invalidateTenantPolicyCache()
 	store.soleTenantFn = func(context.Context) (string, error) { return owner.Tenant.ID, nil }
 
 	// Registration stops once the sole workspace exists, before calling the store.
@@ -103,10 +106,119 @@ func TestTenantPolicyMultiTenantDisablesUnscopedFileStores(t *testing.T) {
 	}
 	// With a single workspace the same multi-tenant deployment may still use
 	// the unscoped stores (documented interim restriction).
+	s.invalidateTenantPolicyCache()
 	store.countTenantsFn = func(context.Context) (int, error) { return 1, nil }
 	rec = jsonRequest(t, h, http.MethodGet, "/api/v1/watchlists", "", "owner-token", "", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("single-workspace research status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestTenantPolicyCachesInventoryAndInvalidatesOnWorkspaceCreation(t *testing.T) {
+	owner := testAccountContext("owner")
+
+	// Single-tenant mode caches the sole workspace check and never caches errors.
+	s, _, _ := authTestServer(t, config.Config{Env: "test", Version: "test", DataDir: t.TempDir()})
+	store := &fakeAccountStore{}
+	soleCalls := 0
+	store.sessionFn = func(ctx context.Context, token string) (accounts.AuthContext, error) {
+		if token == "owner-token" {
+			return owner, nil
+		}
+		return accounts.AuthContext{}, accounts.ErrUnauthenticated
+	}
+	store.countTenantsFn = func(context.Context) (int, error) { return 1, nil }
+	store.soleTenantFn = func(context.Context) (string, error) {
+		soleCalls++
+		return owner.Tenant.ID, nil
+	}
+	s.accounts = store
+	h := s.Handler()
+	for i := 0; i < 2; i++ {
+		rec := jsonRequest(t, h, http.MethodGet, "/api/v1/watchlists", "", "owner-token", "", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("cached sole tenant request %d status=%d body=%s", i, rec.Code, rec.Body.String())
+		}
+	}
+	if soleCalls != 1 {
+		t.Fatalf("sole tenant queries = %d, want 1 cached query", soleCalls)
+	}
+	s.invalidateTenantPolicyCache()
+	store.soleTenantFn = func(context.Context) (string, error) {
+		soleCalls++
+		return "", errors.New("db down")
+	}
+	for i := 0; i < 2; i++ {
+		rec := jsonRequest(t, h, http.MethodGet, "/api/v1/watchlists", "", "owner-token", "", "")
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "tenant_policy_unverified") {
+			t.Fatalf("uncached error request %d status=%d body=%s", i, rec.Code, rec.Body.String())
+		}
+	}
+	if soleCalls != 3 {
+		t.Fatalf("sole tenant queries after errors = %d, want 3 (errors must not be cached)", soleCalls)
+	}
+
+	// Multi-tenant mode caches tenant counts and invalidates after successful
+	// registration and workspace creation.
+	s2, _, _ := authTestServer(t, config.Config{
+		Env: "test", Version: "test", DataDir: t.TempDir(), AllowMultiTenant: true,
+	})
+	store2 := &fakeAccountStore{}
+	countCalls := 0
+	count := 2
+	store2.countTenantsFn = func(context.Context) (int, error) {
+		countCalls++
+		return count, nil
+	}
+	store2.sessionFn = func(ctx context.Context, token string) (accounts.AuthContext, error) {
+		if token == "owner-token" {
+			return owner, nil
+		}
+		return accounts.AuthContext{}, accounts.ErrUnauthenticated
+	}
+	store2.registerFn = func(context.Context, accounts.RegisterInput) (accounts.SessionBundle, error) {
+		return accounts.SessionBundle{
+			Account: owner, Token: "tok-register-new-0123456789", ExpiresAt: time.Now().Add(time.Hour),
+		}, nil
+	}
+	store2.createTenantFn = func(context.Context, string, string) (accounts.Tenant, error) {
+		return accounts.Tenant{ID: "ten-20261228T100000Z-dddddddd", Name: "Beta", CreatedAt: time.Now().UTC()}, nil
+	}
+	s2.accounts = store2
+	h2 := s2.Handler()
+	for i := 0; i < 2; i++ {
+		rec := jsonRequest(t, h2, http.MethodGet, "/api/v1/watchlists", "", "owner-token", "", "")
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "file_stores_single_tenant_only") {
+			t.Fatalf("multi-workspace request %d status=%d body=%s", i, rec.Code, rec.Body.String())
+		}
+	}
+	if countCalls != 1 {
+		t.Fatalf("tenant count queries = %d, want 1 cached query", countCalls)
+	}
+	count = 1
+	rec := jsonRequest(t, h2, http.MethodPost, "/api/v1/account/register",
+		`{"email":"new@example.com","name":"New","password":"password123"}`, "", "", "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("register status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = jsonRequest(t, h2, http.MethodGet, "/api/v1/watchlists", "", "owner-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("post-register research status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if countCalls != 2 {
+		t.Fatalf("tenant count queries after register = %d, want 2 (cache invalidated)", countCalls)
+	}
+	count = 2
+	rec = jsonRequest(t, h2, http.MethodPost, "/api/v1/account/tenants", `{"name":"Beta"}`, "owner-token", "", "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create tenant status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = jsonRequest(t, h2, http.MethodGet, "/api/v1/watchlists", "", "owner-token", "", "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("post-create-tenant research status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if countCalls != 3 {
+		t.Fatalf("tenant count queries after tenant create = %d, want 3 (cache invalidated)", countCalls)
 	}
 }
 
@@ -235,6 +347,7 @@ func TestSingleWriterLockAcrossIndependentProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire after owner exit: %v", err)
 	}
+	t.Cleanup(func() { _ = s.Close() })
 	if err := s.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}

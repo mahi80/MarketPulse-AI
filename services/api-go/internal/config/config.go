@@ -26,6 +26,10 @@ type Config struct {
 	// APIKeys configures API-key authentication for /api/* (env: API_KEYS).
 	// Comma-separated actor:scope:secret entries; empty disables auth outside production.
 	APIKeys string
+	// TrustedProxies is an optional comma-separated list of reverse-proxy IPs or
+	// CIDRs whose X-Forwarded-For header is trusted for client source resolution
+	// (env: TRUSTED_PROXIES). Empty ignores forwarded headers.
+	TrustedProxies string
 	// AllowMultiTenant enables creating more than one workspace and using the
 	// PostgreSQL tenant-scoped account/assistant APIs. When false (default) the
 	// deployment is fail-closed single-tenant: self-service registration stops
@@ -70,6 +74,7 @@ func Load() Config {
 		EngineBin:         getenv("ENGINE_BIN", ""),
 		EngineTimeout:     getenvDuration("ENGINE_TIMEOUT", 10*time.Second),
 		APIKeys:           getenv("API_KEYS", ""),
+		TrustedProxies:    getenv("TRUSTED_PROXIES", ""),
 		AllowMultiTenant:  getenvBool("ALLOW_MULTI_TENANT", false),
 		DatabaseURL:       getenv("DATABASE_URL", ""),
 		OllamaURL:         getenv("OLLAMA_URL", ""),
