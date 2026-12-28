@@ -698,3 +698,97 @@ export interface CalendarSessionsResponse {
   holidays: string[];
   note?: string;
 }
+
+// ---- Licensed dataset ingestion ----
+
+export type IngestFormat = "nse-udiff-eod" | "column-map" | "bar-csv";
+
+export interface IngestManifestFile {
+  path: string;
+  symbol?: string;
+}
+
+export interface IngestManifest {
+  manifest_version: number;
+  source: string;
+  dataset?: string;
+  licence: string;
+  entitlement: string;
+  as_of: string;
+  exchange: string;
+  commodity_class?: string;
+  format: string;
+  columns?: Record<string, string>;
+  filters?: { column: string; values: string[] }[];
+  remap?: Record<string, string>;
+  files: IngestManifestFile[];
+}
+
+export interface IngestSymbolReport {
+  symbol: string;
+  /** Accepted delivery rows for this symbol. */
+  rows: number;
+  inserted: number;
+  updated: number;
+  unchanged: number;
+  /** Bars stored for the symbol after the merge. */
+  total: number;
+  first_ts: number;
+  last_ts: number;
+  meta?: DatasetMeta;
+}
+
+export interface IngestReport {
+  dry_run: boolean;
+  receipt_id?: string;
+  source: string;
+  dataset?: string;
+  licence: string;
+  entitlement: string;
+  as_of: string;
+  exchange: string;
+  commodity_class?: string;
+  format: string;
+  /** EOD formats only: session close timestamp used to stamp bars. */
+  session_close_ist?: string;
+  files: number;
+  rows_read: number;
+  rows_accepted: number;
+  rows_filtered: number;
+  /** EOD rows without trade prices (blank or all zero). */
+  rows_skipped: number;
+  rows_duplicate: number;
+  inserted: number;
+  updated: number;
+  unchanged: number;
+  symbols: IngestSymbolReport[];
+  warnings: string[];
+}
+
+export interface IngestReceiptSummary {
+  receipt_id: string;
+  ingested_at: string;
+  actor?: string;
+  source: string;
+  dataset?: string;
+  licence: string;
+  entitlement: string;
+  as_of: string;
+  exchange: string;
+  commodity_class?: string;
+  format: string;
+  files: number;
+  symbols: number;
+  rows_accepted: number;
+  inserted: number;
+  updated: number;
+  unchanged: number;
+}
+
+export interface IngestReceipt {
+  receipt_id: string;
+  ingested_at: string;
+  actor: string;
+  manifest: IngestManifest;
+  report: IngestReport;
+}
