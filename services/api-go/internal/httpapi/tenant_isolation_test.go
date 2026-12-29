@@ -511,6 +511,26 @@ func TestSingleTenantAccountModeWritesOnlyToSoleWorkspace(t *testing.T) {
 	}
 	wantStatus(t, tenantJSONReq(t, h, http.MethodGet, "/api/v1/watchlists/"+wl.ID, tenantAToken, nil, nil), http.StatusOK, "sole workspace get")
 
+	// Unauthenticated callers (and invalid session cookies) must not be bound to
+	// the sole workspace even though API_KEYS is unset outside production.
+	for _, token := range []string{"", "not-a-valid-session"} {
+		rec = tenantJSONReq(t, h, http.MethodGet, "/api/v1/watchlists", token, nil, nil)
+		wantStatus(t, rec, http.StatusUnauthorized, "single-tenant unauthenticated read")
+		if code, _ := decodeBodyMap(t, rec)["code"].(string); code != "authentication_required" {
+			t.Fatalf("unauthenticated read code = %q, body = %s", code, rec.Body.String())
+		}
+		rec = tenantJSONReq(t, h, http.MethodPost, "/api/v1/watchlists", token, map[string]any{
+			"name": "Anonymous", "symbols": []string{"TCS"},
+		}, nil)
+		wantStatus(t, rec, http.StatusUnauthorized, "single-tenant unauthenticated write")
+	}
+	if got := filesUnder(t, filepath.Join(cfg.DataDir, "tenants", owner.Tenant.ID, "watchlists")); len(got) != 1 || !strings.HasSuffix(got[0], wl.ID+".json") {
+		t.Fatalf("unauthenticated requests changed sole workspace watchlists: %v", got)
+	}
+	if got := filesUnder(t, filepath.Join(cfg.DataDir, "watchlists")); len(got) != 0 {
+		t.Fatalf("unauthenticated requests wrote legacy root files: %v", got)
+	}
+
 	// A session bound to a different workspace fails closed and writes nothing.
 	rec = tenantJSONReq(t, h, http.MethodGet, "/api/v1/watchlists", tenantBToken, nil, nil)
 	wantStatus(t, rec, http.StatusForbidden, "single-tenant mismatch")

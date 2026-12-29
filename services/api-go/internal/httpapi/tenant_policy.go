@@ -202,6 +202,17 @@ func (s *Server) tenantPolicy(next http.Handler) http.Handler {
 		if s.accounts != nil {
 			tenantID := tenantIDFor(r)
 			inv, hasInventory := s.accounts.(tenantInventory)
+			if tenantID == "" {
+				// A legacy static API key authenticates without a tenant binding and
+				// may resolve the sole workspace below. Without any authenticated
+				// identity, never bind the caller to the sole workspace even when
+				// API_KEYS is unset outside production.
+				if _, ok := principalFrom(r); !ok {
+					w.Header().Set("WWW-Authenticate", `Bearer realm="marketpulse"`)
+					s.writeTenantPolicyError(w, http.StatusUnauthorized, "authentication is required for file-backed research endpoints", "authentication_required")
+					return
+				}
+			}
 			if tenantID != "" {
 				if hasInventory {
 					id, err := s.cachedSoleTenantID(r.Context(), inv)
