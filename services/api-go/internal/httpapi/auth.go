@@ -46,7 +46,10 @@ func tenantIDFor(r *http.Request) string {
 	if ac, ok := accountFrom(r); ok && strings.TrimSpace(ac.Tenant.ID) != "" {
 		return ac.Tenant.ID
 	}
-	return principalTenantFrom(r)
+	if id := principalTenantFrom(r); id != "" {
+		return id
+	}
+	return resolvedTenantIDFrom(r)
 }
 
 // actorFor returns the actor attributed to request-driven audit events and

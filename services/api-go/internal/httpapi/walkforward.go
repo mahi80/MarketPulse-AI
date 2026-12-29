@@ -67,7 +67,7 @@ func (s *Server) handleWalkForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Bars) == 0 && req.Symbol != "" {
-		stored, err := s.bars.Load(req.Symbol)
+		stored, err := s.barsFor(r).Load(req.Symbol)
 		if err != nil {
 			switch {
 			case errors.Is(err, bars.ErrInvalidSymbol):

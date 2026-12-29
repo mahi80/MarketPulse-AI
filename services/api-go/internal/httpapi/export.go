@@ -40,7 +40,7 @@ func (s *Server) handleBacktestExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	run, err := s.runs.Get(id)
+	run, err := s.runsFor(r).Get(id)
 	if err != nil {
 		switch {
 		case errors.Is(err, runs.ErrInvalidID):

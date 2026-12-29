@@ -44,7 +44,7 @@ func (s *Server) handleJournalCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := s.journal.Create(&in); err != nil {
+	if err := s.journalFor(r).Create(&in); err != nil {
 		s.log.Error("journal_create_failed", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to save journal entry"})
 		return
@@ -61,7 +61,7 @@ func (s *Server) handleJournalCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleJournalList(w http.ResponseWriter, r *http.Request) {
-	entries, err := s.journal.List()
+	entries, err := s.journalFor(r).List()
 	if err != nil {
 		s.log.Error("journal_list_failed", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to list journal entries"})
@@ -72,7 +72,7 @@ func (s *Server) handleJournalList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleJournalGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	entry, err := s.journal.Get(id)
+	entry, err := s.journalFor(r).Get(id)
 	if err != nil {
 		s.writeJournalError(w, "journal_get_failed", id, err)
 		return
@@ -91,7 +91,7 @@ func (s *Server) handleJournalUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := s.journal.Update(id, &in); err != nil {
+	if err := s.journalFor(r).Update(id, &in); err != nil {
 		s.writeJournalError(w, "journal_update_failed", id, err)
 		return
 	}
@@ -116,7 +116,7 @@ func (s *Server) handleJournalUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleJournalDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.journal.Delete(id); err != nil {
+	if err := s.journalFor(r).Delete(id); err != nil {
 		s.writeJournalError(w, "journal_delete_failed", id, err)
 		return
 	}

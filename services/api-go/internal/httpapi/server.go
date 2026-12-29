@@ -12,13 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/accounts"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/assistant"
-	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/atomicfile"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/audit"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/auth"
 	"github.com/mahi80/MarketPulse-AI/services/api-go/internal/bars"
@@ -60,6 +60,8 @@ type Server struct {
 	payoff         PayoffEngine
 	indicators     IndicatorEngine
 	playbooks      *playbook.Registry
+	dataDir        string
+	rootStores     *tenantStoreSet
 	bars           *bars.Store
 	ingest         *ingest.Service
 	fills          *fills.Service
@@ -82,14 +84,20 @@ type Server struct {
 	registerLimit  *rateLimiter
 	trustedProxies []*net.IPNet
 	tenantCache    tenantInventoryCache
+	tenantScopesMu sync.Mutex
+	tenantScopes   map[string]*tenantStoreSet
 }
 
 // New builds the HTTP server. bt may be nil, in which case POST /api/v1/backtests
 // responds 503 until an engine is configured. When bt also implements RegimeEngine,
 // WalkForwardEngine, PayoffEngine or IndicatorEngine (as *engine.Client does),
 // POST /api/v1/regime, POST /api/v1/walkforward, POST /api/v1/payoff and
-// POST /api/v1/indicators are enabled too. Local
-// persistence (bars, runs, journal) is rooted at cfg.DataDir (default "data").
+// POST /api/v1/indicators are enabled too. Local persistence (bars, runs,
+// journal, reviews, watchlists, instruments, tradebooks, receipts) is rooted at
+// cfg.DataDir (default "data"). Account-backed requests are confined to
+// cfg.DataDir/tenants/<tenant_id> derived from a verified session, managed API
+// key, or sole-workspace inventory; only the legacy no-account single-user mode
+// uses the unscoped cfg.DataDir root stores.
 //
 // cfg.APIKeys enables API-key authentication on /api/* (see internal/auth). An
 // invalid API_KEYS value is an error, and APP_ENV=production requires at least
@@ -132,15 +140,14 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		}
 	}()
 	now := time.Now()
-	for _, sub := range []string{"bars", "tradebooks", "ingestions", "ingest-journal", "instruments", "journal", "reviews", "watchlists", "runs"} {
-		if _, err := atomicfile.CleanupStaleTemps(filepath.Join(dataDir, sub), 24*time.Hour, now); err != nil && log != nil {
-			log.Warn("stale_temp_cleanup_failed", "dir", sub, "err", err)
-		}
-	}
+	cleanupStoreTemps(dataDir, now, log)
+	cleanupTenantStoreTemps(dataDir, now, log)
 	holidays, err := quality.LoadHolidays(filepath.Join(dataDir, "holidays.txt"))
 	if err != nil && log != nil {
 		log.Error("holidays_load_failed", "err", err)
 	}
+	cal := marketcal.New(holidays)
+	rootStores := buildStoreSet(dataDir, cal, aud)
 	s := &Server{
 		cfg:            cfg,
 		log:            log,
@@ -148,15 +155,18 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		auth:           authn,
 		bt:             bt,
 		playbooks:      playbook.Default(),
-		bars:           bars.New(filepath.Join(dataDir, "bars")),
-		runs:           runs.New(filepath.Join(dataDir, "runs")),
-		fills:          fills.New(filepath.Join(dataDir, "tradebooks"), "api"),
-		journal:        journal.New(filepath.Join(dataDir, "journal")),
-		reviews:        reviews.New(filepath.Join(dataDir, "reviews"), "api"),
-		watchlists:     watchlists.New(filepath.Join(dataDir, "watchlists"), "api"),
+		dataDir:        dataDir,
+		rootStores:     rootStores,
+		bars:           rootStores.bars,
+		runs:           rootStores.runs,
+		fills:          rootStores.fills,
+		journal:        rootStores.journal,
+		reviews:        rootStores.reviews,
+		watchlists:     rootStores.watchlists,
 		holidays:       holidays,
-		calendar:       marketcal.New(holidays),
-		instruments:    instruments.New(filepath.Join(dataDir, "instruments")),
+		calendar:       cal,
+		instruments:    rootStores.instruments,
+		ingest:         rootStores.ingest,
 		now:            time.Now,
 		mux:            http.NewServeMux(),
 		writerLock:     lock,
@@ -164,6 +174,7 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		registerLimit:  newRateLimiter(5, 15*time.Minute, 30*time.Second, 15*time.Minute),
 		trustedProxies: trustedProxies,
 		tenantCache:    tenantInventoryCache{ttl: defaultTenantPolicyCacheTTL},
+		tenantScopes:   map[string]*tenantStoreSet{},
 	}
 	if re, ok := bt.(RegimeEngine); ok {
 		s.regime = re
@@ -248,7 +259,7 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 				if log != nil {
 					log.Error("tenant_policy_violation", "tenants", count)
 				}
-				return nil, errors.New("single-tenant mode refuses a database with multiple workspaces; set ALLOW_MULTI_TENANT=true only if file-backed research stores are not exposed")
+				return nil, errors.New("single-tenant mode refuses a database with multiple workspaces; set ALLOW_MULTI_TENANT=true to enable tenant-scoped multi-workspace operation")
 			}
 		}
 		assistantStore, err := assistant.NewStore(db)
@@ -263,12 +274,17 @@ func New(cfg config.Config, log *slog.Logger, aud *audit.Logger, bt Backtester) 
 		s.accounts = accStore
 		s.assistant = assistant.NewService(assistantStore, chatClient, sttClient)
 	}
-	s.ingest = ingest.New(s.bars, s.calendar, aud, dataDir)
 	if err := s.ingest.Recover(); err != nil {
 		if log != nil {
 			log.Error("ingest_recovery_failed", "err", err)
 		}
 		return nil, errors.New("incomplete ingestion recovery failed; inspect ingest-journal RECOVERY_REQUIRED records before restarting")
+	}
+	if err := s.recoverTenantStoreSets(); err != nil {
+		if log != nil {
+			log.Error("tenant_ingest_recovery_failed", "err", err)
+		}
+		return nil, errors.New("incomplete tenant ingestion recovery failed; inspect tenants/*/ingest-journal RECOVERY_REQUIRED records before restarting")
 	}
 	s.routes()
 	keepLock = true

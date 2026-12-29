@@ -60,7 +60,7 @@ func (s *Server) handleInstrumentList(w http.ResponseWriter, r *http.Request) {
 	underlying := strings.ToUpper(strings.TrimSpace(q.Get("underlying")))
 	needle := strings.ToLower(strings.TrimSpace(q.Get("q")))
 
-	all, err := s.instruments.List()
+	all, err := s.instrumentsFor(r).List()
 	if err != nil {
 		s.log.Error("instruments_list_failed", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to list instruments"})
@@ -105,7 +105,7 @@ func instrumentMatches(inst instruments.Instrument, needle string) bool {
 
 func (s *Server) handleInstrumentGet(w http.ResponseWriter, r *http.Request) {
 	symbol := r.PathValue("symbol")
-	inst, err := s.instruments.Get(symbol)
+	inst, err := s.instrumentsFor(r).Get(symbol)
 	if err != nil {
 		s.writeInstrumentError(w, "instrument_get_failed", symbol, err)
 		return
@@ -120,7 +120,7 @@ func (s *Server) handleInstrumentSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	inst, created, err := s.instruments.Upsert(in)
+	inst, created, err := s.instrumentsFor(r).Upsert(in)
 	if err != nil {
 		s.writeInstrumentError(w, "instrument_save_failed", in.Symbol, err)
 		return
@@ -142,7 +142,7 @@ func (s *Server) handleInstrumentSave(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleInstrumentDelete(w http.ResponseWriter, r *http.Request) {
 	symbol := r.PathValue("symbol")
-	if err := s.instruments.Delete(symbol); err != nil {
+	if err := s.instrumentsFor(r).Delete(symbol); err != nil {
 		s.writeInstrumentError(w, "instrument_delete_failed", symbol, err)
 		return
 	}

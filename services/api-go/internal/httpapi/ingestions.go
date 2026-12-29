@@ -80,7 +80,7 @@ func (s *Server) handleIngestionRun(w http.ResponseWriter, r *http.Request) {
 		files[name] = data
 	}
 
-	rep, err := s.ingest.Run(ingest.Request{Manifest: manifest, Files: files, DryRun: dryRun, Actor: actorFor(r), TenantID: tenantIDFor(r)})
+	rep, err := s.ingestFor(r).Run(ingest.Request{Manifest: manifest, Files: files, DryRun: dryRun, Actor: actorFor(r), TenantID: tenantIDFor(r)})
 	if err != nil {
 		switch {
 		case errors.Is(err, ingest.ErrInvalidManifest), errors.Is(err, ingest.ErrRequest), errors.Is(err, ingest.ErrValidation):
@@ -116,7 +116,7 @@ func readManifestPart(r *http.Request) ([]byte, error) {
 }
 
 func (s *Server) handleIngestionList(w http.ResponseWriter, r *http.Request) {
-	list, err := s.ingest.Receipts()
+	list, err := s.ingestFor(r).Receipts()
 	if err != nil {
 		s.log.Error("ingestion_list_failed", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to list ingestion receipts"})
@@ -127,7 +127,7 @@ func (s *Server) handleIngestionList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleIngestionGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	rec, err := s.ingest.Receipt(id)
+	rec, err := s.ingestFor(r).Receipt(id)
 	if err != nil {
 		switch {
 		case errors.Is(err, ingest.ErrRequest):

@@ -27,7 +27,7 @@ func (s *Server) handleBacktestAttribution(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	id := r.PathValue("id")
-	run, err := s.runs.Get(id)
+	run, err := s.runsFor(r).Get(id)
 	if err != nil {
 		switch {
 		case errors.Is(err, runs.ErrInvalidID):
@@ -49,7 +49,7 @@ func (s *Server) handleBacktestAttribution(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	stored, err := s.bars.Load(run.Symbol)
+	stored, err := s.barsFor(r).Load(run.Symbol)
 	if err != nil {
 		switch {
 		case errors.Is(err, bars.ErrInvalidSymbol):
@@ -63,7 +63,7 @@ func (s *Server) handleBacktestAttribution(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var dataset *bars.Meta
-	if meta, err := s.bars.Meta(run.Symbol); err == nil {
+	if meta, err := s.barsFor(r).Meta(run.Symbol); err == nil {
 		dataset = &meta
 	} else {
 		s.log.Error("bars_meta_failed", "symbol", run.Symbol, "err", err)

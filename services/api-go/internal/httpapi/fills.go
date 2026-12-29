@@ -24,7 +24,7 @@ const (
 func (s *Server) handleTradebookImport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	r.Body = http.MaxBytesReader(w, r.Body, maxTradebookBodyBytes)
-	imp, err := s.fills.ImportCSVWithActor(r.Body, q.Get("source"), q.Get("file_name"), actorFor(r))
+	imp, err := s.fillsFor(r).ImportCSVWithActor(r.Body, q.Get("source"), q.Get("file_name"), actorFor(r))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		switch {
@@ -51,7 +51,7 @@ func (s *Server) handleTradebookImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTradebookList(w http.ResponseWriter, r *http.Request) {
-	list, err := s.fills.Imports()
+	list, err := s.fillsFor(r).Imports()
 	if err != nil {
 		s.log.Error("tradebook_list_failed", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to list tradebook imports"})
@@ -62,7 +62,7 @@ func (s *Server) handleTradebookList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTradebookGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	imp, err := s.fills.Import(id)
+	imp, err := s.fillsFor(r).Import(id)
 	if err != nil {
 		switch {
 		case errors.Is(err, fills.ErrInvalidID):
@@ -105,7 +105,7 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	run, err := s.runs.Get(req.RunID)
+	run, err := s.runsFor(r).Get(req.RunID)
 	if err != nil {
 		switch {
 		case errors.Is(err, runs.ErrInvalidID):
@@ -123,7 +123,7 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	imp, err := s.fills.Import(req.ImportID)
+	imp, err := s.fillsFor(r).Import(req.ImportID)
 	if err != nil {
 		switch {
 		case errors.Is(err, fills.ErrInvalidID):
